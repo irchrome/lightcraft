@@ -312,7 +312,7 @@ pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     };
     ui.label(egui::RichText::new(version_line).font(t.semibold(13.0)).color(t.text));
     ui.label(crate::i18n::tr(
-        "Adds dedicated Infrared and SuperBlue Edit sections, clean-room IR Chrome (Classic E-6) and 80A looks, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.",
+        "Adds dedicated Infrared, SuperBlue, and Monochrome Debayer sections, clean-room IR Chrome (Classic E-6) and 80A looks, 29 monochrome film presets, open AI masking (SAM 2.1, BEN2, EoMT, OWLv2), wide DCP-free IR WB, camera-bound DCP profiles, and optional Nikon High Efficiency NEF support.",
     ));
     ui.horizontal(|ui| {
         ui.label(crate::i18n::tr("Maintained by"));

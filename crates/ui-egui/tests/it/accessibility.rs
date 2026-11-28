@@ -106,6 +106,7 @@ fn every_interactive_node_has_a_name_in_every_view_and_tool() {
     }
     for right in [
         RightPanel::Edit,
+        RightPanel::Debayer,
         RightPanel::Profiles,
         RightPanel::Crop,
         RightPanel::Remove,

@@ -202,6 +202,12 @@ pub struct DevelopSettings {
     /// Fork (infrared): the IR mix the Channel Mixer's IR buttons put on and the mixer it went on ([`crate::IrMixState`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir_mix: Option<crate::IrMixState>,
+    /// Monochrome / custom raw debayering settings (left out while at default so color photos keep their JSON/hash).
+    #[serde(default, skip_serializing_if = "crate::DebayerSettings::is_default")]
+    pub debayer: crate::DebayerSettings,
+    /// Monochrome film-look processing (H&D curve, halation, mono NR, base gamma, toner; left out while at default).
+    #[serde(default, skip_serializing_if = "crate::MonoFilm::is_default")]
+    pub mono: crate::MonoFilm,
     /// Section on/off toggles (the "eye" buttons on panel headers): section id → enabled.
     pub disabled_sections: Vec<String>,
 }
@@ -238,6 +244,8 @@ impl Default for DevelopSettings {
             calibration: Calibration::default(),
             channel_mixer: ChannelMixer::default(),
             ir_mix: None,
+            debayer: crate::DebayerSettings::default(),
+            mono: crate::MonoFilm::default(),
             disabled_sections: Vec::new(),
         }
     }

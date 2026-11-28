@@ -282,6 +282,9 @@ fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
         render_group(app, ui, d, active_id, None, "irMonoMix", &monos);
     });
 
+    sub_title(ui, "Mono Film Presets");
+    super::mono_looks::show(app, ui, d, "irMonoFilm");
+
     sub_title(ui, "Tone & Contrast");
     for c in ["light.exposure", "light.contrast", "light.whites", "light.blacks", "effects.clarity", "effects.dehaze"] {
         control(app, ui, d, c, true);
@@ -334,6 +337,7 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
 
 /// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    ir_section(app, ui, "monoDebayer", "MONO / DEBAYER", |app, ui| super::debayer::section_body(app, ui, id));
     ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
     ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
     ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));

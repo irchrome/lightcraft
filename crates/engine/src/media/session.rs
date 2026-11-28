@@ -65,6 +65,7 @@ impl crate::Session {
         let ai_defringe = if before { None } else { self.aidefringe_for_render(&p, &settings, false).ok().flatten() };
         let salt = self.media.denoise_salt(id, &settings) ^ ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
         let profile_salt = self.media.camera_profile_salt(&settings.profile.id);
+        let debayer_salt = self.media.debayer_salt(&p, &settings);
         let lens = super::quick::lens_key(&p);
         let key = settings_hash
             ^ ((max_w as u64) << 40)
@@ -76,7 +77,8 @@ impl crate::Session {
             ^ salt
             ^ profile_salt.rotate_left(29)
             ^ lens.rotate_left(37)
-            ^ decoder.rotate_left(43);
+            ^ decoder.rotate_left(43)
+            ^ debayer_salt.rotate_left(51);
         let cache = thumb_bucket.map(|b| {
             let mut k = Hasher128::new();
             k.str(&content_key).u64(settings_hash).u64(b as u64).u64(RENDER_CACHE_VERSION);
@@ -95,6 +97,9 @@ impl crate::Session {
             }
             if decoder != 0 {
                 k.str("decoder").u64(decoder);
+            }
+            if debayer_salt != 0 {
+                k.str("debayer").u64(debayer_salt);
             }
             (self.media.rendered.clone(), k.finish())
         });
@@ -126,11 +131,12 @@ impl crate::Session {
     /// temporary preview while hovering a preset or profile; nothing is committed or cached).
     pub fn preview_job(&mut self, id: PhotoId, max_w: usize, max_h: usize, apply_crop: bool, settings: &DevelopSettings) -> Option<RenderJob> {
         let mut job = self.render_job(id, max_w, max_h, false, apply_crop)?;
-        // the source as these settings develop it: another camera profile (or none) decodes anew
+        // the source as these settings develop it: another camera profile (or none) or debayer mode decodes anew
         let mut p = (**self.catalog.photo(id)?).clone();
         let own_profile = self.media.camera_profile_of(&p).map(|c| c.0);
+        let own_debayer = self.media.effective_debayer(&p);
         p.develop = Arc::new(settings.clone());
-        if self.media.camera_profile_of(&p).map(|c| c.0) != own_profile {
+        if self.media.camera_profile_of(&p).map(|c| c.0) != own_profile || self.media.effective_debayer(&p) != own_debayer {
             job.source = self.media.source_ref(&p, job.level);
             job.info = self.header_source_info(&p);
         }
@@ -139,6 +145,7 @@ impl crate::Session {
         // (the imported camera profile's file is in the key, as in `render_job`'s: a profile file replaced under the
         // same id is a new picture)
         let profile_salt = self.media.camera_profile_salt(&settings.profile.id);
+        let debayer_salt = self.media.debayer_salt(&p, settings);
         // (the photo's database lens profile stays part of it: a profile looked up again renders afresh)
         let lens = self.catalog.photo(id).map_or(0, |p| super::quick::lens_key(p));
         let decoder = super::quick::decoder_key(&p);
@@ -151,7 +158,8 @@ impl crate::Session {
             ^ profile_salt.rotate_left(29)
             ^ lens.rotate_left(37)
             ^ decoder.rotate_left(43)
-            ^ job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
+            ^ job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11))
+            ^ debayer_salt.rotate_left(51);
         Some(job)
     }
 
@@ -338,6 +346,10 @@ impl crate::Session {
         let decoder = super::quick::decoder_key(p);
         if decoder != 0 {
             k.str("decoder").u64(decoder);
+        }
+        let debayer_salt = self.media.debayer_salt(p, &p.develop);
+        if debayer_salt != 0 {
+            k.str("debayer").u64(debayer_salt);
         }
         k.finish()
     }
@@ -656,7 +668,10 @@ impl crate::Session {
         let photo = self.catalog.photo(id);
         let header = photo.map(|p| self.header_source_info(p)).unwrap_or_default();
         let profile = photo.and_then(|p| self.media.camera_profile_of(p)).map(|(tag, _)| tag);
-        self.media.source_facts(id, header, profile.as_deref())
+        match photo {
+            Some(p) => self.media.source_facts_for(p, header, profile.as_deref()),
+            None => self.media.source_facts(id, header, profile.as_deref()),
+        }
     }
 
     /// The source proxy for pixel-statistics commands (auto tone/WB), loading synchronously.

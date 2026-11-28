@@ -30,6 +30,8 @@ pub enum Section {
     PointColor,
     RedEye,
     LensBlur,
+    Debayer,
+    MonoFilm,
 }
 
 impl Section {
@@ -53,6 +55,8 @@ impl Section {
             Section::PointColor => "Point Color",
             Section::RedEye => "Red Eye",
             Section::LensBlur => "Lens Blur",
+            Section::Debayer => "Debayer",
+            Section::MonoFilm => "Mono Film",
         }
     }
 }
@@ -323,6 +327,16 @@ controls! {
     "channelMixer.blue.red" => channel_mixer.blue.red, "Blue from Red", ChannelMixer, -200, 200, 0, 1, 0, Centered;
     "channelMixer.blue.green" => channel_mixer.blue.green, "Blue from Green", ChannelMixer, -200, 200, 0, 1, 0, Centered;
     "channelMixer.blue.blue" => channel_mixer.blue.blue, "Blue from Blue", ChannelMixer, -200, 200, 100, 1, 0, Centered;
+    "debayer.equalizeStrength" => debayer.equalize_strength, "Equalize Strength", Debayer, 0, 100, 100, 1, 0, Plain;
+    "debayer.phase00" => debayer.phase_gains.p00, "Phase (0,0)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase01" => debayer.phase_gains.p01, "Phase (0,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase10" => debayer.phase_gains.p10, "Phase (1,0)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase11" => debayer.phase_gains.p11, "Phase (1,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "mono.hdCurve" => mono.hd_curve_s, "H&D Film Curve", MonoFilm, 0, 4, 0, 0.05, 2, Plain;
+    "mono.halationAmount" => mono.halation_amount, "Halation", MonoFilm, 0, 100, 0, 1, 0, Plain;
+    "mono.halationThreshold" => mono.halation_threshold, "Halation Threshold", MonoFilm, 0.5, 0.99, 0.86, 0.01, 2, Plain;
+    "mono.nrStrength" => mono.nr_strength, "Mono Denoise", MonoFilm, 0, 100, 0, 1, 0, Plain;
+    "mono.tonerAmount" => mono.toner_amount, "Toner Amount", MonoFilm, 0, 100, 0, 1, 0, Plain;
     "crop.angle" => crop.geometry.angle, "Straighten", Geometry, -45, 45, 0, 0.01, 2, Centered;
 }
 

@@ -652,6 +652,10 @@ fn run(
         if s.spots.iter().any(|sp| sp.mode == lightcraft_develop::SpotMode::Fill) {
             return Err(Fallback::NotTried);
         }
+        // monochrome film look stages (halation, H&D curve, mono NR, custom gamma, toners) run on the CPU
+        if !s.mono.is_default() && s.section_enabled("monoFilm") {
+            return Err(Fallback::NotTried);
+        }
         // in flight until this returns; not tried once the process is ending (issue #620)
         let _work = exit::enter().ok_or(Fallback::NotTried)?;
         let gpu = device().ok_or(Fallback::NotTried)?;

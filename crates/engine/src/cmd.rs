@@ -36,6 +36,7 @@ mod masks;
 mod merge;
 pub mod metadata;
 pub mod missing;
+pub mod mono;
 mod organize;
 mod prefs;
 mod preset_files;
@@ -160,6 +161,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(lut_profiles::specs());
         v.extend(dcp_profiles::specs());
         v.extend(ir::specs());
+        v.extend(mono::specs());
         v.extend(mask_effects::specs());
         v.extend(cull::specs());
         v.extend(convert::specs());

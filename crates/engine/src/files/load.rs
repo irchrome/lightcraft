@@ -15,7 +15,7 @@ pub fn load_bytes(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, SourceInfo),
 
 /// [`load_bytes`] developing a raw file with an imported camera profile (`dcp`) in place of its own colour model.
 pub fn load_bytes_with(bytes: &[u8], max_edge: usize, dcp: Option<&DcpProfile>) -> Result<(Rgb32f, SourceInfo), String> {
-    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, outliers: false })
+    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, outliers: false, debayer: Default::default() })
 }
 
 /// [`load_bytes`] decoding a raw file as `with` says.
@@ -104,6 +104,62 @@ fn load_bytes_now(
             }
             Err(Err(e)) => return Err(e),
         };
+        // Embedded lens corrections are applied by the pipeline ("Enable Profile Corrections"), not baked in
+        // (removed before the camera look's binned sensor proxy too, which needs an empty `OpcodeList3`).
+        let info = raw.info();
+        let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
+
+        let mono_mode = match with.debayer.mode {
+            lightcraft_develop::DebayerMode::Auto if raw.cpp == 1 && raw.cfa.is_none() => {
+                Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoRaw)
+            }
+            lightcraft_develop::DebayerMode::MonoRaw => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoRaw),
+            lightcraft_develop::DebayerMode::MonoEqualized => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoEqualized),
+            lightcraft_develop::DebayerMode::MonoSuperpixel => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoSuperpixel),
+            lightcraft_develop::DebayerMode::MonoChannelR => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelR),
+            lightcraft_develop::DebayerMode::MonoChannelG => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelG),
+            lightcraft_develop::DebayerMode::MonoChannelB => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelB),
+            _ => None,
+        };
+        if let Some(mode) = mono_mode {
+            raw.opcodes.list3.retain(|op| !op.is_lens_correction());
+            let equalize = match with.debayer.equalize {
+                lightcraft_develop::EqualizeMethod::Off => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Off,
+                lightcraft_develop::EqualizeMethod::Global => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Global,
+                lightcraft_develop::EqualizeMethod::Adaptive => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Adaptive,
+            };
+            let opts = lightcraft_raw::mono_debayer::MonoDecodeOptions {
+                mode,
+                equalize,
+                equalize_strength: (with.debayer.equalize_strength as f32 / 100.0).clamp(0.0, 1.0),
+                phase_gains: with.debayer.phase_gains.as_array_f32(),
+                hot_pixels: with.debayer.mono_hot_pixels,
+                dead_pixels: with.debayer.mono_dead_pixels,
+                auto_meter: with.debayer.auto_meter,
+                preview_max_edge: (max_edge < usize::MAX).then_some(max_edge),
+            };
+            let (img, diag) = lightcraft_raw::mono_debayer::develop_mono(&raw, &opts).map_err(|e| e.to_string())?;
+            drop(bytes);
+            let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
+            let img = img.into_oriented(raw.orientation);
+            return Ok((
+                img,
+                None,
+                SourceInfo {
+                    raw: true,
+                    as_shot_temp: 6500.0,
+                    as_shot_tint: 0.0,
+                    lens,
+                    relative_wb: true,
+                    legacy_relative_wb: false,
+                    is_mono_source: true,
+                    mono_diagnostics: Some(Arc::new(diag)),
+                    ..Default::default()
+                },
+                used_reduced,
+            ));
+        }
+
         // single outlier photosites, replaced in the mosaic before anything is developed from it (#1345)
         if with.outliers {
             let t = std::time::Instant::now();
@@ -112,10 +168,6 @@ fn load_bytes_now(
                 eprintln!("[profile] raw outliers: {n} photosites replaced in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             }
         }
-        // Embedded lens corrections are applied by the pipeline ("Enable Profile Corrections"), not baked in
-        // (removed before the camera look's binned sensor proxy too, which needs an empty `OpcodeList3`).
-        let info = raw.info();
-        let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
         // (the camera look still pairs the sensor with the camera JPEG through the warp the camera applied to it)
         let lens_geometry = crate::camera_preview::lens_geometry(&raw.opcodes.list3);
         // A DNG's preview already has its lens opcodes applied. Keep them for its single tone fit,
@@ -170,7 +222,8 @@ fn load_bytes_now(
         // Previews and thumbnails bin the mosaic straight to (about) the size they need; only
         // larger levels (exports, 1:1) demosaic the whole sensor.
         let t0 = web_time::Instant::now();
-        let bin = bin_factor(&raw, max_edge);
+        let force_color = matches!(with.debayer.mode, lightcraft_develop::DebayerMode::ColorAhd | lightcraft_develop::DebayerMode::ColorBilinear);
+        let bin = if force_color { None } else { bin_factor(&raw, max_edge) };
         // (binned: block means, and which colours had a clipped sample in each block)
         let binned = match bin {
             Some(k) => raw.develop_binned_masked(k, HIGHLIGHT_CLIP).map_err(|e| e.to_string())?,
@@ -181,7 +234,12 @@ fn load_bytes_now(
         let (img, clip_mask) = match binned {
             Some((img, mask)) => (img, Some(mask)),
             None => {
-                let method = if max_edge <= 600 { lightcraft_raw::Method::Bilinear } else { lightcraft_raw::Method::Ahd };
+                let method = match with.debayer.mode {
+                    lightcraft_develop::DebayerMode::ColorAhd => lightcraft_raw::Method::Ahd,
+                    lightcraft_develop::DebayerMode::ColorBilinear => lightcraft_raw::Method::Bilinear,
+                    _ if max_edge <= 600 => lightcraft_raw::Method::Bilinear,
+                    _ => lightcraft_raw::Method::Ahd,
+                };
                 // demosaiced white balanced (the as-shot white the colour model below applies), camera RGB after it
                 // (demosaiced on the sensor's own scale, neutral edges get coloured outlines), and which channels
                 // were interpolated from clipped samples (issue #1328)
@@ -280,6 +338,8 @@ fn load_bytes_now(
                 local_tone,
                 // (the catalog knows the original's size: `media::source_info`)
                 native_long: None,
+                is_mono_source: false,
+                mono_diagnostics: None,
             },
             used_reduced,
         ));

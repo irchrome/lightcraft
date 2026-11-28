@@ -279,6 +279,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
         local_tone: f.local_tone.map(Arc::new),
         native_long: None,
+        ..Default::default()
     });
     Ok((img, tone, info))
 }
@@ -651,6 +652,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         denoised: None,
         camera_profile: None,
         outliers: false,
+        debayer: Default::default(),
         from_proxy: true,
         reduced: false,
     })

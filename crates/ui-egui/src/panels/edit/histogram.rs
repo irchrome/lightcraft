@@ -137,6 +137,14 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
         }
         flow.paint_curve(p, plot, &h);
     }
+    let is_mono = app.session.develop_of(id).is_some_and(|d| crate::is_bw(&d)) || app.session.source_info(id).is_mono_source;
+    if is_mono {
+        let tick_c = t.text_dim.gamma_multiply(0.45);
+        for z in 0..=10 {
+            let x = plot.left() + (x0 - plot.left()) * (z as f32 / 10.0);
+            p.line_segment([pos2(x, plot.bottom() - 5.0), pos2(x, plot.bottom())], Stroke::new(1.0, tick_c));
+        }
+    }
     let mut clicked = resp.clicked();
     // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
     // hovered beside the sliders, the left one too so they stay symmetric (#1640)
