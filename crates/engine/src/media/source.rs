@@ -100,6 +100,8 @@ pub struct RawDecode<'a> {
     pub dcp: Option<&'a DcpProfile>,
     /// Replace a raw's single outlier photosites first ([`DevelopSettings`] `detail.nr_outliers`).
     pub outliers: bool,
+    /// Monochrome / custom debayering parameters ([`DevelopSettings`] `debayer` or camera rule).
+    pub debayer: lightcraft_develop::DebayerSettings,
 }
 
 /// Decodes a file into a linear Rec.2020 image no larger than `max_edge` (set by the app), as the third argument says.
@@ -166,6 +168,8 @@ pub struct DecodedSource {
     pub camera_profile: Option<String>,
     /// Decoded with a raw's single outlier photosites replaced (`detail.nr_outliers`).
     pub outliers: bool,
+    /// Monochrome / custom debayering settings used when decoding this source.
+    pub debayer: lightcraft_develop::DebayerSettings,
     /// These pixels came from the photo's smart preview (an offline original), not from its file.
     /// A refresh must never rebuild a proxy from itself: that would stamp its older look as current.
     pub from_proxy: bool,
@@ -176,7 +180,17 @@ pub struct DecodedSource {
 
 impl DecodedSource {
     pub fn new(image: Arc<Rgb32f>, info: Option<SourceInfo>) -> Self {
-        DecodedSource { image, info, camera_tone: None, denoised: None, camera_profile: None, outliers: false, from_proxy: false, reduced: false }
+        DecodedSource {
+            image,
+            info,
+            camera_tone: None,
+            denoised: None,
+            camera_profile: None,
+            outliers: false,
+            debayer: Default::default(),
+            from_proxy: false,
+            reduced: false,
+        }
     }
 
     /// Whether this source can stand for one decoded with `outliers`: a raw decode must match it; anything without a
@@ -184,6 +198,11 @@ impl DecodedSource {
     /// facts say `raw` for a raw photo, so it is told apart by `from_proxy`.
     pub fn fits_outliers(&self, outliers: bool) -> bool {
         self.outliers == outliers || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
+    }
+
+    /// Whether this source can stand for one decoded with `debayer`.
+    pub fn fits_debayer(&self, debayer: &lightcraft_develop::DebayerSettings) -> bool {
+        self.debayer == *debayer || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
     }
 
     /// The picture to develop for a Denoise `amount` (0 to 1, see [`DevelopSettings::denoise_amount`]): the plain one,
@@ -279,6 +298,8 @@ pub enum SourceRef {
         camera_profile: Option<(String, Arc<DcpProfile>)>,
         /// Replace a raw's single outlier photosites before developing it (`detail.nr_outliers`).
         outliers: bool,
+        /// Monochrome / custom debayering settings for decoding this raw.
+        debayer: Box<lightcraft_develop::DebayerSettings>,
         /// A thumbnail's loader, used instead of `loader` (see [`ReducedLoader`]); `None` for every other job.
         reduced: Option<ReducedLoader>,
     },
@@ -306,19 +327,21 @@ impl SourceRef {
                 return Ok(DecodedSource { image: Arc::new(image), denoised: None, ..(**from).clone() });
             }
             SourceRef::Demo { scene, max_edge } => crate::demo::scene_pixels(scene, *max_edge)?,
-            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, reduced } => {
-                let with = RawDecode { dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()), outliers: *outliers };
+            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, debayer, reduced } => {
+                let with = RawDecode { dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()), outliers: *outliers, debayer: **debayer };
                 let made_with = camera_profile.as_ref().map(|(id, _)| id.clone());
                 let plain = || match (reduced, loader) {
                     (Some(l), _) => l(path, *max_edge, with).map(|(image, info, reduced)| DecodedSource {
                         reduced,
                         camera_profile: made_with.clone(),
                         outliers: *outliers,
+                        debayer: **debayer,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, Some(l)) => l(path, *max_edge, with).map(|(image, info)| DecodedSource {
                         camera_profile: made_with.clone(),
                         outliers: *outliers,
+                        debayer: **debayer,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, None) => Err(format!("no decoder available for {path}")),
@@ -345,6 +368,7 @@ impl SourceRef {
                                     denoised: twin.map(|t| Arc::new(Twin::new(Arc::new(t)))),
                                     camera_profile: made_with.clone(),
                                     outliers: *outliers,
+                                    debayer: **debayer,
                                     from_proxy: false,
                                     reduced: false,
                                 })

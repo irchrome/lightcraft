@@ -506,6 +506,9 @@ pub fn builtin() -> Vec<Preset> {
             json!({"treatment": "bw", "grading": {"shadows": {"hue": 32.0, "sat": 22.0, "lum": 0.0}, "highlights": {"hue": 42.0, "sat": 18.0, "lum": 0.0}}, "curve": {"shadows": 10.0}}),
         ),
     ]
+    .into_iter()
+    .chain(crate::mono_presets::built_in_presets())
+    .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]

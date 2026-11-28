@@ -47,6 +47,7 @@ pub mod local_tone;
 pub mod lut;
 pub mod mask_space;
 pub mod masks;
+pub mod mono_look;
 pub mod nrc_joint;
 pub mod optics;
 pub mod output;
@@ -120,6 +121,11 @@ pub struct SourceInfo {
     /// Noise reduction sizes its radii in the original's pixels ([`Plan::detail_scale`]), so a
     /// preview looks like the full-size render scaled down (issue #960).
     pub native_long: Option<usize>,
+    /// True when the decoded source came from a monochrome debayer mode (native mono or stripped
+    /// sensor): white-balance matrices are skipped.
+    pub is_mono_source: bool,
+    /// Sensor diagnostics measured during monochrome debayering (2×2 phase ratios, hot/dead fixes).
+    pub mono_diagnostics: Option<Arc<lightcraft_raw::mono_debayer::MonoDiagnostics>>,
 }
 
 impl Default for SourceInfo {
@@ -138,6 +144,8 @@ impl Default for SourceInfo {
             mattes: None,
             local_tone: None,
             native_long: None,
+            is_mono_source: false,
+            mono_diagnostics: None,
         }
     }
 }

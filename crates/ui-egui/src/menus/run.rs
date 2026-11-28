@@ -1100,6 +1100,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             panel(app, ctx, RightPanel::Edit, "Edit");
             Ok(Value::Null)
         }
+        "panel.debayer" => {
+            panel(app, ctx, RightPanel::Debayer, "Debayer");
+            Ok(Value::Null)
+        }
         "panel.profiles" => {
             // toggles between the profile browser and the Edit panel it belongs to
             app.ui.right = if app.ui.right == RightPanel::Profiles && crate::docking::exposed(app, crate::docking::Panel::Tools) {

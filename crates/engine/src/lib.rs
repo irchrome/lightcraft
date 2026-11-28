@@ -65,6 +65,7 @@ pub mod media;
 pub mod memory;
 pub mod merge;
 mod model_download;
+pub mod mono_presets;
 pub mod open_path;
 pub mod originals;
 mod pdf;

@@ -36,6 +36,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 }
                 for (id, icon, panel, tip) in [
                     ("edit", Icon::Sliders, RightPanel::Edit, "Edit (E)"),
+                    ("debayer", Icon::SensorGrid, RightPanel::Debayer, "Debayer & Mono Film"),
                     ("crop", Icon::Crop, RightPanel::Crop, "Crop & Rotate (C)"),
                     ("remove", Icon::Eraser, RightPanel::Remove, "Remove (H)"),
                     ("masking", Icon::Mask, RightPanel::Masking, "Masking (M)"),
@@ -45,7 +46,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     if icon_button(ui, id, icon, sz, on, has_photo, tip).clicked() {
                         let _ = app.run(&format!("panel.{id}"), json!({}));
                     }
-                    if id == "edit" {
+                    if id == "debayer" {
                         separator(ui, &t);
                     }
                 }

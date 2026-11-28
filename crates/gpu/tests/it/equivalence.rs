@@ -1658,3 +1658,28 @@ fn device_histogram_is_exact() {
     assert_eq!((r.image.width, r.image.height), (500, 400));
     assert_eq!(r.histogram, lightcraft_raster::Histogram::of_srgb8(&r.image), "window");
 }
+
+#[test]
+fn mono_film_bypasses_gpu_cleanly_and_default_keeps_parity() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(0, 160, 120);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(160, 120);
+    let mut s = DevelopSettings::default();
+    check("mono default", &src, &info, &s, &req);
+
+    s.mono = lightcraft_develop::MonoFilm {
+        gamma: lightcraft_develop::MonoGamma::Srgb222,
+        hd_curve_s: 2.0,
+        halation_amount: 35.0,
+        halation_threshold: 0.86,
+        nr_strength: 24.0,
+        toner: lightcraft_develop::MonoToner::Sepia,
+        toner_amount: 100.0,
+    };
+    assert!(matches!(lightcraft_gpu::try_render(&src, &info, &s, &req, None), Err(lightcraft_gpu::Fallback::NotTried)));
+    let cpu = render(&src, &info, &s, &req).image;
+    assert_eq!((cpu.width, cpu.height), (160, 120));
+}

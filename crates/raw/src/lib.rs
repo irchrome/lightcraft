@@ -44,6 +44,7 @@ mod ir_raw;
 pub mod kelvin_builtin;
 pub mod kelvin_presets;
 pub use craft_raw::lens_metadata;
+pub mod mono_debayer;
 pub mod opcodes;
 pub mod profile;
 mod saturation;

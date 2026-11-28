@@ -85,6 +85,8 @@ pub struct MediaCache {
     pub denoise: DenoiseIndex,
     /// Imported camera profiles by id ([`crate::cmd::dcp_profiles`]), handed to the decoder of photos using them.
     pub camera_profiles: std::collections::HashMap<String, LoadedCameraProfile>,
+    /// Saved default debayer settings per camera model or serial (`debayer.setCameraDefault`).
+    pub camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
 }
 
 /// An imported camera profile ready for the decoder, with a fingerprint of its file: decoded sources and cached renders

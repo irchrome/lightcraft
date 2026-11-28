@@ -8,12 +8,14 @@
 
 pub mod controls;
 pub mod ir_mix;
+pub mod mono;
 pub mod presets;
 pub mod segmask;
 pub mod settings;
 
 pub use controls::{CONTROLS, ControlSpec, Section, Track};
 pub use ir_mix::IrMixState;
+pub use mono::{DebayerMode, DebayerSettings, EqualizeMethod, MonoFilm, MonoGamma, MonoToner, PhaseGains};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups};
 pub use segmask::{SegMask, with_grid_interner};
 pub use settings::*;
@@ -65,6 +67,12 @@ impl DevelopSettings {
         }
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.channel_mixer)) {
             o.entry("channel_mixer").or_insert(m);
+        }
+        if let (Some(o), Ok(d)) = (v.as_object_mut(), serde_json::to_value(self.debayer)) {
+            o.entry("debayer").or_insert(d);
+        }
+        if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.mono)) {
+            o.entry("mono").or_insert(m);
         }
         v
     }
@@ -227,6 +235,8 @@ impl DevelopSettings {
                 self.profile = Profile::default();
             }
             Section::ChannelMixer => self.ir_mix = None,
+            Section::Debayer => self.debayer = DebayerSettings::default(),
+            Section::MonoFilm => self.mono = MonoFilm::default(),
             _ => {}
         }
     }

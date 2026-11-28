@@ -49,10 +49,12 @@ pub enum SettingsGroup {
     /// an infrared photo leaves that photo's red/blue swap and picked gains alone (issue #2158).
     ChannelMixer,
     Calibration,
+    Debayer,
+    MonoFilm,
 }
 
 impl SettingsGroup {
-    pub const ALL: [SettingsGroup; 21] = [
+    pub const ALL: [SettingsGroup; 23] = [
         SettingsGroup::Profile,
         SettingsGroup::Treatment,
         SettingsGroup::WhiteBalance,
@@ -74,13 +76,19 @@ impl SettingsGroup {
         SettingsGroup::LensBlur,
         SettingsGroup::ChannelMixer,
         SettingsGroup::Calibration,
+        SettingsGroup::Debayer,
+        SettingsGroup::MonoFilm,
     ];
 
-    /// Groups included by default when copying (Lightroom excludes crop, masks and spots by default).
+    /// Groups included by default when copying (Lightroom excludes crop, masks and spots by default;
+    /// Debayer is also excluded by default so copying edits from a monochrome camera doesn't override
+    /// colour debayering on a colour camera).
     pub fn default_copy() -> Vec<SettingsGroup> {
         SettingsGroup::ALL
             .into_iter()
-            .filter(|g| !matches!(g, SettingsGroup::Crop | SettingsGroup::Masks | SettingsGroup::Spots | SettingsGroup::RedEye))
+            .filter(|g| {
+                !matches!(g, SettingsGroup::Crop | SettingsGroup::Masks | SettingsGroup::Spots | SettingsGroup::RedEye | SettingsGroup::Debayer)
+            })
             .collect()
     }
 
@@ -107,6 +115,8 @@ impl SettingsGroup {
             SettingsGroup::LensBlur => "Lens Blur",
             SettingsGroup::ChannelMixer => "Channel Mixer",
             SettingsGroup::Calibration => "Calibration",
+            SettingsGroup::Debayer => "Debayer",
+            SettingsGroup::MonoFilm => "Mono Film",
         }
     }
 
@@ -134,6 +144,8 @@ impl SettingsGroup {
             SettingsGroup::LensBlur => &["lens_blur"],
             SettingsGroup::ChannelMixer => &["channel_mixer", "ir_mix"],
             SettingsGroup::Calibration => &["calibration"],
+            SettingsGroup::Debayer => &["debayer"],
+            SettingsGroup::MonoFilm => &["mono"],
         }
     }
 }
