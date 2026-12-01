@@ -11,6 +11,9 @@ use crate::{BlackLevel, Cfa, ColorData, LensMetadata, Mode, OpcodeLists, Orienta
 
 const EXIF_CFA_PATTERN: u16 = 0xa302;
 
+/// Whether this build was compiled with local LibRaw support for Nikon High Efficiency NEF (`HE` / `HE★`).
+pub const HAS_NIKON_HE: bool = cfg!(feature = "nikon-he");
+
 pub(crate) fn fallback_decode(bytes: &[u8], format: Option<RawFormat>, mode: Mode) -> Option<Result<RawImage>> {
     match format {
         Some(RawFormat::Orf) => try_olympus12(bytes, mode),

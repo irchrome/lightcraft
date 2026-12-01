@@ -152,6 +152,21 @@ fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
     }
 }
 
+fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, is_raw: bool, widget_id: &str, t: &Tokens) {
+    let preview_only_raw = is_raw && (app.session.catalog.photo(id).is_some_and(|p| p.preview_only.is_some()) || !app.session.source_info(id).raw);
+    if preview_only_raw {
+        ui.add_space(2.0);
+        let r = ui.label(
+            egui::RichText::new(crate::i18n::tr(
+                "Embedded JPEG preview only — camera DCP profiles need raw decoding (use a Nikon HE build for Nikon HE NEF, or convert to DNG).",
+            ))
+            .size(11.5)
+            .color(t.accent),
+        );
+        register(ui, widget_id, r.rect);
+    }
+}
+
 fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, raw: bool) {
     let t = Tokens::get(ui.ctx());
     let ir_dcps: Vec<(String, String)> = app
@@ -175,6 +190,7 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
             ui.add_space(2.0);
             ui.label(egui::RichText::new(crate::i18n::tr("No IR camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
         }
+        preview_only_dcp_notice(app, ui, id, is_raw, "irFcPreviewOnly", &t);
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             if text_button(ui, "irFcImportDcp", "Import DCP…", false).clicked() {
@@ -290,8 +306,11 @@ fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, 
         app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(pid, label)), settings: s });
     }
     let resp = if elided { resp.on_hover_text(shown) } else { resp };
-    if resp.clicked() && !active {
-        let _ = app.run("develop.profile", json!({"id": pid}));
+    if resp.clicked()
+        && !active
+        && let Err(e) = app.run("develop.profile", json!({"id": pid}))
+    {
+        app.toast(ui.ctx(), e);
     }
 }
 
@@ -318,6 +337,7 @@ fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
             ui.add_space(2.0);
             ui.label(egui::RichText::new(crate::i18n::tr("No Chrome camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
         }
+        preview_only_dcp_notice(app, ui, id, is_raw, "irAeroPreviewOnly", &t);
         ui.add_space(2.0);
         if text_button(ui, "irAeroImportDcp", "Import DCP…", false).clicked() {
             let _ = app.run("file.importPresets", json!({}));
@@ -662,6 +682,34 @@ mod tests {
         h.settle(SETTLE);
         assert!(widget(&h, "slider:wb.tempRel").is_some(), "reverting to lc.color must restore relative Temp slider");
         assert!(widget(&h, "slider:wb.temp").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_only_raw_shows_dcp_notice_in_ir_false_color_and_hides_it_when_decodable() {
+        let (mut h, _, _, dir) = app_with_nikon_raw_and_dcps("preview-only-notice");
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "irFcPreviewOnly").is_none(), "decodable raw must not show preview-only notice");
+
+        let pid = h.app.session.active().unwrap();
+        let p = h.app.session.catalog.photo(pid).unwrap().clone();
+        h.app
+            .session
+            .catalog
+            .apply(Op::SetContent {
+                id: pid,
+                width: p.width,
+                height: p.height,
+                file_size: p.file_size,
+                content_hash: p.content_hash.clone(),
+                preview_only: Some("Nikon High Efficiency NEF".into()),
+                preview_checked: "0.22.0-no-nikon-he".into(),
+            })
+            .unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "irFcPreviewOnly").is_some(), "preview-only raw must warn that DCP needs raw decoding");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

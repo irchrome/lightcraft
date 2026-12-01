@@ -50,6 +50,7 @@ pub mod import;
 mod import_move;
 mod ir_lightroom_meta;
 pub mod ir_profiles;
+pub use lightcraft_raw::HAS_NIKON_HE;
 pub mod lens_profiles;
 pub mod lensfun_download;
 pub mod library;

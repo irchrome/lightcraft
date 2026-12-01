@@ -15,7 +15,7 @@ Detailed inventory of the 9 fork features and touched upstream files: read [`doc
 - **Sync:** weekly `tools/sync-upstream.sh`; tag `ir-pre-sync-<date>` before rebase; `cargo xtask ci --quick` after; push `ir` with `--force-with-lease` only; `main` is fast-forward only; log every sync in `SYNC-LOG.md`.
 - **Build & run:**
   - `CARGO_TARGET_DIR=target/ir-agent cargo build --release -p lightcraft -p lightcraft-cli --features lightcraft/nikon-he,lightcraft-cli/nikon-he` (omit `--features` on machines without LibRaw).
-  - macOS app / public DMG (without `nikon-he`): `tools/install-macos-app.sh`.
+  - macOS app / public DMG: `tools/install-macos-app.sh` (`--install` auto-enables `--nikon-he` when local LibRaw is present, use `--no-nikon-he` for pure Rust; `--dmg` always builds pure Rust without LibRaw).
   - Keep `SDKROOT` pointing to macOS 26.5 SDK in `~/.cargo/config.toml` (27.0 SDK breaks linker on macOS 26.6).
   - Desktop control port: `18720` (never default `7980`).
 - **Language:** code, commits, and repo docs in English; owner reports in Russian (in IR vault).

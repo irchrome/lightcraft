@@ -138,12 +138,15 @@ pub(super) fn embedded_thumb_key(k: Hash128) -> Hash128 {
 /// pixels after Reload. Other formats keep their existing keys. This is deliberately not
 /// part of `content_key`: smart previews and denoise products identify the original file.
 pub(super) fn decoder_key(p: &Photo) -> u64 {
-    if !p.format.eq_ignore_ascii_case("ORF") {
+    let h = if p.format.eq_ignore_ascii_case("ORF") {
+        Hasher128::new().str("orf-withdrawal-v1").u64(u64::from(p.preview_only.is_some())).finish()
+    } else if p.format.eq_ignore_ascii_case("NEF") {
+        Hasher128::new().str("nikon-he-v1").u64(u64::from(lightcraft_raw::HAS_NIKON_HE)).u64(u64::from(p.preview_only.is_some())).finish()
+    } else {
         return 0;
-    }
+    };
     // Spread the status bit: this salt is XORed with frontend dimensions, so adjacent
     // integers could cancel a small resize occurring at the same time as a recheck.
-    let h = Hasher128::new().str("orf-withdrawal-v1").u64(u64::from(p.preview_only.is_some())).finish();
     ((h.0 as u64) ^ ((h.0 >> 64) as u64)) | 1
 }
 

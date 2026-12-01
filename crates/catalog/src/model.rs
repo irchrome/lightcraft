@@ -482,6 +482,12 @@ pub fn preview_stamp(preview_only: &Option<String>) -> String {
     if preview_only.is_some() { APP_VERSION.to_string() } else { String::new() }
 }
 
+/// Stamp for Nikon NEF files encoding both app version and whether `nikon-he` decoding is enabled,
+/// so switching between pure-Rust and Nikon HE builds automatically triggers a recheck.
+fn nef_preview_stamp() -> String {
+    if lightcraft_raw::HAS_NIKON_HE { format!("{APP_VERSION}+nikon-he") } else { format!("{APP_VERSION}-no-nikon-he") }
+}
+
 impl Photo {
     /// Keep the newest [`HISTORY_LIMIT`](crate::HISTORY_LIMIT) History steps; the cursor moves with
     /// its step, or to the oldest step kept when its own is dropped. Returns how many were dropped.
@@ -541,15 +547,25 @@ impl Photo {
         self.preview_checked = self.preview_stamp(&preview_only);
         self.preview_only = preview_only;
     }
-    /// The stamp for a fresh probe. Supported ORFs keep it too, so the support-withdrawal
-    /// recheck runs once, without repeatedly probing uncompressed ORFs on every library open.
+    /// The stamp for a fresh probe. Supported ORFs and NEFs keep it too: ORFs for support-withdrawal
+    /// rechecks, and NEFs so switching between pure-Rust and `nikon-he` builds refreshes preview status.
     pub fn preview_stamp(&self, preview_only: &Option<String>) -> String {
-        if self.format.eq_ignore_ascii_case("orf") { APP_VERSION.to_string() } else { preview_stamp(preview_only) }
+        if self.format.eq_ignore_ascii_case("orf") {
+            APP_VERSION.to_string()
+        } else if self.format.eq_ignore_ascii_case("nef") {
+            nef_preview_stamp()
+        } else {
+            preview_stamp(preview_only)
+        }
     }
-    /// A preview-only photo or ORF whose support was checked by another app version (or before
-    /// stamps existed), so this build should probe its file again (issues #662 and #3775).
+    /// A preview-only photo, ORF, or NEF whose support was checked by another app version or build
+    /// capability (or before stamps existed), so this build should probe its file again.
     pub fn preview_only_stale(&self) -> bool {
-        (self.preview_only.is_some() || self.format.eq_ignore_ascii_case("orf")) && self.preview_checked != APP_VERSION
+        if self.format.eq_ignore_ascii_case("nef") {
+            self.preview_checked != nef_preview_stamp()
+        } else {
+            (self.preview_only.is_some() || self.format.eq_ignore_ascii_case("orf")) && self.preview_checked != APP_VERSION
+        }
     }
     /// A raw file developed from its sensor data: not a rendered image, and not a raw shown from
     /// its embedded preview ([`Photo::preview_only`]).

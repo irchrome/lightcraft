@@ -52,7 +52,7 @@ pub fn stale(cat: &Catalog, all: bool) -> Vec<Stale> {
                         && p.preview_only.is_none()
                         && p.preview_checked.is_empty()
                         && p.meta.camera.trim().is_empty())
-                    || (all && (p.preview_only.is_some() || p.format.eq_ignore_ascii_case("orf"))))
+                    || (all && (p.preview_only.is_some() || p.format.eq_ignore_ascii_case("orf") || p.format.eq_ignore_ascii_case("nef"))))
         })
         .filter_map(|p| p.library_file().map(|path| Stale::of(p, path)))
         .collect()

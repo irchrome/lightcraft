@@ -33,6 +33,20 @@ fn orf_support_checks_keep_a_stamp_even_when_sensor_data_decodes() {
 }
 
 #[test]
+fn nef_support_checks_track_nikon_he_capability() {
+    let mut p = Photo::new(PhotoId(1), Source::File { path: "a.nef".into() }, "a.nef", "NEF", 4, 3, "2026-12-02");
+    p.kind = MediaKind::Raw;
+    assert!(p.preview_only_stale(), "unstamped NEF needs capability check");
+    p.set_preview_only(None);
+    let expected_suffix = if lightcraft_raw::HAS_NIKON_HE { "+nikon-he" } else { "-no-nikon-he" };
+    assert_eq!(p.preview_checked, format!("{APP_VERSION}{expected_suffix}"));
+    assert!(!p.preview_only_stale());
+    let opposite_suffix = if lightcraft_raw::HAS_NIKON_HE { "-no-nikon-he" } else { "+nikon-he" };
+    p.preview_checked = format!("{APP_VERSION}{opposite_suffix}");
+    assert!(p.preview_only_stale(), "NEF checked by opposite nikon-he capability must be stale");
+}
+
+#[test]
 fn date_token_matches_time_part_case_insensitively() {
     let mut c = Catalog::new();
     let a = photo(&mut c, "a.jpg", "2026-05-01T10:00:00");

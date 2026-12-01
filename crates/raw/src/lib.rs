@@ -60,6 +60,7 @@ pub use craft_raw::{
 pub use demosaic::{Method, demosaic};
 pub use dngwrite::{DngCompression, DngWriteOptions, write_dng, write_rendered_dng};
 pub use hotpixel::HOT_PIXEL_MAX_SHARE;
+pub use ir_raw::HAS_NIKON_HE;
 pub use lens_metadata::LensMetadata;
 pub use lightcraft_color::Mat3;
 pub use lightcraft_geom::Orientation;
