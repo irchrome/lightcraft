@@ -1,6 +1,6 @@
 # LightCraft IR
 
-An infrared photography fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) — the open-source, pure-Rust photo library and non-destructive raw developer, rebased on upstream `v0.21.1`.
+An infrared photography fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) — the open-source, pure-Rust photo library and non-destructive raw developer, rebased on upstream `v0.22.0`.
 
 - **Website:** [https://irchrome.art](https://irchrome.art)
 - **Telegram:** [https://t.me/revvoensovet](https://t.me/revvoensovet)
