@@ -8,7 +8,7 @@ pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
 /// The fork author's English CV.
 pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
 /// Default fork version shown when `LIGHTCRAFT_IR_VERSION` is not set at compile time.
-pub const FORK_VERSION: &str = "0.22.0-ir.1-beta.2";
+pub const FORK_VERSION: &str = "0.22.0-ir.1-beta.3";
 
 /// Returns the LightCraft IR fork version embedded at compile time or [`FORK_VERSION`].
 pub fn fork_version() -> &'static str {
