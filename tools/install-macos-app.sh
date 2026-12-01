@@ -77,15 +77,15 @@ verify_nikon_he_binary() {
   local bin="$1"
   local expected="$2"
   local has_symbol=0
-  if nm "$bin" 2>/dev/null | grep -q "lc_nikon_he_decode"; then
+  if nm "$bin" 2>/dev/null | grep -E "lightcraft_nikon_he|lc_nikon_he_decode|libraw_" >/dev/null; then
     has_symbol=1
   fi
   if [[ "$expected" = 0 && "$has_symbol" = 1 ]]; then
-    echo "error: pure-Rust build unexpectedly links lc_nikon_he_decode ($bin)" >&2
+    echo "error: pure-Rust build unexpectedly links Nikon HE / LibRaw symbols ($bin)" >&2
     exit 1
   fi
   if [[ "$expected" = 1 && "$has_symbol" = 0 ]]; then
-    echo "error: --nikon-he build is missing lc_nikon_he_decode ($bin)" >&2
+    echo "error: --nikon-he build is missing Nikon HE / LibRaw symbols ($bin)" >&2
     exit 1
   fi
 }
