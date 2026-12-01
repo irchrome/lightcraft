@@ -45,6 +45,7 @@ SHORT_VERSION="$(awk '
 ' "$ROOT/Cargo.toml")"
 BUILD_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 FULL_VERSION="${LIGHTCRAFT_IR_VERSION:-${SHORT_VERSION}-ir}"
+export LIGHTCRAFT_IR_VERSION="$FULL_VERSION"
 
 echo "==> LightCraft IR ${FULL_VERSION} (commit ${BUILD_SHA}, nikon-he=${NIKON_HE})"
 

@@ -7,11 +7,19 @@ use crate::theme::Tokens;
 pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
 /// The fork author's English CV.
 pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
+/// Default fork version shown when `LIGHTCRAFT_IR_VERSION` is not set at compile time.
+pub const FORK_VERSION: &str = "0.22.0-ir.1-beta.2";
+
+/// Returns the LightCraft IR fork version embedded at compile time or [`FORK_VERSION`].
+pub fn fork_version() -> &'static str {
+    option_env!("LIGHTCRAFT_IR_VERSION").filter(|v| !v.is_empty()).unwrap_or(FORK_VERSION)
+}
 
 /// Shown under the version line: this build is the infrared fork, what it adds, and where its source lives.
 pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(crate::i18n::tr("LightCraft IR — a fork for infrared photography.")).font(t.semibold(15.0)).color(t.accent));
+    ui.label(egui::RichText::new(format!("LightCraft IR {}", fork_version())).font(t.semibold(13.0)).color(t.text));
     ui.label(crate::i18n::tr(
         "Adds dedicated Infrared Edit sections, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.",
     ));
