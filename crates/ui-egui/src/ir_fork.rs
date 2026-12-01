@@ -5,6 +5,8 @@ use crate::theme::Tokens;
 
 /// The fork's public repository.
 pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
+/// The fork author's English CV.
+pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
 
 /// Shown under the version line: this build is the infrared fork, what it adds, and where its source lives.
 pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -13,9 +15,17 @@ pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.label(crate::i18n::tr(
         "Adds dedicated Infrared Edit sections, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.",
     ));
-    let r = ui.link(crate::i18n::tr("IR fork on GitHub")).on_hover_text(FORK_GITHUB);
-    if r.clicked() {
-        let _ = crate::links::open(app, FORK_GITHUB);
-    }
+    ui.horizontal(|ui| {
+        ui.label(crate::i18n::tr("Maintained by"));
+        let cv = ui.link("Alexandr Korolev").on_hover_text(FORK_AUTHOR_CV);
+        if cv.clicked() {
+            let _ = crate::links::open(app, FORK_AUTHOR_CV);
+        }
+        ui.label("·");
+        let r = ui.link(crate::i18n::tr("IR fork on GitHub")).on_hover_text(FORK_GITHUB);
+        if r.clicked() {
+            let _ = crate::links::open(app, FORK_GITHUB);
+        }
+    });
     ui.add_space(4.0);
 }
