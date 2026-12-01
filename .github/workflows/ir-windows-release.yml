@@ -1,0 +1,152 @@
+name: LightCraft IR Windows x64 Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to build from and attach to (empty: build current branch, artifacts only)"
+        type: string
+        default: "v0.22.0-ir.1-beta.1"
+      upload_to_release:
+        description: "Upload Windows x64 portable zip to the GitHub release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ir-windows-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-ir-release
+
+      - name: Build pure-Rust Windows x64 binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Root = (Get-Location).Path
+          . (Join-Path $Root 'packaging\windows\fonts.ps1')
+          Initialize-CraftFonts $Root
+          "CRAFT_FONTS_DIR=$env:CRAFT_FONTS_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $env:LIGHTCRAFT_BUILD_CHANNEL = 'stable'
+          $env:LIGHTCRAFT_REQUIRE_WINRES = '1'
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+          $env:LIGHTCRAFT_BUILD_SHA = (git rev-parse HEAD)
+
+          cargo build --release --locked -p lightcraft -p lightcraft-cli --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+
+      - name: Verify PE headers and package portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Root = (Get-Location).Path
+          $Bin = Join-Path $Root 'target\x86_64-pc-windows-msvc\release'
+
+          function Get-PeHeader([string] $Path) {
+            $bytes = [System.IO.File]::ReadAllBytes($Path)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            return @{
+              Machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+              Subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+            }
+          }
+
+          foreach ($check in @(@('lightcraft.exe', 2), @('lightcraft-cli.exe', 3))) {
+            $h = Get-PeHeader (Join-Path $Bin $check[0])
+            if ($h.Machine -ne 0x8664) { throw "$($check[0]) machine 0x$('{0:X}' -f $h.Machine) != 0x8664" }
+            if ($h.Subsystem -ne $check[1]) { throw "$($check[0]) subsystem $($h.Subsystem) != $($check[1])" }
+            Write-Output "ok $($check[0]): x64, PE subsystem $($h.Subsystem)"
+          }
+
+          & (Join-Path $Bin 'lightcraft-cli.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw "lightcraft-cli.exe --version failed" }
+
+          $Tag = '${{ inputs.release_tag }}'.Trim()
+          if ($Tag) {
+            $Version = $Tag -replace '^v', ''
+          } else {
+            $inPkg = $false
+            foreach ($line in Get-Content (Join-Path $Root 'Cargo.toml')) {
+              if ($line -match '^\s*\[') { $inPkg = ($line.Trim() -eq '[workspace.package]'); continue }
+              if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $Version = "$($Matches[1])-ir"; break }
+            }
+          }
+
+          $Dist = Join-Path $Root 'dist\release'
+          $StageName = "LightCraft-IR-$Version-windows-x64-portable"
+          $Stage = Join-Path $Root "target\windows-ir-package\$StageName"
+          Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $Stage, $Dist | Out-Null
+
+          Copy-Item (Join-Path $Bin 'lightcraft.exe') (Join-Path $Stage 'LightCraft-IR.exe')
+          Copy-Item (Join-Path $Bin 'lightcraft-cli.exe') (Join-Path $Stage 'lightcraft-cli.exe')
+
+          foreach ($f in 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE') {
+            $p = Join-Path $Root $f
+            if (Test-Path $p) { Copy-Item $p $Stage }
+          }
+
+          $FontsDir = $env:CRAFT_FONTS_DIR
+          if (-not $FontsDir) {
+            $candidate = Join-Path $Root '..\craft-fonts'
+            if (Test-Path $candidate) { $FontsDir = (Resolve-Path $candidate).Path }
+          }
+          . (Join-Path $Root 'packaging\windows\font-licences.ps1')
+          Write-FontLicences (Join-Path $Stage 'FONT-LICENCES.txt') (Join-Path $Root 'assets\fonts\OFL-Inter.txt') $FontsDir
+          if ($FontsDir) {
+            Get-ChildItem -Path (Join-Path $FontsDir 'fonts\*\OFL.txt') -ErrorAction SilentlyContinue | ForEach-Object {
+              Copy-Item $_.FullName (Join-Path $Stage "OFL-$($_.Directory.Name).txt")
+            }
+          }
+
+          $ZipName = "$StageName.zip"
+          $ZipPath = Join-Path $Dist $ZipName
+          Remove-Item -Force $ZipPath -ErrorAction SilentlyContinue
+          Compress-Archive -Path $Stage -DestinationPath $ZipPath
+
+          $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
+          $ShaPath = "$ZipPath.sha256"
+          [IO.File]::WriteAllText($ShaPath, "$Hash  $ZipName`n")
+          Get-Item $ZipPath, $ShaPath | Format-Table Name, Length
+          Get-Content $ShaPath
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lightcraft-ir-windows-x64-portable
+          path: |
+            dist/release/LightCraft-IR-*-windows-x64-portable.zip
+            dist/release/LightCraft-IR-*-windows-x64-portable.zip.sha256
+
+      - name: Attach assets to GitHub release
+        if: inputs.upload_to_release && inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path 'dist\release\LightCraft-IR-*-windows-x64-portable.zip*' | ForEach-Object { $_.FullName }
+          if (-not $files) { throw 'No Windows portable zip artifacts found to upload' }
+          gh release upload "${{ inputs.release_tag }}" @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
