@@ -58,10 +58,14 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
 
 fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<DevelopSettings>, bool) {
     let d = app.session.develop_of(id).unwrap_or_default();
-    // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale
-    let raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw() && !p.relative_wb());
+    let info = app.session.source_info(id);
+    // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale;
+    // an imported DCP with colour matrices unlocks Kelvin WB even for cameras without built-in matrices
+    let develops_raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw());
+    let relative = develops_raw && info.relative_wb;
+    let raw = develops_raw && !relative;
     let mut d = d;
-    if d.wb.mode == WbMode::AsShot && app.session.catalog.photo(id).is_some_and(|p| p.relative_wb()) {
+    if d.wb.mode == WbMode::AsShot && relative {
         let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
         wb.temp = 6500.0;
         wb.tint = 0.0;
@@ -69,7 +73,6 @@ fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<Develop
         // the Kelvin sliders show the white balance in effect: As Shot reads the file's as-shot white (the stored
         // numbers can predate a decoder update, or the camera's matrices giving the file its Kelvin scale), a
         // preset its Kelvin value, and a value written on the old relative scale the Kelvin it renders as
-        let info = app.session.source_info(id);
         let (temp, tint) = lightcraft_engine::pipeline::local::effective_wb(&info, &d);
         let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
         wb.temp = temp;

@@ -143,9 +143,9 @@ fn load_bytes_now(
         };
         // An imported camera profile replaces the file's colour model (its matrices and look; the shot's white stays), so
         // the starting colour and the white balance scale below come from it, not from a fitted or built-in look.
-        // (the white balance stays on the scale the file and its camera give, the one the catalog's
-        // `Photo::relative_wb` and the quick previews use: a profile's matrices must not turn a relative white balance
-        // into Kelvin, which would read existing edits as absolute temperatures)
+        // When the DCP supplies colour matrices (`own_matrix`), Kelvin WB and camera-space matrix rebalancing are
+        // unlocked even for cameras without built-in matrices (`keeping_classification_of`), preserving `legacy_relative`
+        // so existing relative-scale edits (6500 K / 0 = as shot) map cleanly onto the DCP's Kelvin scale.
         let own_scale = dcp.map(|_| WbScaleOf::new(raw.format, &raw.color, raw.wb_multipliers, &raw.metadata));
         if let Some(p) = dcp {
             raw.color = p.applied_to(&raw.color);
@@ -339,11 +339,19 @@ impl WbScaleOf {
         WbScaleOf { own_matrix, relative: fitted && !covered, legacy_relative: fitted && covered, scale_white, camera }
     }
 
-    /// This scale (a raw's, with an imported camera profile's colour model) on the white-balance scale `own` (the
-    /// same raw's with its own colour) gives: relative, or Kelvin edited on the relative scale before. The matrices,
-    /// and so the colour and the as-shot reading, stay this scale's.
+    /// Combine a profile-applied scale (`self`) with the raw's own scale (`own`).
+    ///
+    /// Fork (irchrome/lightcraft): when an imported DCP supplies colour matrices (`self.own_matrix`),
+    /// unlock the Kelvin white-balance scale and camera-space rebalancing (`relative = false`) even
+    /// for cameras without built-in spectral matrices or Kelvin presets; set `legacy_relative = true`
+    /// when the raw was previously relative so existing `WbScale::Legacy` edits (6500 K / 0 = as shot)
+    /// compose cleanly onto the DCP's Kelvin scale via `legacy_to_kelvin`.
     pub(super) fn keeping_classification_of(self, own: &WbScaleOf) -> Self {
-        WbScaleOf { relative: own.relative, legacy_relative: own.legacy_relative, ..self }
+        if self.own_matrix {
+            WbScaleOf { relative: false, legacy_relative: own.relative || own.legacy_relative, ..self }
+        } else {
+            WbScaleOf { relative: own.relative, legacy_relative: own.legacy_relative, ..self }
+        }
     }
 
     /// What a DNG of this raw's camera RGB declares so that it shows the white balance as this scale does: the
@@ -489,12 +497,11 @@ mod camera_tone_tests {
 mod wb_scale_tests {
     use super::WbScaleOf;
 
-    /// CodeRabbit on #1063: a raw edited on the relative white-balance scale (no colour matrices, none measured for
-    /// its camera) turned to Kelvin once an imported camera profile's matrices replaced its colour, so its existing
-    /// edits (6500 K / 0 = as shot) were read as absolute temperatures, and the catalog and quick previews still
-    /// used the relative scale. The profile's matrices stay; the scale is the file's.
+    /// Fork (irchrome/lightcraft): a matrix-bearing DCP unlocks Kelvin white balance and camera-space matrix
+    /// rebalancing on a relative-WB raw (marking `legacy_relative = true` so prior 6500/0 edits stay as shot),
+    /// whereas a DCP without matrices keeps the raw on the relative scale.
     #[test]
-    fn a_camera_profile_keeps_a_relative_white_balance_relative() {
+    fn a_matrix_dcp_unlocks_kelvin_wb_while_a_matrixless_dcp_stays_relative() {
         let format = lightcraft_raw::RawFormat::Cr3;
         let meta = lightcraft_meta::Metadata::default();
         let own_color = lightcraft_raw::ColorData::default();
@@ -503,10 +510,17 @@ mod wb_scale_tests {
         let m = lightcraft_color::Mat3([[0.9, 0.1, 0.0], [0.1, 0.8, 0.1], [0.0, 0.2, 0.8]]);
         let profiled = lightcraft_raw::ColorData { illuminant: [21, 0], color_matrix: [Some(m), None], ..Default::default() };
         let with = WbScaleOf::new(format, &profiled, Some([2.0, 1.0, 1.5]), &meta);
-        assert!(!with.relative, "the profile's matrices alone would make it Kelvin");
+        assert!(!with.relative, "the profile's matrices unlock Kelvin WB");
         let kept = with.keeping_classification_of(&own);
-        assert!(kept.relative && !kept.legacy_relative && kept.own_matrix, "relative, with the profile's matrices");
-        assert_eq!(kept.as_shot(lightcraft_color::Xy { x: 0.3127, y: 0.329 }), (6500.0, 0.0));
+        assert!(!kept.relative && kept.legacy_relative && kept.own_matrix, "Kelvin, legacy-relative, with the profile's matrices");
+        let d65 = lightcraft_color::Xy { x: 0.3127, y: 0.329 };
+        let (as_t, _) = kept.as_shot(lightcraft_color::cct::temp_tint_to_xy(4200.0, 0.0));
+        assert!((as_t - 4200.0).abs() < 2.0, "expected DCP Kelvin as-shot (~4200 K), got {as_t}");
+
+        let without_matrices = WbScaleOf::new(format, &own_color, Some([2.0, 1.0, 1.5]), &meta);
+        let kept_rel = without_matrices.keeping_classification_of(&own);
+        assert!(kept_rel.relative && !kept_rel.legacy_relative && !kept_rel.own_matrix);
+        assert_eq!(kept_rel.as_shot(d65), (6500.0, 0.0));
     }
 }
 

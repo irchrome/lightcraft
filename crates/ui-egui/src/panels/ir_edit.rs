@@ -615,4 +615,54 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn unmeasured_raw_switches_wb_slider_from_relative_to_kelvin_with_ir_dcp() {
+        let dir = std::env::temp_dir().join(format!("lc-ir-edit-em1ii-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ir_dcp_path = dir.join("em1ii-ir.dcp");
+        std::fs::write(&ir_dcp_path, minimal_dcp("E-M1 II Infrared -100", "E-M1MarkII")).unwrap();
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph =
+            Photo::new(pid, Source::File { path: dir.join("P1000001.ORF").to_string_lossy().into() }, "P1000001.ORF", "ORF", 600, 400, "2026-12-01");
+        ph.kind = MediaKind::Raw;
+        ph.meta.make = "OLYMPUS CORPORATION".into();
+        ph.meta.camera = "OLYMPUS CORPORATION E-M1MarkII".into();
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+
+        let ir_r = s.execute("profile.import", &json!({"paths": [ir_dcp_path.to_string_lossy()]})).unwrap();
+        let ir_id = ir_r["imported"][0]["id"].as_str().unwrap().to_string();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let mut app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
+        app.ui.view = ViewMode::Detail;
+        app.ui.right = RightPanel::Edit;
+        app.ui.histogram = false;
+        app.ui.open_sections.clear();
+        let mut h = Headless::new(app, [1200.0, 1800.0], 1.0);
+        h.settle(SETTLE);
+
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.tempRel").is_some(), "unmeasured ORF on lc.color must use relative Temp slider");
+        assert!(widget(&h, "slider:wb.temp").is_none());
+
+        let ir_widget = format!("irFcProfile:{ir_id}");
+        assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.temp").is_some(), "selecting matrix DCP must unlock Kelvin Temp slider");
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irFcProfile:lc.color"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.tempRel").is_some(), "reverting to lc.color must restore relative Temp slider");
+        assert!(widget(&h, "slider:wb.temp").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

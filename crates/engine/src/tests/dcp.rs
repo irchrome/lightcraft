@@ -644,3 +644,50 @@ fn dcp_look_tables_are_deferred_after_wb_so_wb_pick_and_swap_stay_neutral() {
     s.close_library().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn matrix_dcp_switches_unmeasured_raw_source_info_from_relative_to_kelvin_and_back() {
+    let dir = temp_dir("relative-to-kelvin");
+    let (lib, files) = (dir.join("lib"), dir.join("files"));
+    std::fs::create_dir_all(&files).unwrap();
+
+    let mut prof = swapping_profile("E-M1 II Infrared");
+    prof.camera_model = "E-M1MarkII".into();
+    let dcp_path = files.join("em1ii-ir.dcp");
+    std::fs::write(&dcp_path, write_dcp(&prof).unwrap()).unwrap();
+
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let id = s.catalog.alloc_photo_id();
+    let mut ph = lightcraft_catalog::Photo::new(
+        id,
+        lightcraft_catalog::Source::File { path: files.join("P1000001.ORF").to_string_lossy().into() },
+        "P1000001.ORF",
+        "ORF",
+        600,
+        400,
+        "2026-12-01T00:00:00",
+    );
+    ph.kind = lightcraft_catalog::MediaKind::Raw;
+    ph.meta.make = "OLYMPUS CORPORATION".into();
+    ph.meta.camera = "OLYMPUS CORPORATION E-M1MarkII".into();
+    s.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+
+    assert!(s.catalog.photo(id).unwrap().relative_wb(), "unmeasured ORF starts relative");
+    assert!(s.source_info(id).relative_wb, "lc.color keeps relative WB");
+
+    let dcp_id =
+        s.execute("profile.import", &json!({"paths": [dcp_path.to_string_lossy()]})).unwrap()["imported"][0]["id"].as_str().unwrap().to_string();
+    s.execute("develop.profile", &json!({"id": dcp_id})).unwrap();
+
+    let with_dcp = s.source_info(id);
+    assert!(!with_dcp.relative_wb, "matrix-bearing DCP unlocks Kelvin WB");
+    assert!(with_dcp.legacy_relative_wb, "prior relative edits stay mapped via legacy_relative_wb");
+
+    s.execute("develop.profile", &json!({"id": "lc.color"})).unwrap();
+    assert!(s.source_info(id).relative_wb, "switching back to lc.color restores relative WB");
+
+    s.close_library().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -11,6 +11,7 @@
 ### Streamlined IR workflow in Edit
 - Dedicated `IR-FALSE-COLOR`, `IR-MONO`, and `AEROCHROME` sections live directly at the top of `Edit` (the duplicate legacy Infrared tab was removed).
 - `1300 K` lower Kelvin floor for deep-red IR RAWs and post-WB application of imported DCP `HueSatMap` / `LookTable` tables so large infrared WB shifts stay colour-accurate.
+- Kelvin white balance and DCP camera-matrix rebalancing for Fujifilm `GFX50S II` `.RAF` files (via `0xf00c`) and for any proprietary RAW when an imported matrix-bearing `.dcp` profile is active.
 - 46 clean-room sRGB infrared mixes with live hover preview, `ir_gamut` soft highlight compression (CPU + GPU), and single-step Undo swap reset on profile switch.
 
 ## LightCraft IR 0.21.1-ir

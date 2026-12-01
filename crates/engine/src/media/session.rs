@@ -43,12 +43,12 @@ impl crate::Session {
             source_edge_needed(&p, &settings, apply_crop, max_w.max(max_h))
         });
         // the Before side develops with the Before settings' camera profile (or none), not the edit's
-        let source = if before {
+        let (source, info) = if before {
             let mut q = (*p).clone();
             q.develop = settings.clone();
-            self.media.source_ref(&q, level)
+            (self.media.source_ref(&q, level), self.header_source_info(&q))
         } else {
-            self.media.source_ref(&p, level)
+            (self.media.source_ref(&p, level), self.header_source_info(&p))
         };
         let request = RenderRequest { apply_crop, ..RenderRequest::fit(max_w, max_h) };
         // the photo id is part of the key: two photos with the same settings and size must not
@@ -106,7 +106,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: source_info(&p),
+            info,
             settings,
             request,
             key,
@@ -132,6 +132,7 @@ impl crate::Session {
         p.develop = Arc::new(settings.clone());
         if self.media.camera_profile_of(&p).map(|c| c.0) != own_profile {
             job.source = self.media.source_ref(&p, job.level);
+            job.info = self.header_source_info(&p);
         }
         job.settings = Arc::new(settings.clone());
         job.ai_defringe = self.aidefringe_for_render(&p, settings, false).ok().flatten();
@@ -215,7 +216,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: source_info(&p),
+            info: self.header_source_info(&p),
             settings: Arc::new(settings.clone()),
             request: RenderRequest { apply_crop: true, ..RenderRequest::fit(edge, edge) },
             key: (ck.0 as u64) ^ ((ck.0 >> 64) as u64),
@@ -278,7 +279,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: source_info(&p),
+            info: self.header_source_info(&p),
             settings: Arc::new(settings),
             request: RenderRequest { apply_crop: true, ..RenderRequest::fit(edge, edge) },
             key: (ck.0 as u64) ^ ((ck.0 >> 64) as u64),
@@ -640,10 +641,20 @@ impl crate::Session {
         Ok(job)
     }
 
+    fn header_source_info(&self, p: &Photo) -> SourceInfo {
+        let mut info = source_info(p);
+        if info.raw && info.relative_wb && self.media.camera_profile_of(p).is_some_and(|(_, prof)| lightcraft_raw::color::has_matrix(&prof.color)) {
+            info.relative_wb = false;
+            info.legacy_relative_wb = true;
+            (info.as_shot_temp, info.as_shot_tint) = p.as_shot_wb.unwrap_or((5500.0, 0.0));
+        }
+        info
+    }
+
     /// Prefer decoder facts to header-only metadata for pixel-statistics commands.
     pub fn source_info(&self, id: PhotoId) -> SourceInfo {
         let photo = self.catalog.photo(id);
-        let header = photo.map(|p| source_info(p)).unwrap_or_default();
+        let header = photo.map(|p| self.header_source_info(p)).unwrap_or_default();
         let profile = photo.and_then(|p| self.media.camera_profile_of(p)).map(|(tag, _)| tag);
         self.media.source_facts(id, header, profile.as_deref())
     }

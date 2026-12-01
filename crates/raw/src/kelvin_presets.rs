@@ -60,10 +60,10 @@ const MODELS: &[(&str, &str)] = &[
     ("CANON", "PowerShot G1 X Mark III"),
 ];
 
-/// Fujifilm's X-Trans III bodies, whose raws carry the camera's own neutral multipliers for Illuminant A and D65
-/// (`vendor::raf`, tag `0xf00c`; see [`KelvinPresets::from_neutral_pair`]): checked on the files of each (X-T20,
-/// X-T2, X-Pro2, X-E3, X-H1, X100F), the Exif model as Fujifilm writes it.
-const FUJI_MODELS: &[&str] = &["X-T20", "X-T2", "X-Pro2", "X-E3", "X-H1", "X100F"];
+/// Fujifilm bodies whose raws carry the camera's own neutral multipliers for Illuminant A and D65
+/// (`vendor::raf`, tag `0xf00c`; see [`KelvinPresets::from_neutral_pair`]): X-Trans III bodies
+/// (X-T20, X-T2, X-Pro2, X-E3, X-H1, X100F) and GFX50S II, using the Exif model as Fujifilm writes it.
+const FUJI_MODELS: &[&str] = &["X-T20", "X-T2", "X-Pro2", "X-E3", "X-H1", "X100F", "GFX50S II"];
 
 /// Whether a raw of this Exif make and model is edited in Kelvin through its presets (when it has no colour
 /// matrices of its own or measured: see [`crate::spectral::find`], which comes first), from the file's presets or
@@ -402,9 +402,19 @@ mod tests {
 
     #[test]
     fn fujifilm_x_trans_iii_models_are_covered() {
-        for c in ["FUJIFILM X-T20", "Fujifilm X-T2", "FUJIFILM X100F", "FUJIFILM X-H1", "FUJIFILM X-Pro2", "FUJIFILM X-E3"] {
+        for c in [
+            "FUJIFILM X-T20",
+            "Fujifilm X-T2",
+            "FUJIFILM X100F",
+            "FUJIFILM X-H1",
+            "FUJIFILM X-Pro2",
+            "FUJIFILM X-E3",
+            "FUJIFILM GFX50S II",
+            "GFX50S II",
+        ] {
             assert!(covers_camera(c), "{c}");
         }
+        assert!(covers(Some("FUJIFILM"), "GFX50S II"));
         for c in ["FUJIFILM X-T3", "FUJIFILM X-T30", "SONY X-T20", "FUJIFILM GFX 100"] {
             assert!(!covers_camera(c), "{c}");
         }
