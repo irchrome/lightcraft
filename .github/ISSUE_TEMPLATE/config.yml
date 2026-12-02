@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Public Roadmap & QA Board
+    url: https://github.com/users/irchrome/projects/2
+    about: Check current status, launch roadmap, and items Ready for QA
+  - name: Telegram Community (RU/EN)
+    url: https://t.me/revvoensovet
+    about: Quick questions, workflow tips, and tester discussion
+  - name: Latest Releases (macOS / Builds)
+    url: https://github.com/irchrome/lightcraft/releases/latest
+    about: Download the latest pre-release DMG / test builds
