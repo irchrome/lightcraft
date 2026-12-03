@@ -691,3 +691,87 @@ fn matrix_dcp_switches_unmeasured_raw_source_info_from_relative_to_kelvin_and_ba
     s.close_library().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ir_wb_on_color_profile_neutralizes_extreme_cast_without_dcp_and_keeps_swap_neutral() {
+    let dir = temp_dir("ir-wb-no-dcp");
+    let (lib, files) = (dir.join("lib"), dir.join("files"));
+    std::fs::create_dir_all(&files).unwrap();
+
+    // Synthetic raw with an extreme green cast (like an 850 nm IR shot before WB)
+    let mut raw = lightcraft_raw::decode(&test_camera_dng()).unwrap();
+    let lightcraft_raw::RawData::U16(ref mut px) = raw.data else {
+        panic!("expected u16 synthetic dng");
+    };
+    let (w, h) = (raw.width, raw.height);
+    for y in 0..h {
+        for x in 0..w {
+            let v = match (y & 1, x & 1) {
+                (0, 0) => 456u16,
+                (0, 1) | (1, 0) => 6256u16,
+                _ => 556u16,
+            };
+            px[y * w + x] = v;
+        }
+    }
+    raw.wb_multipliers = Some([1.0, 1.0, 1.0]);
+    let raw_path = files.join("extreme_green.dng");
+    std::fs::write(&raw_path, lightcraft_raw::write_dng(&raw, &Default::default()).unwrap()).unwrap();
+
+    let dcp_path = files.join("TestIR.dcp");
+    std::fs::write(&dcp_path, write_dcp(&swapping_profile("Test IR")).unwrap()).unwrap();
+
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let id = PhotoId(s.execute("library.import", &json!({"paths": [raw_path.to_string_lossy()]})).unwrap()["imported"][0].as_u64().unwrap());
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+
+    let picked = s.execute("develop.wbPick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+    assert!(picked["ir_tint"].as_f64().unwrap().abs() > 10.0, "expected strong IR tint pick: {picked}");
+    let d0 = s.develop_of(id).unwrap();
+    assert_eq!(d0.profile.id, "lc.color");
+    assert_eq!(d0.wb.mode, lightcraft_develop::WbMode::Custom);
+    let (saved_ir_t, saved_ir_ti) = (d0.wb.ir_temp, d0.wb.ir_tint);
+    assert!(saved_ir_ti.abs() > 10.0);
+
+    let render_center = |s: &mut Session| {
+        let out = s.render_job(id, 64, 64, false, false).unwrap().run();
+        if let Some(loaded) = &out.loaded {
+            s.media.insert_source(id, out.level, loaded.clone());
+        }
+        let img = out.rendered.unwrap().image;
+        let p = img.get(img.width / 2, img.height / 2);
+        (p[0], p[1], p[2])
+    };
+
+    let (r0, g0, b0) = render_center(&mut s);
+    let spread0 = r0.max(g0).max(b0) - r0.min(g0).min(b0);
+    assert!(spread0 <= 4, "picked spot on lc.color must be neutral on first click, got ({r0}, {g0}, {b0})");
+
+    s.execute("develop.mixerSwapRBsRGB", &json!({})).unwrap();
+    let d_swap = s.develop_of(id).unwrap();
+    assert_eq!((d_swap.wb.ir_temp, d_swap.wb.ir_tint), (saved_ir_t, saved_ir_ti), "swap must keep IR WB");
+    let (r1, g1, b1) = render_center(&mut s);
+    let spread1 = r1.max(g1).max(b1) - r1.min(g1).min(b1);
+    assert!(spread1 <= 4, "picked spot after Swap Red and Blue must stay neutral, got ({r1}, {g1}, {b1})");
+
+    s.execute("develop.mixerIrMix", &json!({"mix": "own-swap-amber"})).unwrap();
+    let d_mix = s.develop_of(id).unwrap();
+    assert_eq!((d_mix.wb.ir_temp, d_mix.wb.ir_tint), (saved_ir_t, saved_ir_ti), "hub IR mix must keep IR WB");
+
+    let dcp_id =
+        s.execute("profile.import", &json!({"paths": [dcp_path.to_string_lossy()]})).unwrap()["imported"][0]["id"].as_str().unwrap().to_string();
+    s.execute("develop.profile", &json!({"id": dcp_id})).unwrap();
+    let d_dcp = s.develop_of(id).unwrap();
+    assert_eq!(d_dcp.wb.mode, lightcraft_develop::WbMode::AsShot);
+    assert_eq!((d_dcp.wb.ir_temp, d_dcp.wb.ir_tint), (0.0, 0.0));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let d_undo = s.develop_of(id).unwrap();
+    assert_eq!(d_undo.profile.id, "lc.color");
+    assert_eq!(d_undo.wb.mode, lightcraft_develop::WbMode::Custom);
+    assert_eq!((d_undo.wb.ir_temp, d_undo.wb.ir_tint), (saved_ir_t, saved_ir_ti));
+
+    s.close_library().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

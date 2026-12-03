@@ -293,7 +293,7 @@ fn one_field_wb_partial_merge_keeps_the_other_field_on_its_scale() {
     // a temp-only partial on a photo edited in Kelvin: the tint keeps its Kelvin look (the bug re-read it as a
     // relative shift and moved the green/magenta balance although the partial never touched tint)
     let edited = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5000.0, tint: 12.0, scale: WbScale::Kelvin },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5000.0, tint: 12.0, scale: WbScale::Kelvin, ..Default::default() },
         ..DevelopSettings::for_raw(as_shot.0, as_shot.1)
     };
     s.set_develop(kelvin, edited.clone(), "kelvin edit").unwrap();
@@ -332,7 +332,7 @@ fn one_field_wb_partial_merge_keeps_the_other_field_on_its_scale() {
     // really renders is written out as Custom values first, so the named number means what it says and the field the
     // partial leaves out carries that same white (review of #2952).
     let as_shot_photo = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::AsShot, temp: 4986.0, tint: -2.0, scale: WbScale::Kelvin },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::AsShot, temp: 4986.0, tint: -2.0, scale: WbScale::Kelvin, ..Default::default() },
         ..DevelopSettings::for_raw(as_shot.0, as_shot.1)
     };
     s.set_develop(kelvin, as_shot_photo.clone(), "as shot").unwrap();
@@ -349,7 +349,7 @@ fn one_field_wb_partial_merge_keeps_the_other_field_on_its_scale() {
     assert_eq!(lightcraft_engine_effective(&s.source_info(kelvin), &d), (as_shot.0, 20.0));
     // a named preset mode answers its own Kelvin white on such a raw, so its numbers are swallowed the same way
     let preset_photo = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Cloudy, temp: 4986.0, tint: -2.0, scale: WbScale::Kelvin },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Cloudy, temp: 4986.0, tint: -2.0, scale: WbScale::Kelvin, ..Default::default() },
         ..DevelopSettings::for_raw(as_shot.0, as_shot.1)
     };
     s.set_develop(kelvin, preset_photo.clone(), "cloudy").unwrap();
@@ -361,7 +361,7 @@ fn one_field_wb_partial_merge_keeps_the_other_field_on_its_scale() {
     assert_eq!(lightcraft_engine_effective(&s.source_info(kelvin), &d), (5800.0, cloudy.1), "the kept tint is that white's own tint");
     // `Auto` resolves its gray when the mode is set and reads its stored numbers back: its mode stays, nothing frozen
     let auto_photo = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Auto, temp: 5100.0, tint: 3.0, scale: WbScale::Kelvin },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Auto, temp: 5100.0, tint: 3.0, scale: WbScale::Kelvin, ..Default::default() },
         ..DevelopSettings::for_raw(as_shot.0, as_shot.1)
     };
     s.set_develop(kelvin, auto_photo, "auto").unwrap();
@@ -387,7 +387,7 @@ fn one_field_wb_partial_merge_keeps_the_other_field_on_its_scale() {
     // the other direction: an old relative Custom value (no scale) plus a Kelvin temp-only partial — the photo's
     // white balance is taken onto the Kelvin scale first, so the kept tint is the Kelvin value of the photo's look
     let old = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5800.0, tint: 20.0, scale: WbScale::Legacy },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5800.0, tint: 20.0, scale: WbScale::Legacy, ..Default::default() },
         ..DevelopSettings::for_raw(6500.0, 0.0)
     };
     s.set_develop(kelvin, old.clone(), "old relative").unwrap();
@@ -450,7 +450,7 @@ fn one_field_wb_preset_apply_keeps_the_other_field_on_its_scale() {
     };
     s.execute("library.select", &json!({"ids": [kelvin.0], "active": kelvin.0})).unwrap();
     let edited = DevelopSettings {
-        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5000.0, tint: 12.0, scale: WbScale::Kelvin },
+        wb: lightcraft_develop::WhiteBalance { mode: WbMode::Custom, temp: 5000.0, tint: 12.0, scale: WbScale::Kelvin, ..Default::default() },
         ..DevelopSettings::for_raw(as_shot.0, as_shot.1)
     };
     s.set_develop(kelvin, edited.clone(), "kelvin edit").unwrap();

@@ -50,6 +50,10 @@ impl DevelopSettings {
     /// value (issue #2158).
     pub fn to_json_for_merge(&self) -> Value {
         let mut v = self.to_json();
+        if let Some(wb) = v.get_mut("wb").and_then(Value::as_object_mut) {
+            wb.insert("ir_temp".into(), Value::from(self.wb.ir_temp));
+            wb.insert("ir_tint".into(), Value::from(self.wb.ir_tint));
+        }
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
         }
@@ -133,6 +137,9 @@ impl DevelopSettings {
     /// True if nothing differs from a fresh default (ignoring white balance "as shot" values, and
     /// the rendering process: that is not an edit).
     pub fn is_unedited(&self) -> bool {
+        if self.wb.ir_temp != 0.0 || self.wb.ir_tint != 0.0 {
+            return false;
+        }
         let mut a = self.clone();
         let d = DevelopSettings::default();
         a.wb = d.wb;
@@ -498,11 +505,35 @@ mod tests {
         let mut s = DevelopSettings::default();
         s.wb.temp = 5000.0;
         assert!(s.is_unedited());
+        s.wb.ir_temp = -120.0;
+        assert!(!s.is_unedited());
+        s.reset_section(Section::Color);
+        assert_eq!((s.wb.ir_temp, s.wb.ir_tint), (0.0, 0.0));
+        assert!(s.is_unedited());
         s.light.exposure = 1.0;
         s.light.shadows = 30.0;
         assert!(!s.is_unedited());
         s.reset_section(Section::Light);
         assert!(s.is_unedited());
+    }
+
+    #[test]
+    fn ir_wb_json_omits_zero_and_merges_reset() {
+        let d = DevelopSettings::default();
+        let j = d.to_json();
+        assert!(j["wb"].get("ir_temp").is_none());
+        assert!(j["wb"].get("ir_tint").is_none());
+
+        let mut edited = d.clone();
+        edited.wb.ir_temp = -140.0;
+        edited.wb.ir_tint = 175.0;
+        let ej = edited.to_json();
+        assert_eq!(ej["wb"]["ir_temp"], -140.0);
+        assert_eq!(ej["wb"]["ir_tint"], 175.0);
+
+        let group_patch = presets::extract_groups(&d, &[SettingsGroup::WhiteBalance]);
+        let back = edited.merged(&group_patch).unwrap();
+        assert_eq!((back.wb.ir_temp, back.wb.ir_tint), (0.0, 0.0));
     }
 
     #[test]

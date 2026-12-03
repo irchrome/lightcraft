@@ -272,6 +272,7 @@ fn load_bytes_now(
                 relative_wb: scale.relative,
                 legacy_relative_wb: scale.legacy_relative,
                 camera_color,
+                develop_matrix: Some(colour.matrix),
                 camera_tone,
                 profile_look: defer_profile_look
                     .then(|| Arc::new(lightcraft_raw::profile::ProfileLook { tone_curve: None, gain_table_map: None, ..raw.color.profile.clone() })),

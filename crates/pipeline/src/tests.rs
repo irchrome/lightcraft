@@ -1118,3 +1118,55 @@ fn zero_width_crop_with_grain_renders_finite_pixels() {
         assert!(v.iter().all(|x| x.is_finite()), "non-finite sample in a zero-width crop with grain");
     }
 }
+
+#[test]
+fn ir_wb_neutralizes_extreme_infrared_casts_and_invalidates_stage_cache() {
+    use crate::local::{ir_wb_for_sample, ir_wb_for_sample_with, ir_wb_matrix, ir_wb_matrix_for, wb_matrix_for};
+    use crate::{StageCache, render_cached};
+    use lightcraft_develop::WbMode;
+
+    let cases = [
+        ("olympus-850-green", [0.02, 0.50, 0.03]),
+        ("extreme-850-red", [0.50, 0.02, 0.0008]),
+        ("deep-720-magenta", [0.45, 0.02, 0.30]),
+        ("super-blue-cyan", [0.008, 0.25, 0.55]),
+    ];
+    for (name, sample) in cases {
+        let (ir_t, ir_ti) = ir_wb_for_sample(sample);
+        let m = ir_wb_matrix(ir_t, ir_ti).unwrap_or_else(|| panic!("{name}: expected matrix"));
+        let out = m.apply(sample.map(f64::from));
+        assert!(out.iter().all(|v| v.is_finite() && *v > 0.0), "{name}: non-positive output {out:?}");
+        let mx = out[0].max(out[1]).max(out[2]);
+        let mn = out[0].min(out[1]).min(out[2]);
+        let spread = (mx - mn) / mx.max(1e-9);
+        assert!(spread < 0.01, "{name}: expected neutral after IR WB ({ir_t}, {ir_ti}), got {out:?} (spread {spread})");
+    }
+
+    // Extreme sensor signal that maps to a negative Rec.2020 channel through a camera matrix
+    let cam_mat = lightcraft_color::Mat3([[1.4, -0.35, -0.05], [-0.2, 1.3, -0.1], [0.0, -0.15, 1.15]]);
+    let cam_sample = [0.02f64, 0.80, 0.03];
+    let rec2020_sample = cam_mat.apply(cam_sample).map(|v| v as f32);
+    assert!(rec2020_sample[0] < 0.0, "expected negative Rec.2020 red channel in test fixture: {rec2020_sample:?}");
+    let cam_info = SourceInfo { raw: true, develop_matrix: Some(cam_mat), ..Default::default() };
+    let (cam_t, cam_ti) = ir_wb_for_sample_with(&cam_info, rec2020_sample);
+    let cam_wb = ir_wb_matrix_for(&cam_info, cam_t, cam_ti).unwrap();
+    let out = cam_wb.apply(rec2020_sample.map(f64::from));
+    assert!(out.iter().all(|v| v.is_finite() && *v > 0.0), "sensor-space IR WB must recover negative Rec.2020 channel: {out:?}");
+    let spread = (out[0].max(out[1]).max(out[2]) - out[0].min(out[1]).min(out[2])) / out[0].max(out[1]).max(out[2]).max(1e-9);
+    assert!(spread < 0.01, "expected neutral after sensor-space IR WB, got {out:?} (spread {spread})");
+
+    let info = SourceInfo { raw: true, relative_wb: true, as_shot_temp: 6500.0, as_shot_tint: 0.0, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    assert!(wb_matrix_for(&info, &s).is_none(), "AsShot ignores ir_temp/ir_tint");
+    s.wb.mode = WbMode::Custom;
+    s.wb.ir_temp = -148.5;
+    s.wb.ir_tint = 180.0;
+    assert!(wb_matrix_for(&info, &s).is_some());
+
+    let src = std::sync::Arc::new(Rgb32f::filled(32, 32, [0.02, 0.50, 0.03]));
+    let req = RenderRequest::fit(32, 32);
+    let cache = StageCache::default();
+    let base = render_cached(&src, &info, &DevelopSettings::default(), &req, &cache).image.data;
+    let shifted = render_cached(&src, &info, &s, &req, &cache).image.data;
+    assert_ne!(base, shifted, "StageCache must invalidate when wb.ir_temp/ir_tint change");
+}

@@ -56,20 +56,20 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
     });
 }
 
-fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<DevelopSettings>, bool) {
+fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<DevelopSettings>, bool, bool) {
     let d = app.session.develop_of(id).unwrap_or_default();
     let info = app.session.source_info(id);
     // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale;
     // an imported DCP with colour matrices unlocks Kelvin WB even for cameras without built-in matrices
     let develops_raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw());
     let relative = develops_raw && info.relative_wb;
-    let raw = develops_raw && !relative;
+    let raw_kelvin = develops_raw && !relative;
     let mut d = d;
     if d.wb.mode == WbMode::AsShot && relative {
         let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
         wb.temp = 6500.0;
         wb.tint = 0.0;
-    } else if raw {
+    } else if raw_kelvin {
         // the Kelvin sliders show the white balance in effect: As Shot reads the file's as-shot white (the stored
         // numbers can predate a decoder update, or the camera's matrices giving the file its Kelvin scale), a
         // preset its Kelvin value, and a value written on the old relative scale the Kelvin it renders as
@@ -78,12 +78,12 @@ fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<Develop
         wb.temp = temp;
         wb.tint = tint;
     }
-    (d, raw)
+    (d, develops_raw, raw_kelvin)
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let t = Tokens::get(ui.ctx());
-    let (d, raw) = prepared_develop(app, id);
+    let (d, develops_raw, raw_kelvin) = prepared_develop(app, id);
     let preview_only = app.session.catalog.photo(id).and_then(|p| p.preview_only.clone());
 
     if app.ui.soft_proof {
@@ -181,7 +181,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
     divider(ui);
     // fork (infrared): dedicated IR-FALSE-COLOR / IR-MONO / AEROCHROME Edit sections
-    super::ir_edit::sections(app, ui, &d, id, raw);
+    super::ir_edit::sections(app, ui, &d, id, develops_raw, raw_kelvin);
 
     section(app, ui, &d, "light", "Light", |app, ui, d| {
         hdr_row(app, ui, d, id);
@@ -250,7 +250,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 });
             });
         });
-        if raw {
+        let use_ir_wb = develops_raw
+            && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&d.profile.id)
+            && (!raw_kelvin || d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0);
+        if use_ir_wb {
+            control(app, ui, d, "wb.irTemp", true);
+            control(app, ui, d, "wb.irTint", true);
+        } else if raw_kelvin {
             control(app, ui, d, "wb.temp", true);
             control(app, ui, d, "wb.tint", true);
         } else {

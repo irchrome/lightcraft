@@ -86,6 +86,93 @@ pub fn checked_wb(s: &DevelopSettings) -> bool {
     craft_develop::local::checked_wb(&crate::bridge::to_craft_settings(s))
 }
 
+const IR_WB_MAX: f64 = lightcraft_develop::controls::IR_WB_MAX;
+// Quadratic-in-magnitude log-gain curve: fine control near 0 (~1% per unit),
+// huge IR reach at ±200 (R/B up to e^8 ≈ 2980×, G/√(RB) up to e^3.5 ≈ 33×).
+const IR_ALPHA_C1: f64 = 1.0;
+const IR_ALPHA_C2: f64 = 3.0;
+const IR_BETA_C1: f64 = 0.8;
+const IR_BETA_C2: f64 = 2.7;
+
+fn ir_slider_to_log(val: f64, c1: f64, c2: f64) -> f64 {
+    let s = (val / IR_WB_MAX).clamp(-1.0, 1.0);
+    let a = s.abs();
+    (c1 * a + c2 * a * a).copysign(s)
+}
+
+fn ir_log_to_slider(y: f64, c1: f64, c2: f64) -> f64 {
+    if !y.is_finite() {
+        return 0.0;
+    }
+    let ay = y.abs();
+    let s = ((-c1 + (c1 * c1 + 4.0 * c2 * ay).sqrt()) / (2.0 * c2)).min(1.0);
+    (s * IR_WB_MAX).copysign(y)
+}
+
+fn sensor_basis(info: &SourceInfo) -> Option<(lightcraft_color::Mat3, lightcraft_color::Mat3, [f64; 3])> {
+    let m = info.develop_matrix?;
+    let m_inv = m.inverse()?;
+    let u = m_inv.apply([1.0, 1.0, 1.0]);
+    u.iter().all(|v| v.is_finite() && *v > 1e-6).then_some((m, m_inv, u))
+}
+
+/// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
+/// wide-range infrared shifts (`ir_temp`, `ir_tint` in `-200..+200`), operating in sensor RGB
+/// space (`M * D * M^-1`) when `info.develop_matrix` is available.
+pub fn ir_wb_matrix_for(info: &SourceInfo, ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
+    if !ir_temp.is_finite() || !ir_tint.is_finite() || (ir_temp.abs() < 1e-9 && ir_tint.abs() < 1e-9) {
+        return None;
+    }
+    let alpha = ir_slider_to_log(ir_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta = ir_slider_to_log(ir_tint, IR_BETA_C1, IR_BETA_C2);
+    let g_r = (alpha + beta / 3.0).exp();
+    let g_g = (-2.0 * beta / 3.0).exp();
+    let g_b = (-alpha + beta / 3.0).exp();
+    let d = lightcraft_color::Mat3::diag(g_r, g_g, g_b);
+    let raw_m = match sensor_basis(info) {
+        Some((m, m_inv, _)) => m.mul(&d).mul(&m_inv),
+        None => d,
+    };
+    let g = raw_m.apply([1.0, 1.0, 1.0]);
+    let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
+    if y.is_finite() && y.abs() > 1e-12 { Some(raw_m.mul(&lightcraft_color::Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y))) } else { Some(raw_m) }
+}
+
+/// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
+/// wide-range infrared shifts (`ir_temp`, `ir_tint` in `-200..+200`).
+pub fn ir_wb_matrix(ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
+    ir_wb_matrix_for(&SourceInfo::default(), ir_temp, ir_tint)
+}
+
+/// Compute `(ir_temp, ir_tint)` slider values that neutralize `sample` (linear Rec.2020) via
+/// [`ir_wb_matrix_for`], unwinding `info.develop_matrix` into sensor RGB space when available.
+pub fn ir_wb_for_sample_with(info: &SourceInfo, sample: [f32; 3]) -> (f64, f64) {
+    let clean = sample.map(|v| if v.is_finite() { f64::from(v) } else { 0.0 });
+    let work = match sensor_basis(info) {
+        Some((_, m_inv, u)) => {
+            let cam = m_inv.apply(clean);
+            [cam[0] / u[0], cam[1] / u[1], cam[2] / u[2]]
+        }
+        None => clean,
+    };
+    let mx = work[0].max(work[1]).max(work[2]);
+    if mx <= 1e-7 {
+        return (0.0, 0.0);
+    }
+    let floor = (mx * 1e-3).max(1e-6);
+    let (r, g, b) = (work[0].max(floor), work[1].max(floor), work[2].max(floor));
+    let alpha = 0.5 * (b / r).ln();
+    let beta = (g / (r * b).sqrt()).ln();
+    let t = (ir_log_to_slider(alpha, IR_ALPHA_C1, IR_ALPHA_C2) * 10.0).round() / 10.0;
+    let ti = (ir_log_to_slider(beta, IR_BETA_C1, IR_BETA_C2) * 10.0).round() / 10.0;
+    (t.clamp(-IR_WB_MAX, IR_WB_MAX), ti.clamp(-IR_WB_MAX, IR_WB_MAX))
+}
+
+/// Compute `(ir_temp, ir_tint)` slider values that neutralize `sample` (linear Rec.2020) via [`ir_wb_matrix`].
+pub fn ir_wb_for_sample(sample: [f32; 3]) -> (f64, f64) {
+    ir_wb_for_sample_with(&SourceInfo::default(), sample)
+}
+
 /// The white-balance matrix (linear Rec.2020) for the settings, or `None` when the as-shot white
 /// is kept.
 pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]; 3]> {
@@ -95,7 +182,20 @@ pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]
     };
     let cb: Option<&dyn Fn(craft_color_transform::Xy) -> Option<craft_color_transform::Mat3>> =
         (info.camera_color.is_some() && info.raw && !info.relative_wb).then_some(&rebalance);
-    craft_develop::local::wb_matrix_for_with(&crate::bridge::to_craft_wb_source(info), &crate::bridge::to_craft_settings(s), cb)
+    let base = craft_develop::local::wb_matrix_for_with(&crate::bridge::to_craft_wb_source(info), &crate::bridge::to_craft_settings(s), cb);
+    let ir = (s.wb.mode != lightcraft_develop::WbMode::AsShot).then(|| ir_wb_matrix_for(info, s.wb.ir_temp, s.wb.ir_tint)).flatten();
+    match (base, ir) {
+        (None, None) => None,
+        (Some(b), None) => Some(b),
+        (None, Some(i)) => Some(i.to_f32()),
+        (Some(b), Some(i)) => {
+            let m = i.mul(&lightcraft_color::Mat3(b.map(|r| r.map(f64::from))));
+            let g = m.apply([1.0, 1.0, 1.0]);
+            let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
+            let m = if y.is_finite() && y.abs() > 1e-12 { m.mul(&lightcraft_color::Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y)) } else { m };
+            Some(m.to_f32())
+        }
+    }
 }
 
 pub fn effective_wb(info: &SourceInfo, s: &DevelopSettings) -> (f64, f64) {
