@@ -14,6 +14,7 @@ pub mod empty_library;
 pub mod filterbar;
 pub mod grid;
 pub mod histogram;
+pub mod ir_chrome;
 pub mod ir_edit;
 pub mod ir_mix;
 pub mod ir_superblue;

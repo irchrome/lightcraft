@@ -33,6 +33,7 @@ pub mod curve;
 pub mod dust;
 pub mod finish;
 pub mod geometry;
+pub mod ir_chrome; // IR fork
 pub mod ir_gamut; // IR fork
 pub mod ir_superblue; // IR fork
 pub mod ir_swap;

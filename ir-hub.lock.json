@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "consumer": "lightcraft",
-  "hub_commit": "d7dff7bdabb04787e3c2f2437331001f3d1cc929",
+  "hub_commit": "b88b57230f7dbe81348451e2ebe23226dad884a9",
   "clean_room": true,
-  "generated_at": "2026-12-01T21:35:59+00:00",
-  "recipe_count": 55,
+  "generated_at": "2026-12-02T11:37:19+00:00",
+  "recipe_count": 62,
   "skipped_recipes": {
     "core-mono-red": "duplicate_matrix_of:lc-mono-red",
     "core-rb-swap": "duplicate_matrix_of:lc-swap-rb",
@@ -13,6 +13,9 @@
     "course-550-pro": "unsupported_ops:curve",
     "course-swap-classic": "duplicate_matrix_of:lc-swap-rb",
     "course-swap-classic-midcurve": "unsupported_ops:curve",
+    "own-80a-native-finish": "unsupported_ops:hue_range",
+    "own-aerochrome-e6-finish": "unsupported_ops:curve,hue_range",
+    "own-aerochrome-portrait-finish": "unsupported_ops:hue_range,saturation",
     "own-foliage-green": "unsupported_ops:hue_range",
     "own-foliage-lime": "unsupported_ops:hue_range",
     "own-foliage-magenta": "unsupported_ops:hue_range",
@@ -107,8 +110,8 @@
     "uvf-warp-b-from-g": "duplicate_matrix_of:panel-cmp-two-strip"
   },
   "files": {
-    "crates/pipeline/assets/ir_mix_catalog.json": "b2c5942df64387d33d2f2bbee2aa957ea6df14764d66d379666fb1ea8857fad5",
-    "crates/pipeline/src/ir_mix_catalog.rs": "aec2521be0b866eb3c982839f0ac7628b7dc9e0f73139112dcf433e058362f56",
-    "tests/corpus-manifests/raws.sha256": "908f53d0bd70abc4157a0f798917cab9fa095967c579fcdea2c9347b0dfc3ce8"
+    "crates/pipeline/assets/ir_mix_catalog.json": "978e96614903ca1bb297b44e362337f315c491bdc6eb13c84cd42906c7365258",
+    "crates/pipeline/src/ir_mix_catalog.rs": "4a661c1f444c687c154b4c6502ba295adfa670bbe10c889da42732a5a29ead39",
+    "tests/corpus-manifests/raws.sha256": "f1cc0854dd61281ea965fc7cbe22714d7618e4d4f94bb8a707874b70c7e59d52"
   }
 }

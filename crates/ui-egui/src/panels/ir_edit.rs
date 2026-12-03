@@ -1,7 +1,7 @@
 //! Fork (irchrome/lightcraft, infrared): dedicated infrared sections inside the `Edit` panel:
 //! - `IR-FALSE-COLOR`: neutral pickers, WB, sRGB false-color mixes (built-in + hub catalog), vibrance/saturation
 //! - `IR-MONO`: neutral pickers, infrared monochrome mixes, tone & contrast controls
-//! - `AEROCHROME`: camera-bound Chrome/Aerochrome DCP profiles, WB, foliage/sky HSL & primary calibration
+//! - `AEROCHROME`: camera-bound Chrome/80A DCP profiles, WB, clean-room IR Chrome (Classic E-6) & 80A looks, HSL & calibration
 //! - `IR-SUPERBLUE`: dual-band SuperBlue sky bases, native OkLCh foliage palette, and mono mixes
 
 use egui::{CornerRadius, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -16,7 +16,7 @@ use super::edit::{REL_TEMP, REL_TINT, apply_slider_out, control, k_to_rel, rel_t
 use super::ir_mix::{render_group, reset_swap_preview, run};
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::{divider, flyout_row, icon_button, one_line, register, section_header, text_button};
+use crate::widgets::{divider, icon_button, one_line, register, section_header, text_button};
 use crate::{HoverPreview, LightcraftApp};
 
 const FALSE_COLOR_FAMILIES: &[(&str, &str)] = &[
@@ -31,7 +31,7 @@ const FALSE_COLOR_FAMILIES: &[(&str, &str)] = &[
 pub(super) fn is_chrome_profile(pid: &str, name: &str) -> bool {
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    p.contains("chrome") || p.contains("aero") || n.contains("chrome") || n.contains("aero")
+    p.contains("chrome") || p.contains("aero") || p.contains("80a") || n.contains("chrome") || n.contains("aero") || n.contains("80a")
 }
 
 fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui)) {
@@ -166,7 +166,7 @@ fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
     }
 }
 
-fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, is_raw: bool, widget_id: &str, t: &Tokens) {
+pub(super) fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, is_raw: bool, widget_id: &str, t: &Tokens) {
     let preview_only_raw = is_raw && (app.session.catalog.photo(id).is_some_and(|p| p.preview_only.is_some()) || !app.session.source_info(id).raw);
     if preview_only_raw {
         ui.add_space(2.0);
@@ -243,9 +243,10 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         });
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 3.0;
-        let is_fc_builtin =
-            |s: &&HubIrMixSpec| s.ir_mix_id.is_some() && s.ir_mix_id != Some("swapRB") && s.family != "mono" && !s.filters.contains(&"superblue");
-        let is_fc_extended = |s: &&HubIrMixSpec| s.ir_mix_id.is_none() && s.family != "mono" && !s.filters.contains(&"superblue");
+        let is_fc_builtin = |s: &&HubIrMixSpec| {
+            s.ir_mix_id.is_some() && s.ir_mix_id != Some("swapRB") && !matches!(s.family, "mono" | "chrome") && !s.filters.contains(&"superblue")
+        };
+        let is_fc_extended = |s: &&HubIrMixSpec| s.ir_mix_id.is_none() && !matches!(s.family, "mono" | "chrome") && !s.filters.contains(&"superblue");
         let extended_groups = &FALSE_COLOR_FAMILIES[1..5];
         if selected == "all" {
             for (key, label) in extended_groups {
@@ -331,84 +332,11 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
     }
 }
 
-fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
-    let t = Tokens::get(ui.ctx());
-    let chrome_dcps: Vec<(String, String)> = app
-        .session
-        .imported_profiles_for(Some(id))
-        .into_iter()
-        .filter(|(pid, name, _)| is_dcp_id(pid) && is_chrome_profile(pid, name))
-        .map(|(pid, name, _)| (pid, name))
-        .collect();
-    let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
-
-    sub_title(ui, "Chrome Profiles");
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let color_label = crate::i18n::tr("Color").to_string();
-        profile_row(app, ui, d, "irAeroProfile", "lc.color", &color_label);
-        for (pid, name) in &chrome_dcps {
-            profile_row(app, ui, d, "irAeroProfile", pid, name);
-        }
-        if is_raw && chrome_dcps.is_empty() {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(crate::i18n::tr("No Chrome camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
-        }
-        preview_only_dcp_notice(app, ui, id, is_raw, "irAeroPreviewOnly", &t);
-        ui.add_space(2.0);
-        if text_button(ui, "irAeroImportDcp", "Import DCP…", false).clicked() {
-            let _ = app.run("file.importPresets", json!({}));
-        }
-    });
-    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
-        control(app, ui, d, "profile.amount", true);
-        ui.add_space(4.0);
-    }
-
-    sub_title(ui, "White Balance");
-    picker_bar(app, ui, "irAeroWbPicker", "irAeroMixerPicker", "irAeroResetColor", "color");
-    wb_controls(app, ui, d, develops_raw, raw_kelvin);
-    control(app, ui, d, "light.exposure", true);
-
-    sub_title(ui, "Color Grading");
-    control(app, ui, d, "color.vibrance", true);
-    control(app, ui, d, "color.saturation", true);
-    ui.add_space(4.0);
-
-    let hsl_id = egui::Id::unique("irAeroHslOpen");
-    let hsl_open: bool = ui.data(|m| m.get_temp(hsl_id)).unwrap_or(false);
-    if flyout_row(ui, "irAeroHsl", "Foliage & Sky HSL", Icon::Radial, hsl_open).clicked() {
-        ui.data_mut(|m| m.insert_temp(hsl_id, !hsl_open));
-    }
-    if hsl_open {
-        for (title, band) in [("Red", "red"), ("Orange", "orange"), ("Yellow", "yellow"), ("Blue", "blue")] {
-            sub_title(ui, title);
-            for attr in ["hue", "sat", "lum"] {
-                control(app, ui, d, &format!("mixer.{band}.{attr}"), true);
-            }
-        }
-    }
-
-    let calib_id = egui::Id::unique("irAeroCalibOpen");
-    let calib_open: bool = ui.data(|m| m.get_temp(calib_id)).unwrap_or(false);
-    if flyout_row(ui, "irAeroCalib", "Primary Calibration", Icon::Sliders, calib_open).clicked() {
-        ui.data_mut(|m| m.insert_temp(calib_id, !calib_open));
-    }
-    if calib_open {
-        for (title, k) in [("Red Primary", "red"), ("Green Primary", "green"), ("Blue Primary", "blue")] {
-            sub_title(ui, title);
-            control(app, ui, d, &format!("calibration.{k}Hue"), true);
-            control(app, ui, d, &format!("calibration.{k}Sat"), true);
-        }
-    }
-    ui.add_space(8.0);
-}
-
 /// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
     ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
-    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| aerochrome_section(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
     ir_section(app, ui, "irSuperBlue", "IR-SUPERBLUE", |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
 }
 
@@ -479,15 +407,17 @@ mod tests {
         out
     }
 
-    fn app_with_nikon_raw_and_dcps(tag: &str) -> (Headless, String, String, std::path::PathBuf) {
+    fn app_with_nikon_raw_and_dcps(tag: &str) -> (Headless, String, String, String, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("lc-ir-edit-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let ir_dcp_path = dir.join("zf-ir100.dcp");
         let chrome_dcp_path = dir.join("zf-chrome.dcp");
+        let eighty_a_dcp_path = dir.join("zf-80a.dcp");
         std::fs::write(&ir_dcp_path, minimal_dcp("Nikon Z f Infrared -100", "Nikon Z f")).unwrap();
         std::fs::write(&chrome_dcp_path, minimal_dcp("Nikon Z f Chrome", "Nikon Z f")).unwrap();
+        std::fs::write(&eighty_a_dcp_path, minimal_dcp("Nikon Z f 80A E6 Match", "Nikon Z f")).unwrap();
 
         let mut s = Session::new().with_fs();
         s.open_library(dir.join("lib"), false).unwrap();
@@ -503,6 +433,8 @@ mod tests {
         let ir_id = ir_r["imported"][0]["id"].as_str().unwrap().to_string();
         let chrome_r = s.execute("profile.import", &json!({"paths": [chrome_dcp_path.to_string_lossy()]})).unwrap();
         let chrome_id = chrome_r["imported"][0]["id"].as_str().unwrap().to_string();
+        let eighty_a_r = s.execute("profile.import", &json!({"paths": [eighty_a_dcp_path.to_string_lossy()]})).unwrap();
+        let eighty_a_id = eighty_a_r["imported"][0]["id"].as_str().unwrap().to_string();
         s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
 
         let mut app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
@@ -510,9 +442,9 @@ mod tests {
         app.ui.right = RightPanel::Edit;
         app.ui.histogram = false;
         app.ui.open_sections.clear();
-        let mut h = Headless::new(app, [1200.0, 1800.0], 1.0);
+        let mut h = Headless::new(app, [1200.0, 2200.0], 1.0);
         h.settle(SETTLE);
-        (h, ir_id, chrome_id, dir)
+        (h, ir_id, chrome_id, eighty_a_id, dir)
     }
 
     fn widget(h: &Headless, id: &str) -> Option<egui::Rect> {
@@ -528,7 +460,7 @@ mod tests {
 
     #[test]
     fn ir_false_color_and_ir_mono_sections_fit_and_apply_mixes() {
-        let (mut h, ir_id, chrome_id, dir) = app_with_nikon_raw_and_dcps("fc-mono");
+        let (mut h, ir_id, chrome_id, eighty_a_id, dir) = app_with_nikon_raw_and_dcps("fc-mono");
         assert!(widget(&h, "tab:edit").is_none(), "legacy Edit/Infrared tab bar must be removed");
         assert!(widget(&h, "tab:infrared").is_none(), "legacy Infrared tab button must be removed");
         let fc = widget(&h, "section:irFalseColor").expect("irFalseColor");
@@ -547,11 +479,15 @@ mod tests {
         h.settle(SETTLE);
         let ir_widget = format!("irFcProfile:{ir_id}");
         let chrome_widget = format!("irFcProfile:{chrome_id}");
+        let eighty_a_widget = format!("irFcProfile:{eighty_a_id}");
         assert!(widget(&h, &ir_widget).is_some(), "missing IR DCP in IR-FALSE-COLOR");
         assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must not appear in IR-FALSE-COLOR");
+        assert!(widget(&h, &eighty_a_widget).is_none(), "80A DCP must not appear in IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:own-swap-amber").is_some());
         assert!(widget(&h, "irFcMix:sb-snow-cobalt").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:sb-vivid-gold").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:own-aerochrome-e6-standard").is_none(), "Chrome mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:own-80a-aerochrome-match").is_none(), "80A mixes must be hidden from IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:course-mono-swap").is_none());
         assert_fits(
             &h,
@@ -598,6 +534,16 @@ mod tests {
         assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
         assert!(widget(&h, "slider:profile.amount").is_none(), "DCP profiles should not show a dead Amount slider");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ir_mono_section_fits_and_applies_mixes() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("mono");
+        h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
+        h.settle(SETTLE);
+        let panel = widget(&h, "panel:right_panel").expect("right panel");
+
         h.app.run("section.irMono", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, "irMonoMix:monoRed").is_some());
@@ -611,6 +557,7 @@ mod tests {
         );
         assert_eq!(h.request("ui.clickWidget", json!({"id": "irMonoMix:course-mono-swap"}), T)["ok"], true);
         h.settle(SETTLE);
+        let pid = h.app.session.active().unwrap();
         assert_eq!(h.app.session.develop_of(pid).unwrap().ir_mix.as_ref().map(|m| m.mix.as_str()), Some("course-mono-swap"));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -618,7 +565,7 @@ mod tests {
 
     #[test]
     fn aerochrome_section_filters_chrome_dcps_and_resets_swap_on_hover_and_click() {
-        let (mut h, ir_id, chrome_id, dir) = app_with_nikon_raw_and_dcps("aero");
+        let (mut h, ir_id, chrome_id, eighty_a_id, dir) = app_with_nikon_raw_and_dcps("aero");
         h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
         h.settle(SETTLE);
         let panel = widget(&h, "panel:right_panel").expect("right panel");
@@ -627,8 +574,10 @@ mod tests {
         h.app.run("section.irAerochrome", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         let chrome_widget = format!("irAeroProfile:{chrome_id}");
+        let eighty_a_widget = format!("irAeroProfile:{eighty_a_id}");
         let non_chrome_widget = format!("irAeroProfile:{ir_id}");
         assert!(widget(&h, &chrome_widget).is_some(), "missing Chrome DCP");
+        assert!(widget(&h, &eighty_a_widget).is_some(), "missing 80A DCP");
         assert!(widget(&h, &non_chrome_widget).is_none(), "non-Chrome DCP must not appear in AEROCHROME");
 
         assert_eq!(h.request("ui.hoverWidget", json!({"id": chrome_widget}), T)["ok"], true);
@@ -715,7 +664,7 @@ mod tests {
 
     #[test]
     fn preview_only_raw_shows_dcp_notice_in_ir_false_color_and_hides_it_when_decodable() {
-        let (mut h, _, _, dir) = app_with_nikon_raw_and_dcps("preview-only-notice");
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("preview-only-notice");
         h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, "irFcPreviewOnly").is_none(), "decodable raw must not show preview-only notice");
@@ -743,7 +692,7 @@ mod tests {
 
     #[test]
     fn nikon_raw_on_color_exposes_ir_wb_sliders_in_ir_false_color() {
-        let (mut h, _, _, dir) = app_with_nikon_raw_and_dcps("nikon-ir-wb");
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("nikon-ir-wb");
         h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, "slider:wb.irTemp").is_some(), "Nikon RAW on lc.color must expose IR Temp slider");
