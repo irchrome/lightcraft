@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "consumer": "lightcraft",
-  "hub_commit": "4fe05b75317d7c173a816249ec9f049d33365558",
+  "hub_commit": "d7dff7bdabb04787e3c2f2437331001f3d1cc929",
   "clean_room": true,
-  "generated_at": "2026-11-27T18:06:28+00:00",
-  "recipe_count": 46,
+  "generated_at": "2026-12-01T21:35:59+00:00",
+  "recipe_count": 55,
   "skipped_recipes": {
     "core-mono-red": "duplicate_matrix_of:lc-mono-red",
     "core-rb-swap": "duplicate_matrix_of:lc-swap-rb",
@@ -86,6 +86,15 @@
     "pk-tone-original-soft": "unsupported_ops:blend,curve",
     "pk-tone-yellow-deep": "unsupported_ops:blend,curve",
     "pk-tone-yellow-soft": "unsupported_ops:blend",
+    "sb-foliage-rose": "unsupported_ops:hue_range",
+    "sb-snow-foliage-orange": "unsupported_ops:hue_range",
+    "sb-snow-foliage-pink": "unsupported_ops:hue_range",
+    "sb-snow-foliage-red": "unsupported_ops:hue_range",
+    "sb-snow-foliage-yellow": "unsupported_ops:hue_range",
+    "sb-vivid-foliage-orange": "unsupported_ops:hue_range",
+    "sb-vivid-foliage-pink": "unsupported_ops:hue_range",
+    "sb-vivid-foliage-red": "unsupported_ops:hue_range",
+    "sb-vivid-foliage-yellow": "unsupported_ops:hue_range",
     "uvf-cyclic": "duplicate_matrix_of:lc-rotate-rgb",
     "uvf-cyclic-luma-kept": "unsupported_ops:blend",
     "uvf-gb-swap": "duplicate_matrix_of:lc-swap-gb",
@@ -98,8 +107,8 @@
     "uvf-warp-b-from-g": "duplicate_matrix_of:panel-cmp-two-strip"
   },
   "files": {
-    "crates/pipeline/assets/ir_mix_catalog.json": "9a3637bb3c9579c924993af8b233b28873903abe2824b286c25e8cd915fbfd29",
-    "crates/pipeline/src/ir_mix_catalog.rs": "dcf34a4dfcc0f3cdcf2d02f3a342c60d7a0f44c24a8dd3ea51896dacd1377613",
+    "crates/pipeline/assets/ir_mix_catalog.json": "b2c5942df64387d33d2f2bbee2aa957ea6df14764d66d379666fb1ea8857fad5",
+    "crates/pipeline/src/ir_mix_catalog.rs": "aec2521be0b866eb3c982839f0ac7628b7dc9e0f73139112dcf433e058362f56",
     "tests/corpus-manifests/raws.sha256": "908f53d0bd70abc4157a0f798917cab9fa095967c579fcdea2c9347b0dfc3ce8"
   }
 }

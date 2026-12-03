@@ -2777,5 +2777,22 @@
   "Foliage & Sky HSL": "HSL листвы и неба",
   "Primary Calibration": "Калибровка основных цветов",
   "White Balance Selector (W) — pick foliage or grey after selecting an IR DCP": "Пипетка баланса белого (W) — укажите на листву или серый после выбора ИК-DCP",
-  "Channel Mixer Neutral — forces picked spot to exact white": "Нейтральная пипетка микшера каналов — выводит выбранную точку в чистый белый"
+  "Channel Mixer Neutral — forces picked spot to exact white": "Нейтральная пипетка микшера каналов — выводит выбранную точку в чистый белый",
+  "IR-SUPERBLUE": "IR-SUPERBLUE",
+  "Sky Base": "База неба",
+  "More Sky Bases": "Ещё базы неба",
+  "Foliage Color": "Цвет листвы",
+  "SuperBlue Mono": "SuperBlue Ч/Б",
+  "SB Snow Cobalt": "SB Снежный кобальт",
+  "SB Vivid Gold": "SB Насыщенное золото",
+  "SB Cobalt Gold": "SB Кобальт-золото",
+  "SB Vivid Orange": "SB Яркий оранжевый",
+  "SB Autumn Amber": "SB Осенний янтарь",
+  "SB Coral Azure": "SB Коралл и лазурь",
+  "SB Neutral Film": "SB Нейтральная плёнка",
+  "Base": "База",
+  "Pink": "Розовый",
+  "No IR camera profiles for this camera yet.": "Для этой камеры ещё нет ИК-профилей.",
+  "Adds dedicated Infrared and SuperBlue Edit sections, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.": "Добавляет отдельные ИК- и SuperBlue-секции в редактировании, обмен красного и синего и ИК-миксы каналов в sRGB, мягкую компрессию ИК-охвата, привязанные к камере DCP-профили с восстановлением камеры из Lightroom и опциональную поддержку Nikon High Efficiency NEF.",
+  "White Balance Selector (W) — pick white clouds or neutral grey (not foliage)": "Пипетка баланса белого (W) — укажите на белые облака или нейтральный серый (не на листву)"
 }

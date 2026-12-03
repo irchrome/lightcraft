@@ -611,6 +611,27 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.channel_mixer.blue.red = 150.0;
             s.color.saturation = 40.0;
         }),
+        ("IR fork: SuperBlue Snow Cobalt + Bright Red", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::SnowCobalt,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightRed,
+            );
+        }),
+        ("IR fork: SuperBlue Vivid Gold + Bright Pink", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::VividGold,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightPink,
+            );
+        }),
+        ("IR fork: SuperBlue Vivid Orange + Bright Pink", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::VividOrange,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightPink,
+            );
+        }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
             s.optics.defringe_purple_amount = 5.0;

@@ -24,8 +24,11 @@ pub(crate) fn run(app: &mut LightcraftApp, ui: &Ui, command: &str, params: serde
     }
 }
 
-/// Clear any active IR swap/mixer when previewing a different profile so hover matches click.
+/// Clear any active IR swap/mixer/SuperBlue foliage when previewing a different profile so hover matches click.
 pub(crate) fn reset_swap_preview(s: &mut DevelopSettings) {
+    if lightcraft_pipeline::ir_superblue::active_superblue_base(s).is_some() {
+        lightcraft_pipeline::ir_superblue::clear_superblue_foliage(s);
+    }
     s.channel_mixer = lightcraft_develop::ChannelMixer::default();
     s.ir_mix = None;
 }

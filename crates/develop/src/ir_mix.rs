@@ -19,6 +19,9 @@ pub struct IrMixState {
     pub base: ChannelMixer,
     /// The mix's id (`lightcraft_pipeline::ir_swap::IrMix::ALL`, e.g. `swapRB`).
     pub mix: String,
+    /// Optional SuperBlue foliage colour id (`yellow`, `orange`, `red`, `pink`) applied in OkLab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foliage: Option<String>,
 }
 
 #[cfg(test)]
@@ -35,14 +38,22 @@ mod tests {
         assert!(plain.to_json().get("ir_mix").is_none());
         let mut d = plain.clone();
         d.channel_mixer.red = MixRow { red: 0.0, green: 0.0, blue: 100.0 };
-        d.ir_mix = Some(IrMixState { base: plain.channel_mixer, mix: "swapRB".into() });
+        d.ir_mix = Some(IrMixState { base: plain.channel_mixer, mix: "swapRB".into(), foliage: None });
         let back = DevelopSettings::from_json(&d.to_json()).unwrap();
         assert_eq!(back, d);
         assert_eq!(d.to_json()["ir_mix"]["mix"], json!("swapRB"));
+        assert!(d.to_json()["ir_mix"].get("foliage").is_none());
+        // with SuperBlue foliage set, foliage round-trips and merges cleanly
+        let mut sb = d.clone();
+        sb.ir_mix.as_mut().unwrap().foliage = Some("pink".into());
+        assert_eq!(sb.to_json()["ir_mix"]["foliage"], json!("pink"));
+        assert_eq!(DevelopSettings::from_json(&sb.to_json()).unwrap(), sb);
+        let merged_sb = plain.merged(&json!({"ir_mix": {"mix": "sb-vivid-gold", "foliage": "pink"}})).unwrap();
+        assert_eq!(merged_sb.ir_mix.as_ref().and_then(|s| s.foliage.as_deref()), Some("pink"));
         // a partial state (an Auto Sync delta naming only the mix) still reads
         let partial = plain.merged(&json!({"ir_mix": {"mix": "monoRed"}})).unwrap();
         assert_eq!(partial.ir_mix.map(|s| s.mix), Some("monoRed".into()));
-        d.reset_section(Section::ChannelMixer);
-        assert!(d.ir_mix.is_none() && d.channel_mixer.is_identity());
+        sb.reset_section(Section::ChannelMixer);
+        assert!(sb.ir_mix.is_none() && sb.channel_mixer.is_identity());
     }
 }

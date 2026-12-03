@@ -2,6 +2,7 @@
 //! - `IR-FALSE-COLOR`: neutral pickers, WB, sRGB false-color mixes (built-in + hub catalog), vibrance/saturation
 //! - `IR-MONO`: neutral pickers, infrared monochrome mixes, tone & contrast controls
 //! - `AEROCHROME`: camera-bound Chrome/Aerochrome DCP profiles, WB, foliage/sky HSL & primary calibration
+//! - `IR-SUPERBLUE`: dual-band SuperBlue sky bases, native OkLCh foliage palette, and mono mixes
 
 use egui::{CornerRadius, Sense, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_catalog::{MediaKind, PhotoId};
@@ -27,7 +28,7 @@ const FALSE_COLOR_FAMILIES: &[(&str, &str)] = &[
     ("builtin", "Built-in"),
 ];
 
-fn is_chrome_profile(pid: &str, name: &str) -> bool {
+pub(super) fn is_chrome_profile(pid: &str, name: &str) -> bool {
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
     p.contains("chrome") || p.contains("aero") || n.contains("chrome") || n.contains("aero")
@@ -59,7 +60,7 @@ fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str,
     divider(ui);
 }
 
-fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
+pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
     if develops_raw && !is_dcp_id(&d.profile.id) {
         control(app, ui, d, "wb.irTemp", true);
         control(app, ui, d, "wb.irTint", true);
@@ -74,21 +75,19 @@ fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, 
     }
 }
 
-fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, reset_section: &str) {
+pub(super) fn picker_bar_with_wb_tip(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    wb_id: &str,
+    mixer_id: &str,
+    reset_id: &str,
+    reset_section: &str,
+    wb_tip: &str,
+) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             let wb_active = app.ui.tool == "wbPicker";
-            if icon_button(
-                ui,
-                wb_id,
-                Icon::Picker,
-                vec2(28.0, 28.0),
-                wb_active,
-                true,
-                "White Balance Selector (W) — pick foliage or grey to neutralize (works with Color or an IR DCP)",
-            )
-            .clicked()
-            {
+            if icon_button(ui, wb_id, Icon::Picker, vec2(28.0, 28.0), wb_active, true, wb_tip).clicked() {
                 if wb_active {
                     app.ui.tool.clear();
                 } else if let Err(e) = app.run("tool.wbPicker", json!({})) {
@@ -118,6 +117,18 @@ fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id:
             }
         });
     });
+}
+
+pub(super) fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, reset_section: &str) {
+    picker_bar_with_wb_tip(
+        app,
+        ui,
+        wb_id,
+        mixer_id,
+        reset_id,
+        reset_section,
+        "White Balance Selector (W) — pick foliage or grey to neutralize (works with Color or an IR DCP)",
+    );
 }
 
 fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, active: bool) {
@@ -232,18 +243,17 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         });
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 3.0;
-        let is_fc_builtin = |s: &&HubIrMixSpec| s.ir_mix_id.is_some() && s.ir_mix_id != Some("swapRB") && s.family != "mono";
+        let is_fc_builtin =
+            |s: &&HubIrMixSpec| s.ir_mix_id.is_some() && s.ir_mix_id != Some("swapRB") && s.family != "mono" && !s.filters.contains(&"superblue");
+        let is_fc_extended = |s: &&HubIrMixSpec| s.ir_mix_id.is_none() && s.family != "mono" && !s.filters.contains(&"superblue");
         let extended_groups = &FALSE_COLOR_FAMILIES[1..5];
         if selected == "all" {
             for (key, label) in extended_groups {
-                let group: Vec<&HubIrMixSpec> =
-                    HUB_IR_MIXES.iter().filter(|s| s.ir_mix_id.is_none() && s.family != "mono" && s.family == *key).collect();
+                let group: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && s.family == *key).collect();
                 render_group(app, ui, d, active_id, Some(label), "irFcMix", &group);
             }
-            let other: Vec<&HubIrMixSpec> = HUB_IR_MIXES
-                .iter()
-                .filter(|s| s.ir_mix_id.is_none() && s.family != "mono" && !extended_groups.iter().any(|(k, _)| *k == s.family))
-                .collect();
+            let other: Vec<&HubIrMixSpec> =
+                HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && !extended_groups.iter().any(|(k, _)| *k == s.family)).collect();
             render_group(app, ui, d, active_id, Some("Other"), "irFcMix", &other);
             let builtins: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(is_fc_builtin).collect();
             render_group(app, ui, d, active_id, Some("Other Built-in"), "irFcMix", &builtins);
@@ -251,8 +261,7 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
             let builtins: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(is_fc_builtin).collect();
             render_group(app, ui, d, active_id, None, "irFcMix", &builtins);
         } else {
-            let filtered: Vec<&HubIrMixSpec> =
-                HUB_IR_MIXES.iter().filter(|s| s.ir_mix_id.is_none() && s.family != "mono" && s.family == selected).collect();
+            let filtered: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && s.family == selected).collect();
             render_group(app, ui, d, active_id, None, "irFcMix", &filtered);
         }
     });
@@ -266,7 +275,7 @@ fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
     picker_bar(app, ui, "irMonoWbPicker", "irMonoMixerPicker", "irMonoResetMixer", "channelMixer");
 
     let active_id = active_hub_ir_mix(d).map(|s| s.id);
-    let monos: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| s.family == "mono").collect();
+    let monos: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| s.family == "mono" && !s.filters.contains(&"superblue")).collect();
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         render_group(app, ui, d, active_id, None, "irMonoMix", &monos);
@@ -279,7 +288,7 @@ fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
     ui.add_space(8.0);
 }
 
-fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, prefix: &str, pid: &str, label: &str) {
+pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, prefix: &str, pid: &str, label: &str) {
     let t = Tokens::get(ui.ctx());
     let active = d.profile.id == pid;
     let row_w = ui.available_width().max(40.0);
@@ -400,6 +409,7 @@ pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings,
     ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
     ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
     ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| aerochrome_section(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, "irSuperBlue", "IR-SUPERBLUE", |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
 }
 
 #[cfg(test)]
@@ -524,8 +534,9 @@ mod tests {
         let fc = widget(&h, "section:irFalseColor").expect("irFalseColor");
         let _mono = widget(&h, "section:irMono").expect("irMono");
         let aero = widget(&h, "section:irAerochrome").expect("irAerochrome");
+        let sb = widget(&h, "section:irSuperBlue").expect("irSuperBlue");
         let light = widget(&h, "section:light").expect("light");
-        assert!(fc.bottom() <= aero.top() + 2.0 && aero.bottom() <= light.top() + 2.0, "IR sections must appear above Light");
+        assert!(fc.bottom() <= aero.top() + 2.0 && sb.bottom() <= light.top() + 2.0, "IR sections must appear above Light");
 
         h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
         h.settle(SETTLE);
@@ -539,6 +550,8 @@ mod tests {
         assert!(widget(&h, &ir_widget).is_some(), "missing IR DCP in IR-FALSE-COLOR");
         assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must not appear in IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:own-swap-amber").is_some());
+        assert!(widget(&h, "irFcMix:sb-snow-cobalt").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:sb-vivid-gold").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:course-mono-swap").is_none());
         assert_fits(
             &h,
@@ -590,6 +603,7 @@ mod tests {
         assert!(widget(&h, "irMonoMix:monoRed").is_some());
         assert!(widget(&h, "irMonoMix:course-mono-swap").is_some());
         assert!(widget(&h, "irMonoMix:own-swap-amber").is_none());
+        assert!(widget(&h, "irMonoMix:sb-mono-wood").is_none(), "SuperBlue mono mixes live in IR-SUPERBLUE");
         assert_fits(
             &h,
             panel,

@@ -168,7 +168,7 @@ fn choose_srgb_mix_inner(d: &mut DevelopSettings, id: &str, rows_unit: [[f64; 3]
     }
     let (mixer, darker) = apply_srgb_matrix(rows_unit, &base)?;
     d.channel_mixer = mixer;
-    d.ir_mix = Some(IrMixState { base, mix: id.to_string() });
+    d.ir_mix = Some(IrMixState { base, mix: id.to_string(), foliage: None });
     Ok(darker)
 }
 
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn a_damaged_state_is_no_mix() {
         let mut d = with_mixer(picked());
-        d.ir_mix = Some(IrMixState { base: picked(), mix: "nope".into() });
+        d.ir_mix = Some(IrMixState { base: picked(), mix: "nope".into(), foliage: None });
         assert_eq!(active_ir_mix(&d), None);
         choose_ir_mix(&mut d, IrMix::SwapGB).unwrap();
         assert_eq!(d.channel_mixer, apply_ir_mix(IrMix::SwapGB, &picked()).unwrap().0);

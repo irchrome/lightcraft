@@ -86,6 +86,12 @@ const FIELDS: &[(&str, usize)] = &[
     // IR fork: soft gamut compression for infrared edits (`lightcraft_pipeline::ir_gamut`): on, curve scale
     ("IR_GAMUT", 1),
     ("IR_GAMUT_S", 1),
+    // IR fork: native OkLab SuperBlue foliage recolouring (`lightcraft_pipeline::ir_superblue`):
+    // on, target hue (rad), self-limiting sat boost, lightness offset
+    ("IR_SB_FOL", 1),
+    ("IR_SB_H", 1),
+    ("IR_SB_SAT", 1),
+    ("IR_SB_DL", 1),
     ("CALIB", 1),
     ("CALIB_M", 9),
     ("SHADOW_TINT", 1),
@@ -327,6 +333,12 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     if fp.ir_gamut {
         p.b("IR_GAMUT", true); // IR fork
         p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
+    }
+    if let Some(sb) = fp.ir_sb_foliage {
+        p.b("IR_SB_FOL", true); // IR fork
+        p.f("IR_SB_H", sb.target_h);
+        p.f("IR_SB_SAT", sb.sat_boost);
+        p.f("IR_SB_DL", sb.dl);
     }
     if let Some(m) = &fp.calib {
         p.b("CALIB", true);

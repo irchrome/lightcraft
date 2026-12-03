@@ -269,6 +269,41 @@ fn ir_compress(c: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// IR fork: `ir_superblue::apply_foliage_rgb` (single-stage Cartesian OkLab foliage recolouring).
+fn ir_superblue_foliage(rgb: vec3<f32>) -> vec3<f32> {
+    let lab = oklab(rgb);
+    let l = lab.x;
+    let a = lab.y;
+    let b = lab.z;
+    let c = sqrt(a * a + b * b);
+    if (!(c > 0.0)) {
+        return rgb;
+    }
+    let h = atan2(b, a);
+    let h_mid = 58.5 * PI / 180.0;
+    let h_inner = 43.5 * PI / 180.0;
+    let h_outer = 70.5 * PI / 180.0;
+    let wh = 1.0 - sstep(h_inner, h_outer, abs(wrap_angle(h - h_mid)));
+    if (wh <= 0.0) {
+        return rgb;
+    }
+    let w_c_hue = sstep(0.005, 0.014, c);
+    let w_cloud = 1.0 - sstep(0.86, 0.94, l) * (1.0 - sstep(0.019, 0.030, c));
+    let w_blend = wh * w_c_hue * w_cloud;
+    if (w_blend <= 0.0) {
+        return rgb;
+    }
+    let w_sat = sstep(0.012, 0.028, c) * w_cloud;
+    let sat_gain = pf(F_IR_SB_SAT) * (1.0 - sstep(0.06, 0.16, c));
+    let c_tgt = c * (1.0 + w_sat * sat_gain);
+    let h_ref = 60.0 * PI / 180.0;
+    let h_tgt = pf(F_IR_SB_H) + 0.16 * wrap_angle(h - h_ref);
+    let a_out = a + w_blend * (c_tgt * cos(h_tgt) - a);
+    let b_out = b + w_blend * (c_tgt * sin(h_tgt) - b);
+    let l_out = max(l + w_blend * w_sat * pf(F_IR_SB_DL), 0.0);
+    return oklab_inv(vec3<f32>(l_out, a_out, b_out));
+}
+
 // `colorops::calibrate`: primaries matrix, then the shadows tint (luminance kept).
 fn calibrate(c0: vec3<f32>) -> vec3<f32> {
     var c = c0;
@@ -691,6 +726,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // --- colour
+    if (pu(F_IR_SB_FOL) != 0u) {
+        d = ir_superblue_foliage(d); // IR fork
+    }
     d = color_ops(d, lt[11], lt[12]);
     if (tint_on) {
         let lab = oklab(d);
