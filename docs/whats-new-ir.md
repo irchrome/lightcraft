@@ -8,12 +8,14 @@
 - **Process V13/V14 & colour fidelity:** log-space Heal without rings on sky gradients, refined Shadows / Texture / Global wheel response, Film Grain V7, Colour NR V6, and preserved negative channels for extreme matrices.
 - **UI & workflow polish:** `Shift+Tab` hides and restores all panels, `Space` opens Detail from Grid, Crop displays pixel dimensions while dragging, Export uses dropdowns and Lanczos-3 downscaling, SAM 3 runs on GPU, and GPU surface reconfiguration errors no longer fall back to CPU.
 
-### Streamlined IR workflow in Edit
-- Dedicated `IR-FALSE-COLOR`, `IR-MONO`, and `AEROCHROME` sections live directly at the top of `Edit` (the duplicate legacy Infrared tab was removed).
-- `1300 K` lower Kelvin floor for deep-red IR RAWs and post-WB application of imported DCP `HueSatMap` / `LookTable` tables so large infrared WB shifts stay colour-accurate.
-- Kelvin white balance and DCP camera-matrix rebalancing for Fujifilm `GFX50S II` `.RAF` files (via `0xf00c`) and for any proprietary RAW when an imported matrix-bearing `.dcp` profile is active.
-- About dialog displays the fork version and Nikon HE build capability, NEF libraries re-probe automatically when switching between pure-Rust and Nikon HE builds, and `IR-FALSE-COLOR` / `AEROCHROME` warn inline when a RAW only has an embedded JPEG preview.
-- 46 clean-room sRGB infrared mixes with live hover preview, `ir_gamut` soft highlight compression (CPU + GPU), and single-step Undo swap reset on profile switch.
+### Unified IR, SuperBlue, IR Chrome, Monochrome & Open AI Masking (beta.4)
+- **Dedicated `Edit` sections:** `MONO / DEBAYER`, `IR-FALSE-COLOR`, `IR-MONO`, `AEROCHROME`, and `IR-SUPERBLUE` live directly at the top of `Edit`.
+- **SuperBlue IR looks (`IR-SUPERBLUE`):** 7 dual-band sky base matrices plus a native Cartesian OkLab foliage palette (`Base`, `Yellow`, `Orange`, `Red`, `Pink`) that preserves cobalt skies, snow, clouds, and neutral stone without edge fringing.
+- **IR Chrome & 80A looks (`AEROCHROME`):** clean-room Classic E-6 (`Standard`, `Lite`, `Compatible`, `Portrait`, balanced/high-red bands) and 80A matrices (no R↔B swap), OkLCh finishes, highlight roll-off curve, and measured filter-neutral WB (`Filter Neutral WB`).
+- **Monochrome RAW Debayer & 29 Film Looks (`MONO / DEBAYER` & `Debayer` panel):** `MonoRaw`, `MonoEqualized` (Global & 2D polynomial + `r⁴` Adaptive with local residual), `MonoSuperpixel`, single-channel extraction, 8-neighbor hot/dead pixel suppression, 29 clean-room monochrome film presets (H&D curve, 7 base curves, edge-preserving NR, halation, 6 print toners), and Adams Zone histogram ticks.
+- **Open AI Masking (`SAM 2.1`, `BEN2`, `EoMT`, `OWLv2`):** permissive Apache-2.0 / MIT local segmentation, background matting, semantic Subject/Sky/Background, and open-vocabulary text masks alongside SAM 3 (`tools/install-open-masks.sh`).
+- **Wide DCP-free IR White Balance & `1300 K` Kelvin floor:** singularity-free `wb.irTemp` / `wb.irTint` (`±200`) on RAW files using built-in `Color`, `1300 K` lower Kelvin floor and post-WB `HueSatMap`/`LookTable` application for `.dcp` profiles, and Kelvin rebalancing for Fujifilm `GFX50S II` `.RAF` and matrix-bearing `.dcp` profiles.
+- **62 clean-room sRGB infrared mixes** with live hover preview, `ir_gamut` soft highlight compression (CPU + GPU), camera-bound `.dcp` filtering, automatic NEF `nikon-he` re-probe, and single-step Undo swap reset on profile switch.
 
 ## LightCraft IR 0.21.1-ir
 
