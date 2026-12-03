@@ -431,6 +431,195 @@
       ]
     },
     {
+      "id": "own-aerochrome-e6-standard",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Standard",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          110.0,
+          -8.0,
+          -2.0
+        ],
+        [
+          -4.0,
+          99.0,
+          5.0
+        ],
+        [
+          2.0,
+          -2.0,
+          100.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-lite",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Lite",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104.0,
+          0.0,
+          -4.0
+        ],
+        [
+          -1.0,
+          89.0,
+          12.0
+        ],
+        [
+          0.0,
+          2.0,
+          98.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-compat",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Compatible",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          118.0,
+          -14.0,
+          -4.0
+        ],
+        [
+          -10.0,
+          102.0,
+          8.0
+        ],
+        [
+          6.0,
+          -14.0,
+          108.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-portrait",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Portrait",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          95.0,
+          5.0,
+          0.0
+        ],
+        [
+          -2.0,
+          98.0,
+          4.0
+        ],
+        [
+          0.0,
+          0.0,
+          100.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-80a-aerochrome-match",
+      "ir_mix_id": null,
+      "name": "80A to Aerochrome E-6",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          124.0,
+          -18.0,
+          -6.0
+        ],
+        [
+          -18.0,
+          118.0,
+          0.0
+        ],
+        [
+          8.0,
+          -30.0,
+          122.0
+        ]
+      ],
+      "filters": [
+        "80a"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-soviet",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Balanced Red-IR Band",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104.0,
+          -4.0,
+          0.0
+        ],
+        [
+          -2.0,
+          104.0,
+          -2.0
+        ],
+        [
+          2.0,
+          -4.0,
+          102.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-aerored",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — High-Red Low-Blue Band",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104.0,
+          -4.0,
+          0.0
+        ],
+        [
+          -2.0,
+          101.0,
+          1.0
+        ],
+        [
+          0.0,
+          -4.0,
+          104.0
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
       "id": "panel-swap-soft-green",
       "ir_mix_id": null,
       "name": "IR Swap Soft Green",

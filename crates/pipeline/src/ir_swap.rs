@@ -137,11 +137,15 @@ fn mixer_matches(a: &ChannelMixer, b: &ChannelMixer) -> bool {
     a.rows().iter().flatten().zip(b.rows().iter().flatten()).all(|(x, y)| (x - y).abs() <= SAME)
 }
 
+fn find_srgb_spec(id: &str) -> Option<&'static catalog::HubIrMixSpec> {
+    catalog::find_hub_ir_mix(id).or_else(|| crate::ir_chrome::find_extra_chrome_spec(id))
+}
+
 /// The hub IR mix spec that `d` currently shows (including the 8 built-in `IrMix` entries), if
 /// the mixer still matches the spec applied to `IrMixState::base`.
 pub fn active_hub_ir_mix(d: &DevelopSettings) -> Option<&'static catalog::HubIrMixSpec> {
     let state = d.ir_mix.as_ref()?;
-    let spec = catalog::find_hub_ir_mix(&state.mix)?;
+    let spec = find_srgb_spec(&state.mix)?;
     let (want, _) = apply_srgb_matrix(spec.rows_unit, &state.base).ok()?;
     mixer_matches(&want, &d.channel_mixer).then_some(spec)
 }

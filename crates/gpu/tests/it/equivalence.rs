@@ -632,6 +632,38 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightPink,
             );
         }),
+        ("IR fork: IR Chrome Standard + Classic E-6 + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Standard,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::ClassicE6,
+                true,
+            );
+        }),
+        ("IR fork: IR Chrome Portrait + Portrait Safe + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Portrait,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::PortraitSafe,
+                true,
+            );
+        }),
+        ("IR fork: 80A to Aerochrome E-6 + Classic E-6 + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Cooling80AE6,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::ClassicE6,
+                true,
+            );
+        }),
+        ("IR fork: 80A Native Coral + Coral finish + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Cooling80ANative,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::CoralNative,
+                true,
+            );
+        }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
             s.optics.defringe_purple_amount = 5.0;

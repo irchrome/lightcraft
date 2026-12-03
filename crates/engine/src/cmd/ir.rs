@@ -1,6 +1,10 @@
 //! Fork (irchrome/lightcraft, infrared) commands. Kept out of upstream's command files so that a
 //! sync touches two lines of `cmd.rs` and nothing else.
 
+use lightcraft_pipeline::ir_chrome::{
+    IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look, apply_chrome_look, clear_chrome_finish, compute_chrome_neutral_wb,
+    find_extra_chrome_spec,
+};
 use lightcraft_pipeline::ir_superblue::{
     SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
 };
@@ -14,11 +18,14 @@ fn active(s: &Session, c: &str) -> Result<lightcraft_catalog::PhotoId> {
     s.active().ok_or_else(|| bad(c, "no active photo"))
 }
 
-/// Fork (infrared): changing the camera profile invalidates any active IR swap, SuperBlue foliage
-/// shift, or channel-mixer neutral pick calibrated for the previous profile's colour matrices.
+/// Fork (infrared): changing the camera profile invalidates any active IR swap, SuperBlue foliage,
+/// IR Chrome finish, or channel-mixer neutral pick calibrated for the previous profile's colour matrices.
 pub(crate) fn reset_swap_on_profile_change(d: &mut lightcraft_develop::DevelopSettings) {
     if active_superblue_base(d).is_some() {
         clear_superblue_foliage(d);
+    }
+    if active_chrome_base(d).is_some() {
+        clear_chrome_finish(d);
     }
     d.channel_mixer = lightcraft_develop::ChannelMixer::default();
     d.ir_mix = None;
@@ -41,6 +48,12 @@ fn finish_mix(s: &mut Session, id: lightcraft_catalog::PhotoId, d: lightcraft_de
 fn run_mix(s: &mut Session, c: &str, mix: IrMix, label: &str) -> Result<Value> {
     let id = active(s, c)?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    if active_superblue_base(&d).is_some() {
+        clear_superblue_foliage(&mut d);
+    }
+    if active_chrome_base(&d).is_some() {
+        clear_chrome_finish(&mut d);
+    }
     let darker = choose_ir_mix(&mut d, mix).map_err(|e| bad(c, e))?;
     finish_mix(s, id, d, darker, label)
 }
@@ -48,6 +61,12 @@ fn run_mix(s: &mut Session, c: &str, mix: IrMix, label: &str) -> Result<Value> {
 fn run_hub_mix(s: &mut Session, c: &str, spec: &catalog::HubIrMixSpec) -> Result<Value> {
     let id = active(s, c)?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    if active_superblue_base(&d).is_some() && SuperBlueBase::from_id(spec.id).is_none() {
+        clear_superblue_foliage(&mut d);
+    }
+    if active_chrome_base(&d).is_some() && IrChromeBase::from_id(spec.id).is_none() {
+        clear_chrome_finish(&mut d);
+    }
     let darker = choose_hub_ir_mix(&mut d, spec).map_err(|e| bad(c, e))?;
     finish_mix(s, id, d, darker, spec.name)
 }
@@ -76,7 +95,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some((mix, _, label)) = IrMix::ALL.iter().find(|(_, id, _)| *id == name).copied() {
                     return run_mix(s, C, mix, label);
                 }
-                let spec = catalog::find_hub_ir_mix(name).ok_or_else(|| bad(C, format!("unknown mix `{name}`")))?;
+                let spec =
+                    catalog::find_hub_ir_mix(name).or_else(|| find_extra_chrome_spec(name)).ok_or_else(|| bad(C, format!("unknown mix `{name}`")))?;
                 run_hub_mix(s, C, spec)
             }
         ),
@@ -98,6 +118,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let id = active(s, C)?;
                 let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                if active_chrome_base(&d).is_some() {
+                    clear_chrome_finish(&mut d);
+                }
                 let darker = apply_superblue_look(&mut d, base, foliage).map_err(|e| bad(C, e))?;
                 if !d.section_enabled("channelMixer") {
                     d.set_section_enabled("channelMixer", true);
@@ -114,6 +137,131 @@ pub fn specs() -> Vec<CommandSpec> {
                     "irMix": on,
                     "base": active_sb.map(|(b, _)| b.id()),
                     "foliage": active_sb.map(|(_, f)| f.id()),
+                }))
+            }
+        ),
+        cmd!(
+            "develop.irChromeLook",
+            "IR Chrome / 80A Look",
+            [],
+            None,
+            "{base: own-aerochrome-e6-standard | own-aerochrome-e6-lite | own-aerochrome-e6-compat | own-aerochrome-e6-portrait | own-aerochrome-e6-soviet | own-aerochrome-e6-aerored | own-80a-aerochrome-match | own-80a-native, finish?: base | e6 | portrait | coral, rolloff?: bool} → {mixer, darker, irMix, base, finish, rolloff} — applies a clean-room IR Chrome (Classic E-6) or 80A 3x3 sRGB matrix (no R<->B swap), optional OkLCh finish, and highlight roll-off curve in one undo step without modifying HSL sliders",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irChromeLook";
+                let base_id = str_param(p, "base").ok_or_else(|| bad(C, "missing `base`"))?;
+                let base = IrChromeBase::from_id(base_id).ok_or_else(|| bad(C, format!("unknown IR Chrome base `{base_id}`")))?;
+                let finish = match p.get("finish") {
+                    None | Some(Value::Null) => IrChromeFinish::MatrixOnly,
+                    Some(Value::String(v)) => IrChromeFinish::from_id(v).ok_or_else(|| bad(C, format!("unknown IR Chrome finish `{v}`")))?,
+                    Some(other) => return Err(bad(C, format!("invalid `finish`: {other}"))),
+                };
+                let rolloff = match p.get("rolloff") {
+                    None | Some(Value::Null) => finish != IrChromeFinish::MatrixOnly,
+                    Some(Value::Bool(b)) => *b,
+                    Some(other) => return Err(bad(C, format!("invalid `rolloff`: {other}"))),
+                };
+                let id = active(s, C)?;
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                if active_superblue_base(&d).is_some() {
+                    clear_superblue_foliage(&mut d);
+                }
+                let was_same = active_chrome_look(&d) == Some((base, finish, rolloff));
+                let darker = apply_chrome_look(&mut d, base, finish, rolloff).map_err(|e| bad(C, e))?;
+                if !d.section_enabled("channelMixer") {
+                    d.set_section_enabled("channelMixer", true);
+                }
+                if !was_same && finish != IrChromeFinish::MatrixOnly && !d.section_enabled("color") {
+                    d.set_section_enabled("color", true);
+                }
+                if !was_same && rolloff && !d.section_enabled("light") {
+                    d.set_section_enabled("light", true);
+                }
+                let active_look = active_chrome_look(&d);
+                let label = match (finish, rolloff) {
+                    (IrChromeFinish::MatrixOnly, false) => base.label().to_string(),
+                    (IrChromeFinish::MatrixOnly, true) => format!("{} · Roll-off", base.label()),
+                    _ => format!("{} · {}", base.label(), finish.label()),
+                };
+                let mixer = d.channel_mixer;
+                let on = active_hub_ir_mix(&d).map(|spec| spec.ir_mix_id.unwrap_or(spec.id));
+                s.set_develop(id, d, &label)?;
+                Ok(json!({
+                    "mixer": mixer,
+                    "darker": darker,
+                    "irMix": on,
+                    "base": active_look.map(|(b, _, _)| b.id()),
+                    "finish": active_look.map(|(_, f, _)| f.id()),
+                    "rolloff": active_look.map(|(_, _, r)| r),
+                }))
+            }
+        ),
+        cmd!(
+            "develop.irChromeNeutral",
+            "IR Chrome Neutral WB",
+            [],
+            None,
+            "{base?: own-aerochrome-e6-standard | …} → {temp, tint, anchor, calibrated, clamped, residualMixer, darker} — computes neutral white balance from clean-room measured linear camera RGB anchors for IR Chrome or 80A filters, with residual channel-mixer neutralization if Kelvin/Tint clamps",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irChromeNeutral";
+                let id = active(s, C)?;
+                let (make, camera, file_path) = s
+                    .catalog
+                    .photo(id)
+                    .map(|ph| {
+                        let path = match &ph.source {
+                            lightcraft_catalog::Source::File { path } => Some(path.clone()),
+                            _ => None,
+                        };
+                        (ph.meta.make.clone(), ph.meta.camera.clone(), path)
+                    })
+                    .ok_or_else(|| bad(C, "no active photo"))?;
+                if s.source_info(id).camera_color.is_none() {
+                    let _ = s.source_now(id, crate::SourceLevel::Thumb);
+                }
+                let info = s.source_info(id);
+                let raw_wb_multipliers = if info.camera_color.is_none() {
+                    file_path
+                        .as_deref()
+                        .and_then(|path| std::fs::read(path).ok())
+                        .and_then(|bytes| lightcraft_raw::probe_info(&bytes).ok())
+                        .and_then(|ri| ri.wb_multipliers)
+                } else {
+                    None
+                };
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                let base = match p.get("base") {
+                    None | Some(Value::Null) => active_chrome_base(&d).unwrap_or(IrChromeBase::Standard),
+                    Some(Value::String(v)) => IrChromeBase::from_id(v).ok_or_else(|| bad(C, format!("unknown IR Chrome base `{v}`")))?,
+                    Some(other) => return Err(bad(C, format!("invalid `base`: {other}"))),
+                };
+                let neutral = compute_chrome_neutral_wb(&info, &make, &camera, base, raw_wb_multipliers).map_err(|e| bad(C, e))?;
+                lightcraft_pipeline::local::normalize_wb(&mut d, &info);
+                d.wb.mode = lightcraft_develop::WbMode::Custom;
+                d.wb.temp = neutral.temp;
+                d.wb.tint = neutral.tint;
+                let active_look = active_chrome_look(&d);
+                let mut darker = 0.0;
+                if let Some(res_base) = neutral.residual_mixer {
+                    d.channel_mixer = res_base;
+                    d.ir_mix = None;
+                    if !d.section_enabled("channelMixer") {
+                        d.set_section_enabled("channelMixer", true);
+                    }
+                    if let Some((cur_base, cur_finish, cur_rolloff)) = active_look {
+                        darker = apply_chrome_look(&mut d, cur_base, cur_finish, cur_rolloff).map_err(|e| bad(C, e))?;
+                    }
+                }
+                s.set_develop(id, d, "IR Chrome Neutral WB")?;
+                Ok(json!({
+                    "temp": neutral.temp,
+                    "tint": neutral.tint,
+                    "anchor": neutral.anchor,
+                    "calibrated": neutral.calibrated,
+                    "clamped": neutral.clamped,
+                    "residualMixer": neutral.residual_mixer,
+                    "darker": darker,
                 }))
             }
         ),
@@ -362,5 +510,73 @@ mod tests {
         assert!(s.execute("develop.superBlueLook", &json!({})).is_err());
         assert!(s.execute("develop.superBlueLook", &json!({"base": "nope"})).is_err());
         assert!(s.execute("develop.superBlueLook", &json!({"base": "sb-snow-cobalt", "foliage": "blue"})).is_err());
+    }
+
+    #[test]
+    fn ir_chrome_look_applies_toggles_undoes_and_clears_on_profile_or_swap_change() {
+        use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome_look};
+
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
+        s.execute("develop.sectionEnabled", &json!({"section": "channelMixer", "enabled": false})).unwrap();
+        s.execute("develop.sectionEnabled", &json!({"section": "color", "enabled": false})).unwrap();
+
+        for base in IrChromeBase::ALL {
+            let out = s.execute("develop.irChromeLook", &json!({"base": base.id(), "finish": "e6", "rolloff": true})).unwrap();
+            assert_eq!(out["base"], base.id());
+            assert_eq!(out["finish"], "e6");
+            assert_eq!(out["rolloff"], true);
+            let d = s.develop_of(pid).unwrap();
+            assert!(d.section_enabled("channelMixer"));
+            assert!(d.section_enabled("color"));
+            assert!(d.section_enabled("light"));
+            assert_eq!(active_chrome_look(&d), Some((base, IrChromeFinish::ClassicE6, true)));
+        }
+
+        // Toggle active finish back to base, then toggle look off
+        let out = s.execute("develop.irChromeLook", &json!({"base": IrChromeBase::Cooling80ANative.id(), "finish": "e6", "rolloff": true})).unwrap();
+        assert_eq!(out["finish"], "base");
+        assert_eq!(out["rolloff"], true);
+        let off =
+            s.execute("develop.irChromeLook", &json!({"base": IrChromeBase::Cooling80ANative.id(), "finish": "base", "rolloff": true})).unwrap();
+        assert_eq!(off["base"], json!(null));
+        assert!(mixer(&s).is_identity());
+        assert!(s.develop_of(pid).unwrap().curve.master.is_empty());
+
+        // Undo restores the active base+rolloff
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(active_chrome_look(&s.develop_of(pid).unwrap()), Some((IrChromeBase::Cooling80ANative, IrChromeFinish::MatrixOnly, true)));
+
+        // Switching to swapRB clears Chrome finish & roll-off
+        s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();
+        s.execute("develop.mixerSwapRBsRGB", &json!({})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(active_chrome_look(&d), None);
+        assert!(d.point_colors.is_empty());
+        assert!(d.curve.master.is_empty());
+
+        // Profile change clears Chrome finish & roll-off together
+        s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-portrait", "finish": "portrait", "rolloff": true})).unwrap();
+        s.execute("develop.profile", &json!({"id": "lc.vivid"})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.profile.id, "lc.vivid");
+        assert!(d.channel_mixer.is_identity());
+        assert!(d.point_colors.is_empty());
+        assert!(d.curve.master.is_empty());
+
+        // Error handling
+        assert!(s.execute("develop.irChromeLook", &json!({"base": "nope"})).is_err());
+        assert!(s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "nope"})).is_err());
+    }
+
+    #[test]
+    fn ir_chrome_neutral_refuses_demo_without_camera_matrices_and_mixer_ir_mix_accepts_chrome() {
+        let mut s = Session::with_demo();
+        let err = s.execute("develop.irChromeNeutral", &json!({})).unwrap_err();
+        assert!(err.to_string().contains("camera colour matrices") || err.to_string().contains("RAW"), "{err}");
+
+        let out = s.execute("develop.mixerIrMix", &json!({"mix": "own-aerochrome-e6-standard"})).unwrap();
+        assert_eq!(out["irMix"], "own-aerochrome-e6-standard");
+        assert!(!mixer(&s).is_identity());
     }
 }
