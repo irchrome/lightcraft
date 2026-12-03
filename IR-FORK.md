@@ -31,6 +31,7 @@ Detailed inventory of the fork features and touched upstream files: read [`docs/
   - Keep `SDKROOT` pointing to macOS 26.5 SDK in `~/.cargo/config.toml` (27.0 SDK breaks linker on macOS 26.6).
   - Desktop control port: `18720..18724` per flavor (never default `7980`).
 - **Language:** code, commits, and repo docs in English; owner reports in Russian (in IR vault).
+- **Shared Backlog & Coordinator (GitHub Project #1):** every task taken, discovered, or agreed in an agent console MUST be recorded in [GitHub Project #1](https://github.com/users/irchrome/projects/1) (as a clean-room Draft Issue in private Project #1 since public Issues remain disabled here) with a Russian translation appended at the bottom (`### Перевод на русский`); backlog triage and status sync are managed by the Coordinator (Nameless `/nameless` alongside Coaxmetal & Fell; dedicated hero evaluation tracked in `irchrome/IR-vault#9`).
 
 ## Once Per Clone (Hooks, Merge Driver & Upstream Safety)
 

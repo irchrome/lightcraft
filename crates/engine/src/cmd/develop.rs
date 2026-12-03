@@ -344,16 +344,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 let angle = vals.iter().any(|(k, _)| k == CROP_ANGLE);
                 let apply = |d: &mut DevelopSettings, info: &lightcraft_pipeline::SourceInfo, dims: (f64, f64)| {
                     let before = d.crop.geometry;
-                    if vals.iter().any(|(k, _)| k == "wb.temp" || k == "wb.tint") {
+                    let has_kelvin_wb = vals.iter().any(|(k, _)| k == "wb.temp" || k == "wb.tint");
+                    let has_ir_wb = vals.iter().any(|(k, _)| k == "wb.irTemp" || k == "wb.irTint");
+                    if has_kelvin_wb || has_ir_wb {
                         lightcraft_pipeline::local::normalize_wb(d, info);
-                        if d.wb.mode == WbMode::AsShot {
+                        if d.wb.mode == WbMode::AsShot
+                            || (has_ir_wb && !has_kelvin_wb && (d.wb.mode != WbMode::Custom || (d.wb.ir_temp == 0.0 && d.wb.ir_tint == 0.0)))
+                        {
                             d.wb.temp = info.as_shot_temp;
                             d.wb.tint = info.as_shot_tint;
                         }
                     }
                     for (k, v) in &vals {
                         controls::set(d, k, *v);
-                        if k == "wb.temp" || k == "wb.tint" {
+                        if k == "wb.temp" || k == "wb.tint" || k == "wb.irTemp" || k == "wb.irTint" {
                             d.wb.mode = WbMode::Custom;
                         }
                     }
@@ -393,6 +397,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 if c == "wb.temp" || c == "wb.tint" {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
                     if d.wb.mode == WbMode::AsShot {
+                        d.wb.temp = info.as_shot_temp;
+                        d.wb.tint = info.as_shot_tint;
+                    }
+                    d.wb.mode = WbMode::Custom;
+                } else if c == "wb.irTemp" || c == "wb.irTint" {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    if d.wb.mode != WbMode::Custom || (d.wb.ir_temp == 0.0 && d.wb.ir_tint == 0.0) {
                         d.wb.temp = info.as_shot_temp;
                         d.wb.tint = info.as_shot_tint;
                     }
@@ -762,6 +773,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.wb.mode = mode;
                     d.wb.temp = t.clamp(controls::WB_MIN_TEMP, 50000.0);
                     d.wb.tint = tint.clamp(-150.0, 150.0);
+                    if mode != WbMode::Custom {
+                        d.wb.ir_temp = 0.0;
+                        d.wb.ir_tint = 0.0;
+                    }
                     Ok(())
                 })?;
                 Ok(json!({"temp": t, "tint": tint}))
@@ -773,16 +788,34 @@ pub fn specs() -> Vec<CommandSpec> {
             let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad("develop.wbPick", e))?;
             let info = s.source_info(id);
             let d = s.develop_of(id).unwrap_or_default();
-            let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample_point(&src, &d, x, y));
-            let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
-            edit(s, "develop.wbPick", "White Balance", |d| {
-                lightcraft_pipeline::local::normalize_wb(d, &info);
-                d.wb.mode = WbMode::Custom;
-                d.wb.temp = t;
-                d.wb.tint = tint;
-                Ok(())
-            })?;
-            Ok(json!({"temp": t, "tint": tint}))
+            let use_ir_wb = info.raw && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
+            if use_ir_wb {
+                let sample = sample_point(&src, &d, x, y);
+                let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, sample);
+                edit(s, "develop.wbPick", "White Balance", |d| {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    d.wb.mode = WbMode::Custom;
+                    d.wb.temp = info.as_shot_temp;
+                    d.wb.tint = info.as_shot_tint;
+                    d.wb.ir_temp = ir_temp;
+                    d.wb.ir_tint = ir_tint;
+                    Ok(())
+                })?;
+                Ok(json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint}))
+            } else {
+                let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample_point(&src, &d, x, y));
+                let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
+                edit(s, "develop.wbPick", "White Balance", |d| {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    d.wb.mode = WbMode::Custom;
+                    d.wb.temp = t;
+                    d.wb.tint = tint;
+                    d.wb.ir_temp = 0.0;
+                    d.wb.ir_tint = 0.0;
+                    Ok(())
+                })?;
+                Ok(json!({"temp": t, "tint": tint}))
+            }
         }),
         cmd!(
             "develop.mixerNeutralPick",
@@ -863,11 +896,17 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             crate::ir_profiles::refuse_unfit(s, "develop.profile", &id, active(s, "develop.profile")?)?;
             edit(s, "develop.profile", "Profile", |d| {
-                let changed = d.profile.id != id;
+                let old_id = d.profile.id.clone();
+                let changed = old_id != id;
                 d.profile.id = id.clone();
                 d.profile.amount = f64_or(p, "amount", d.profile.amount).clamp(0.0, 200.0);
                 if changed {
                     crate::cmd::ir::reset_swap_on_profile_change(d);
+                    if crate::cmd::dcp_profiles::is_dcp_id(&old_id) != crate::cmd::dcp_profiles::is_dcp_id(&id) {
+                        d.wb.mode = WbMode::AsShot;
+                        d.wb.ir_temp = 0.0;
+                        d.wb.ir_tint = 0.0;
+                    }
                 }
                 Ok(())
             })?;

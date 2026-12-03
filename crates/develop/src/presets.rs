@@ -652,7 +652,7 @@ mod tests {
             let out = kelvin.apply_on(&photo, &photo, t);
             assert_eq!((out.wb.scale, out.wb.temp, out.wb.tint), (crate::WbScale::Kelvin, 4200.0, 8.0), "{t}");
         }
-        let wb = crate::WhiteBalance { mode: crate::WbMode::Custom, temp: 5000.0, tint: 0.0, scale: crate::WbScale::Kelvin };
+        let wb = crate::WhiteBalance { mode: crate::WbMode::Custom, temp: 5000.0, tint: 0.0, scale: crate::WbScale::Kelvin, ..Default::default() };
         let photo = DevelopSettings { wb, ..DevelopSettings::default() };
         // a partial without a scale is on the relative scale
         let relative = preset(json!({"wb": {"temp": 7000.0, "tint": 10.0}}));

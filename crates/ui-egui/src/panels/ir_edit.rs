@@ -59,8 +59,11 @@ fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str,
     divider(ui);
 }
 
-fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, raw: bool) {
-    if raw {
+fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
+    if develops_raw && !is_dcp_id(&d.profile.id) {
+        control(app, ui, d, "wb.irTemp", true);
+        control(app, ui, d, "wb.irTint", true);
+    } else if raw_kelvin {
         control(app, ui, d, "wb.temp", true);
         control(app, ui, d, "wb.tint", true);
     } else {
@@ -82,7 +85,7 @@ fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id:
                 vec2(28.0, 28.0),
                 wb_active,
                 true,
-                "White Balance Selector (W) — pick foliage or grey after selecting an IR DCP",
+                "White Balance Selector (W) — pick foliage or grey to neutralize (works with Color or an IR DCP)",
             )
             .clicked()
             {
@@ -167,7 +170,7 @@ fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, 
     }
 }
 
-fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, raw: bool) {
+fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     let t = Tokens::get(ui.ctx());
     let ir_dcps: Vec<(String, String)> = app
         .session
@@ -208,7 +211,7 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
 
     sub_title(ui, "White Balance");
     picker_bar(app, ui, "irFcWbPicker", "irFcMixerPicker", "irFcResetMixer", "channelMixer");
-    wb_controls(app, ui, d, raw);
+    wb_controls(app, ui, d, develops_raw, raw_kelvin);
     control(app, ui, d, "light.exposure", true);
 
     let active_spec = active_hub_ir_mix(d);
@@ -303,6 +306,11 @@ fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, 
         s.profile.id = pid.to_string();
         s.profile.amount = 100.0;
         reset_swap_preview(&mut s);
+        if is_dcp_id(&d.profile.id) != is_dcp_id(pid) {
+            s.wb.mode = lightcraft_develop::WbMode::AsShot;
+            s.wb.ir_temp = 0.0;
+            s.wb.ir_tint = 0.0;
+        }
         app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(pid, label)), settings: s });
     }
     let resp = if elided { resp.on_hover_text(shown) } else { resp };
@@ -314,7 +322,7 @@ fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, 
     }
 }
 
-fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, raw: bool) {
+fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     let t = Tokens::get(ui.ctx());
     let chrome_dcps: Vec<(String, String)> = app
         .session
@@ -350,7 +358,7 @@ fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
 
     sub_title(ui, "White Balance");
     picker_bar(app, ui, "irAeroWbPicker", "irAeroMixerPicker", "irAeroResetColor", "color");
-    wb_controls(app, ui, d, raw);
+    wb_controls(app, ui, d, develops_raw, raw_kelvin);
     control(app, ui, d, "light.exposure", true);
 
     sub_title(ui, "Color Grading");
@@ -388,10 +396,10 @@ fn aerochrome_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
 }
 
 /// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
-pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, raw: bool) {
-    ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, raw));
+pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
     ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
-    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| aerochrome_section(app, ui, d, id, raw));
+    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| aerochrome_section(app, ui, d, id, develops_raw, raw_kelvin));
 }
 
 #[cfg(test)]
@@ -669,18 +677,23 @@ mod tests {
 
         h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
-        assert!(widget(&h, "slider:wb.tempRel").is_some(), "unmeasured ORF on lc.color must use relative Temp slider");
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "unmeasured ORF on lc.color must use wide IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "unmeasured ORF on lc.color must use wide IR Tint slider");
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
         assert!(widget(&h, "slider:wb.temp").is_none());
 
         let ir_widget = format!("irFcProfile:{ir_id}");
         assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
         h.settle(SETTLE);
         assert!(widget(&h, "slider:wb.temp").is_some(), "selecting matrix DCP must unlock Kelvin Temp slider");
+        assert!(widget(&h, "slider:wb.irTemp").is_none());
         assert!(widget(&h, "slider:wb.tempRel").is_none());
 
         assert_eq!(h.request("ui.clickWidget", json!({"id": "irFcProfile:lc.color"}), T)["ok"], true);
         h.settle(SETTLE);
-        assert!(widget(&h, "slider:wb.tempRel").is_some(), "reverting to lc.color must restore relative Temp slider");
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "reverting to lc.color must restore wide IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "reverting to lc.color must restore wide IR Tint slider");
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
         assert!(widget(&h, "slider:wb.temp").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -711,6 +724,17 @@ mod tests {
         h.settle(SETTLE);
         assert!(widget(&h, "irFcPreviewOnly").is_some(), "preview-only raw must warn that DCP needs raw decoding");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nikon_raw_on_color_exposes_ir_wb_sliders_in_ir_false_color() {
+        let (mut h, _, _, dir) = app_with_nikon_raw_and_dcps("nikon-ir-wb");
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "Nikon RAW on lc.color must expose IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "Nikon RAW on lc.color must expose IR Tint slider");
+        assert!(widget(&h, "slider:wb.temp").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

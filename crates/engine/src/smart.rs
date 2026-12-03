@@ -115,6 +115,8 @@ struct SmartFacts {
     legacy_relative_wb: bool,
     lens: Option<lightcraft_develop::EmbeddedLens>,
     camera_color: Option<lightcraft_pipeline::CameraColor>,
+    #[serde(default)]
+    develop_matrix: Option<lightcraft_color::Mat3>,
     local_tone: Option<lightcraft_pipeline::local_tone::LocalTone>,
     /// The semantic mattes whose bytes follow the facts, in this order.
     #[serde(default)]
@@ -223,6 +225,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             legacy_relative_wb: i.legacy_relative_wb,
             lens: i.lens,
             camera_color: i.camera_color.as_deref().cloned(),
+            develop_matrix: i.develop_matrix,
             local_tone: i.local_tone.as_deref().cloned(),
             mattes: matte_list,
         };
@@ -270,6 +273,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         legacy_relative_wb: f.legacy_relative_wb,
         lens: f.lens,
         camera_color: f.camera_color.map(Arc::new),
+        develop_matrix: f.develop_matrix,
         camera_tone: tone,
         profile_look: None,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),

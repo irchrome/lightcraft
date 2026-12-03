@@ -371,13 +371,21 @@ pub struct WhiteBalance {
     /// from before it existed read and write unchanged.
     #[serde(skip_serializing_if = "WbScale::is_legacy")]
     pub scale: WbScale,
+    /// Fork (irchrome/lightcraft): wide-range infrared white-balance shift (`-200..+200`, `0` = off),
+    /// mapped smoothly to positive per-channel linear Rec.2020 gains without Planckian/Bradford
+    /// singularities. Used on RAW files when no external `.dcp` camera profile is active.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ir_temp: f64,
+    /// Fork (irchrome/lightcraft): wide-range infrared green <-> magenta shift (`-200..+200`, `0` = off).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ir_tint: f64,
 }
 
 impl Default for WhiteBalance {
     fn default() -> Self {
         // (`Legacy`, like an absent field: a default photo's settings JSON stays what it was; the engine marks the
         // scale when white balance is written on a raw that has one, `lightcraft_pipeline::local::normalize_wb`)
-        Self { mode: WbMode::AsShot, temp: 6500.0, tint: 0.0, scale: WbScale::Legacy }
+        Self { mode: WbMode::AsShot, temp: 6500.0, tint: 0.0, scale: WbScale::Legacy, ir_temp: 0.0, ir_tint: 0.0 }
     }
 }
 

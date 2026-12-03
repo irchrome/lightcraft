@@ -143,6 +143,8 @@ impl ControlSpec {
 /// Minimum Kelvin temperature supported by `wb.temp` (extended below 2000 K for infrared RAW
 /// white balance while keeping CIE Z > 0 on the Planckian locus).
 pub const WB_MIN_TEMP: f64 = 1300.0;
+/// Maximum absolute shift for the wide-range infrared white-balance sliders (`wb.irTemp`, `wb.irTint`).
+pub const IR_WB_MAX: f64 = 200.0;
 
 /// The Kelvin temperature at the middle of its track, as in Lightroom.
 const KELVIN_CENTRE: f64 = 7000.0;
@@ -183,6 +185,8 @@ controls! {
     "profile.amount" => profile.amount, "Amount", Profile, 0, 200, 100, 1, 0, Plain;
     "wb.temp" => wb.temp, "Temp", Color, 1300, 50000, 6500, 50, 0, Temp;
     "wb.tint" => wb.tint, "Tint", Color, -150, 150, 0, 1, 0, Tint;
+    "wb.irTemp" => wb.ir_temp, "Temp", Color, -200, 200, 0, 0.5, 1, Temp;
+    "wb.irTint" => wb.ir_tint, "Tint", Color, -200, 200, 0, 0.5, 1, Tint;
     "light.exposure" => light.exposure, "Exposure", Light, -5, 5, 0, 0.01, 2, Centered;
     "light.contrast" => light.contrast, "Contrast", Light, -100, 100, 0, 1, 0, Centered;
     "light.highlights" => light.highlights, "Highlights", Light, -100, 100, 0, 1, 0, Centered;
@@ -666,5 +670,16 @@ mod tests {
         assert_eq!(s.wb.temp, 1300.0);
         assert!(set(&mut s, "wb.temp", 900.0));
         assert_eq!(s.wb.temp, WB_MIN_TEMP);
+    }
+
+    #[test]
+    fn ir_wb_controls_clamp_to_range() {
+        let mut s = DevelopSettings::default();
+        assert!(set(&mut s, "wb.irTemp", -250.0));
+        assert_eq!(s.wb.ir_temp, -IR_WB_MAX);
+        assert!(set(&mut s, "wb.irTint", 300.0));
+        assert_eq!(s.wb.ir_tint, IR_WB_MAX);
+        assert!(set(&mut s, "wb.irTemp", -148.5));
+        assert_eq!(s.wb.ir_temp, -148.5);
     }
 }

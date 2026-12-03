@@ -100,6 +100,9 @@ pub struct SourceInfo {
     /// The camera's colour model (raw files with a colour matrix); `None`: white balance adapts
     /// the developed pixels (Bradford, linear Rec.2020).
     pub camera_color: Option<Arc<CameraColor>>,
+    /// Camera RGB -> linear Rec.2020 matrix applied when decoding the raw source (`colour.matrix`),
+    /// allowing wide-range IR WB shifts to operate in positive sensor RGB space.
+    pub develop_matrix: Option<lightcraft_color::Mat3>,
     pub camera_tone: Option<tone::CameraTone>,
     /// Imported DCP profile hue/saturation map and look table applied after white balance
     /// (DNG spec ch. 6) so extreme WB shifts (e.g. infrared RAWs) are not corrupted by tables
@@ -127,6 +130,7 @@ impl Default for SourceInfo {
             relative_wb: false,
             legacy_relative_wb: false,
             camera_color: None,
+            develop_matrix: None,
             camera_tone: None,
             profile_look: None,
             mattes: None,
@@ -566,11 +570,12 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     };
     let geo = hash_of((format!("{frame:?}"), w, h));
     let (wb_t, wb_tint) = local::effective_wb(info, s);
+    let (ir_t, ir_tint) = if s.wb.mode == lightcraft_develop::WbMode::AsShot { (0.0, 0.0) } else { (s.wb.ir_temp, s.wb.ir_tint) };
     let eyes = redeye::resolve(src, &s.red_eye, s.orientation, &frame, w, h, px_per_long);
     let d = &s.detail;
     let pre_nr_key = hash_of((
         geo,
-        [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
+        [wb_t, wb_tint, ir_t, ir_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
         // the process picks checked vs legacy Bradford WB (Update to Current Process, undo)
         local::checked_wb(s),
         format!("{:?}", s.spots),
