@@ -2415,5 +2415,22 @@
   "Foliage & Sky HSL": "HSL de folhagem e céu",
   "Primary Calibration": "Calibração dos primários",
   "White Balance Selector (W) — pick foliage or grey after selecting an IR DCP": "Seletor de equilíbrio de branco (W) — escolha folhagem ou cinza após o DCP IR",
-  "Channel Mixer Neutral — forces picked spot to exact white": "Neutro do mixer de canais — força o ponto escolhido para branco exato"
+  "Channel Mixer Neutral — forces picked spot to exact white": "Neutro do mixer de canais — força o ponto escolhido para branco exato",
+  "IR-SUPERBLUE": "IR-SUPERBLUE",
+  "Sky Base": "Sky Base",
+  "More Sky Bases": "More Sky Bases",
+  "Foliage Color": "Foliage Color",
+  "SuperBlue Mono": "SuperBlue Mono",
+  "SB Snow Cobalt": "SB Snow Cobalt",
+  "SB Vivid Gold": "SB Vivid Gold",
+  "SB Cobalt Gold": "SB Cobalt Gold",
+  "SB Vivid Orange": "SB Vivid Orange",
+  "SB Autumn Amber": "SB Autumn Amber",
+  "SB Coral Azure": "SB Coral Azure",
+  "SB Neutral Film": "SB Neutral Film",
+  "Base": "Base",
+  "Pink": "Pink",
+  "No IR camera profiles for this camera yet.": "No IR camera profiles for this camera yet.",
+  "Adds dedicated Infrared and SuperBlue Edit sections, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.": "Adds dedicated Infrared and SuperBlue Edit sections, red/blue swaps and infrared channel mixes in sRGB, soft IR gamut compression, camera-bound DCP profiles with Lightroom camera recovery, and optional Nikon High Efficiency NEF support.",
+  "White Balance Selector (W) — pick white clouds or neutral grey (not foliage)": "Seletor de equilíbrio de branco (W) — escolha nuvens brancas ou cinza neutro (não folhagem)"
 }

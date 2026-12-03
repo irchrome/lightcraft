@@ -175,6 +175,8 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 pub struct FinishParams {
     /// IR fork: soft gamut compression for infrared edits ([`crate::ir_gamut`]).
     pub ir_gamut: bool,
+    /// IR fork: native OkLab SuperBlue foliage recolouring ([`crate::ir_superblue`]).
+    pub ir_sb_foliage: Option<crate::ir_superblue::SuperBlueFoliageParams>,
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
     pub tone: ToneMap,
@@ -267,7 +269,8 @@ impl FinishParams {
         let calibration = s.section_enabled("calibration");
         let peak = s.hdr.peak();
         FinishParams {
-            ir_gamut: crate::ir_gamut::active(s), // IR fork
+            ir_gamut: crate::ir_gamut::active(s),                         // IR fork
+            ir_sb_foliage: crate::ir_superblue::active_foliage_params(s), // IR fork
             peak,
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
             calib: crate::colorops::scene_colour_matrix(s),
@@ -541,6 +544,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
 
             // --- colour
+            d = crate::ir_superblue::apply_foliage(d, fp.ir_sb_foliage); // IR fork
             d = fp.ops.apply(d, l_sat, l_hue);
             if let Some((dir, amt)) = local.tint {
                 let lab = lightcraft_color::perceptual::oklab_from_2020(d);

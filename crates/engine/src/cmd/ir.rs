@@ -1,6 +1,9 @@
 //! Fork (irchrome/lightcraft, infrared) commands. Kept out of upstream's command files so that a
 //! sync touches two lines of `cmd.rs` and nothing else.
 
+use lightcraft_pipeline::ir_superblue::{
+    SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
+};
 use lightcraft_pipeline::ir_swap::{IrMix, active_hub_ir_mix, active_ir_mix, catalog, choose_hub_ir_mix, choose_ir_mix};
 use serde_json::{Value, json};
 
@@ -11,9 +14,12 @@ fn active(s: &Session, c: &str) -> Result<lightcraft_catalog::PhotoId> {
     s.active().ok_or_else(|| bad(c, "no active photo"))
 }
 
-/// Fork (infrared): changing the camera profile invalidates any active IR swap or channel-mixer
-/// neutral pick calibrated for the previous profile's colour matrices.
+/// Fork (infrared): changing the camera profile invalidates any active IR swap, SuperBlue foliage
+/// shift, or channel-mixer neutral pick calibrated for the previous profile's colour matrices.
 pub(crate) fn reset_swap_on_profile_change(d: &mut lightcraft_develop::DevelopSettings) {
+    if active_superblue_base(d).is_some() {
+        clear_superblue_foliage(d);
+    }
     d.channel_mixer = lightcraft_develop::ChannelMixer::default();
     d.ir_mix = None;
 }
@@ -72,6 +78,43 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let spec = catalog::find_hub_ir_mix(name).ok_or_else(|| bad(C, format!("unknown mix `{name}`")))?;
                 run_hub_mix(s, C, spec)
+            }
+        ),
+        cmd!(
+            "develop.superBlueLook",
+            "SuperBlue IR Look",
+            [],
+            None,
+            "{base: sb-snow-cobalt | sb-vivid-gold | sb-cobalt-gold | sb-vivid-orange | sb-autumn-amber | sb-coral-azure | sb-neutral-tame, foliage?: base | yellow | orange | red | pink} → {mixer, darker, irMix, base, foliage} — applies a dual-band SuperBlue sky base matrix and native OkLCh foliage palette in one undo step without shifting cobalt skies or neutrals",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.superBlueLook";
+                let base_id = str_param(p, "base").ok_or_else(|| bad(C, "missing `base`"))?;
+                let base = SuperBlueBase::from_id(base_id).ok_or_else(|| bad(C, format!("unknown SuperBlue base `{base_id}`")))?;
+                let foliage = match p.get("foliage") {
+                    None | Some(Value::Null) => SuperBlueFoliage::Base,
+                    Some(Value::String(v)) => SuperBlueFoliage::from_id(v).ok_or_else(|| bad(C, format!("unknown SuperBlue foliage `{v}`")))?,
+                    Some(other) => return Err(bad(C, format!("invalid `foliage`: {other}"))),
+                };
+                let id = active(s, C)?;
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                let darker = apply_superblue_look(&mut d, base, foliage).map_err(|e| bad(C, e))?;
+                if !d.section_enabled("channelMixer") {
+                    d.set_section_enabled("channelMixer", true);
+                }
+                let active_sb = active_superblue_look(&d);
+                let label =
+                    if foliage == SuperBlueFoliage::Base { base.label().to_string() } else { format!("{} · {}", base.label(), foliage.label()) };
+                let mixer = d.channel_mixer;
+                let on = active_hub_ir_mix(&d).map(|spec| spec.ir_mix_id.unwrap_or(spec.id));
+                s.set_develop(id, d, &label)?;
+                Ok(json!({
+                    "mixer": mixer,
+                    "darker": darker,
+                    "irMix": on,
+                    "base": active_sb.map(|(b, _)| b.id()),
+                    "foliage": active_sb.map(|(_, f)| f.id()),
+                }))
             }
         ),
     ]
@@ -252,5 +295,72 @@ mod tests {
         assert_eq!(d.profile.amount, 80.0);
         assert_eq!(d.channel_mixer, swapped);
         assert!(d.ir_mix.is_some());
+    }
+
+    #[test]
+    fn superblue_look_applies_switches_toggles_and_undoes_in_one_step() {
+        let mut s = Session::with_demo();
+        s.execute("develop.sectionEnabled", &json!({"section": "channelMixer", "enabled": false})).unwrap();
+
+        let out = s.execute("develop.superBlueLook", &json!({"base": "sb-snow-cobalt", "foliage": "red"})).unwrap();
+        assert_eq!(out["base"], "sb-snow-cobalt");
+        assert_eq!(out["foliage"], "red");
+        let pid = s.active().unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert!(d.section_enabled("channelMixer"));
+        assert!(d.point_colors.is_empty());
+        assert!(d.mixer.is_neutral());
+        assert_eq!(d.ir_mix.as_ref().and_then(|m| m.foliage.as_deref()), Some("red"));
+
+        // Single undo restores section and settings
+        s.execute("edit.undo", &json!({})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert!(!d.section_enabled("channelMixer"));
+        assert!(d.channel_mixer.is_identity());
+        assert!(d.ir_mix.is_none());
+        assert!(d.point_colors.is_empty());
+
+        // Re-apply, switch base without stacking, toggle foliage off, toggle base off
+        s.execute("develop.superBlueLook", &json!({"base": "sb-snow-cobalt", "foliage": "red"})).unwrap();
+        let switched = s.execute("develop.superBlueLook", &json!({"base": "sb-vivid-gold", "foliage": "pink"})).unwrap();
+        assert_eq!(switched["base"], "sb-vivid-gold");
+        assert_eq!(switched["foliage"], "pink");
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.ir_mix.as_ref().and_then(|m| m.foliage.as_deref()), Some("pink"));
+        assert!(d.point_colors.is_empty());
+
+        let back_to_base = s.execute("develop.superBlueLook", &json!({"base": "sb-vivid-gold", "foliage": "pink"})).unwrap();
+        assert_eq!(back_to_base["base"], "sb-vivid-gold");
+        assert_eq!(back_to_base["foliage"], "base");
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.ir_mix.as_ref().and_then(|m| m.foliage.as_deref()), None);
+        assert!(d.point_colors.is_empty());
+
+        let off = s.execute("develop.superBlueLook", &json!({"base": "sb-vivid-gold", "foliage": "base"})).unwrap();
+        assert_eq!(off["base"], json!(null));
+        assert!(s.develop_of(pid).unwrap().channel_mixer.is_identity());
+        assert!(s.develop_of(pid).unwrap().ir_mix.is_none());
+    }
+
+    #[test]
+    fn superblue_look_resets_on_profile_change_and_rejects_bad_params() {
+        let mut s = Session::with_demo();
+        s.execute("develop.superBlueLook", &json!({"base": "sb-vivid-gold", "foliage": "orange"})).unwrap();
+        let pid = s.active().unwrap();
+        assert_eq!(s.develop_of(pid).unwrap().ir_mix.as_ref().and_then(|m| m.foliage.as_deref()), Some("orange"));
+
+        s.execute("develop.profile", &json!({"id": "lc.vivid"})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert!(d.channel_mixer.is_identity());
+        assert!(d.ir_mix.is_none());
+        assert!(d.point_colors.is_empty());
+        assert!(d.mixer.is_neutral());
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.develop_of(pid).unwrap().ir_mix.as_ref().and_then(|m| m.foliage.as_deref()), Some("orange"));
+
+        assert!(s.execute("develop.superBlueLook", &json!({})).is_err());
+        assert!(s.execute("develop.superBlueLook", &json!({"base": "nope"})).is_err());
+        assert!(s.execute("develop.superBlueLook", &json!({"base": "sb-snow-cobalt", "foliage": "blue"})).is_err());
     }
 }

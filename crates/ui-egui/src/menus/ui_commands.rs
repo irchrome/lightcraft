@@ -175,6 +175,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("section.irFalseColor", "IR-FALSE-COLOR", None, ""),
     ("section.irMono", "IR-MONO", None, ""),
     ("section.irAerochrome", "AEROCHROME", None, ""),
+    ("section.irSuperBlue", "IR-SUPERBLUE", None, ""),
     // {on?}; no params toggles. Opening one Edit section closes the others.
     ("view.soloSections", "Solo Mode", None, "Window>Edit Sections"),
     ("tool.brush", "Brush", Some("B"), "Window>Tools"),
