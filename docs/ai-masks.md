@@ -1,6 +1,14 @@
-# AI masks (Object and Describe)
+# AI masks (Object, Subject, Sky, Background, Describe)
 
-LightCraft selects objects with **SAM 3** (Segment Anything with Concepts, Meta 2025), run in
+In **LightCraft IR**, AI masks default to an open, ungated **Apache-2.0 / MIT** stack (~2.27 GB total, no Hugging Face account or token required):
+- **Object** (clicks, zoomed detail passes, and box refinement): **SAM 2.1 Hiera Large** (`facebook/sam2.1-hiera-large`, Apache-2.0, ~898 MB, stored in `<config>/models/sam2` or `$LIGHTCRAFT_SAM2_DIR`).
+- **Subject / Background / Lens Blur Find Subject**: **BEN2** (`PramaLLC/BEN2`, MIT, ~381 MB, stored in `<config>/models/ben2` or `$LIGHTCRAFT_BEN2_DIR`).
+- **Sky / Scene Describe / Instance Priors**: **EoMT-Base 640** (`tue-mps/coco_panoptic_eomt_base_640_2x`, MIT, ~375 MB, stored in `<config>/models/eomt` or `$LIGHTCRAFT_EOMT_DIR`).
+- **Open-Vocabulary Describe** (arbitrary text prompts): **OWLv2 Base Patch16 Ensemble** (`google/owlv2-base-patch16-ensemble`, Apache-2.0, ~620 MB, stored in `<config>/models/owlv2` or `$LIGHTCRAFT_OWLV2_DIR`) paired with **SAM 2.1 Hiera Large**.
+
+All four models download automatically from Hugging Face when confirmed in the UI (mirrors overridable via `LIGHTCRAFT_SAM2_MIRRORS`, `LIGHTCRAFT_BEN2_MIRRORS`, `LIGHTCRAFT_EOMT_MIRRORS`, and `LIGHTCRAFT_OWLV2_MIRRORS`, or installed via `tools/install-open-masks.sh`). If you already have Meta's `facebook/sam3` weights in `<config>/models/sam3` (without the open stack installed), LightCraft IR continues to support **SAM 3** as an optional fallback.
+
+Upstream LightCraft selects objects with **SAM 3** (Segment Anything with Concepts, Meta 2025), run in
 pure Rust by `crates/segment` on [candle](https://github.com/huggingface/candle): on the GPU
 through Metal on macOS (if the Mac's GPU can't run it, it runs on the CPU, see the worker below); on Linux and Windows the image encoder (most of the work) runs on the GPU
 through wgpu (Vulkan / DX12), with the two necks and the text detector's DETR encoder and mask

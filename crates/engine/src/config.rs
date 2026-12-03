@@ -160,15 +160,42 @@ pub fn default_sam3_dir() -> Option<PathBuf> {
 
 /// [`default_sam3_dir`] for a given override and config folder: a non-empty override wins.
 fn sam3_dir(var: Option<std::ffi::OsString>, config: Option<PathBuf>) -> Option<PathBuf> {
-    var.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| config.map(|d| d.join("models").join("sam3")))
+    model_subdir(var, config, "sam3")
+}
+
+/// Where the SAM 2.1 model is kept: `$LIGHTCRAFT_SAM2_DIR` if set, else `<config>/models/sam2`.
+pub fn default_sam2_dir() -> Option<PathBuf> {
+    model_subdir(std::env::var_os("LIGHTCRAFT_SAM2_DIR"), config_dir(), "sam2")
+}
+
+/// Where the BEN2 subject model is kept: `$LIGHTCRAFT_BEN2_DIR` if set, else `<config>/models/ben2`.
+pub fn default_ben2_dir() -> Option<PathBuf> {
+    model_subdir(std::env::var_os("LIGHTCRAFT_BEN2_DIR"), config_dir(), "ben2")
+}
+
+/// Where the EoMT panoptic model is kept: `$LIGHTCRAFT_EOMT_DIR` if set, else `<config>/models/eomt`.
+pub fn default_eomt_dir() -> Option<PathBuf> {
+    model_subdir(std::env::var_os("LIGHTCRAFT_EOMT_DIR"), config_dir(), "eomt")
+}
+
+/// Where the OWLv2 detector is kept: `$LIGHTCRAFT_OWLV2_DIR` if set, else `<config>/models/owlv2`.
+pub fn default_owlv2_dir() -> Option<PathBuf> {
+    model_subdir(std::env::var_os("LIGHTCRAFT_OWLV2_DIR"), config_dir(), "owlv2")
+}
+
+fn model_subdir(var: Option<std::ffi::OsString>, config: Option<PathBuf>, name: &str) -> Option<PathBuf> {
+    var.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| config.map(|d| d.join("models").join(name)))
 }
 
 impl Session {
-    /// Look for the SAM 3 model in the shared default folder ([`default_sam3_dir`]), for the user's
-    /// download mirrors in `<config>/models/sam3-mirrors.txt` and for where it runs in
-    /// `<config>/models/sam3-settings.json`.
+    /// Look for the open AI mask models (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`) and optional
+    /// `SAM 3` fallback in the shared default folders, for download mirrors in
+    /// `<config>/models/sam3-mirrors.txt` and for where they run in `<config>/models/sam3-settings.json`.
     pub fn with_default_sam3_model(mut self) -> Self {
         self.segmenter.dir = default_sam3_dir();
+        if let (Some(sam2), Some(ben2), Some(eomt), Some(owlv2)) = (default_sam2_dir(), default_ben2_dir(), default_eomt_dir(), default_owlv2_dir()) {
+            self.segmenter.open_dirs = Some(crate::segment::OpenDirs { sam2, ben2, eomt, owlv2 });
+        }
         self.segmenter.mirrors_file = config_dir().map(|d| d.join("models").join("sam3-mirrors.txt"));
         self.segmenter.settings_file = config_dir().map(|d| d.join("models").join("sam3-settings.json"));
         self.segmenter.load_settings();

@@ -34,8 +34,12 @@ use std::time::Duration;
 
 use lightcraft_develop::SegMask;
 use lightcraft_segment::{
-    BackboneAccel, Device, Encoded, Sam3, WeightReader,
+    BackboneAccel, Device, Encoded, OpenMasks, Sam3, WeightReader,
+    ben2::BEN2_MASK_SIDE,
+    eomt::{EOMT_MASK_SIDE, EomtEncoded, PromptMatch, classify_prompt},
+    owlv2::OwlEncoded,
     remote::{self, Operation, Request, text_logits},
+    sam2::{SAM2_MASK_SIDE, Sam2Encoded},
 };
 
 use super::{Input, Prompt, Tag};
@@ -51,6 +55,8 @@ pub enum Kind {
     Prepare,
     Clicks(Vec<lightcraft_segment::Click>),
     Text(String),
+    /// Built-in automatic AI mask (`Subject`, `Sky`, `Background`).
+    Auto(super::AutoKind),
     /// The photo's subject among its people and animals (`Sam3::segment_subject`); `focus`: where
     /// the camera focused (normalized), when the file records it. No result: the subject is
     /// something else.
@@ -77,6 +83,8 @@ pub enum Kind {
 pub struct Job {
     /// The model folder.
     pub dir: PathBuf,
+    /// Open Apache-2.0 / MIT stack folders (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`), when configured.
+    pub open_dirs: Option<super::OpenDirs>,
     /// The user chose the CPU for SAM 3 (Settings ▸ Performance ▸ AI masks).
     pub cpu: bool,
     /// Which photo and look the request is about (the encode cache's key).
@@ -386,13 +394,31 @@ impl Worker {
     }
 }
 
+enum LoadedModel {
+    Sam3(PathBuf, Box<Sam3>),
+    Open(super::OpenDirs, Box<OpenMasks>),
+}
+
+enum LoadedEncoded {
+    Sam3(Encoded),
+    Open {
+        rgb: Vec<u8>,
+        w: usize,
+        h: usize,
+        sam2: Option<Sam2Encoded>,
+        ben2: Option<Option<Vec<f32>>>,
+        eomt: Option<EomtEncoded>,
+        owlv2: Option<OwlEncoded>,
+    },
+}
+
 /// The model and the last encoded photo.
 #[derive(Default)]
 struct State {
-    model: Option<(PathBuf, Sam3)>,
+    model: Option<LoadedModel>,
     /// Where the model was loaded to run, and whether candle's best device was the CPU then.
     placement: Option<(Placement, bool)>,
-    cache: Option<(u64, Encoded)>,
+    cache: Option<(u64, LoadedEncoded)>,
     remote: Option<remote::Client>,
 }
 
@@ -511,7 +537,7 @@ fn model<'a>(state: &'a mut State, shared: &Shared, dir: &Path, cpu: bool, faile
             *p = now;
         }
     }
-    if stale || state.model.as_ref().is_none_or(|(d, _)| d != dir) {
+    if stale || !matches!(&state.model, Some(LoadedModel::Sam3(d, _)) if d == dir) {
         state.model = None;
         state.placement = None;
         state.cache = None;
@@ -526,11 +552,77 @@ fn model<'a>(state: &'a mut State, shared: &Shared, dir: &Path, cpu: bool, faile
         let m = load(dir, best, &placement, lightcraft_gpu::sam3::backbone)?;
         log::info!("SAM 3 loaded in {:?}: the backbone on the {}, the rest on the {}", t.elapsed(), m.backbone_device(), m.heads_device());
         note_loaded(shared, &m, &placement);
-        state.model = Some((dir.to_path_buf(), m));
+        state.model = Some(LoadedModel::Sam3(dir.to_path_buf(), Box::new(m)));
         state.placement = Some((placement, best_is_cpu));
         shared.loaded.store(true, Ordering::SeqCst);
     }
-    state.model.as_mut().map(|(_, m)| m).ok_or_else(|| "the model did not load".into())
+    match state.model.as_mut() {
+        Some(LoadedModel::Sam3(_, m)) => Ok(m),
+        _ => Err("the model did not load".into()),
+    }
+}
+
+fn note_open_loaded(shared: &Shared, device: &Device, placement: &Placement) {
+    let dev = lightcraft_segment::device_name(device);
+    let mut b = shared.backend.lock().unwrap_or_else(PoisonError::into_inner);
+    *b = Backend {
+        device: Some(dev.clone()),
+        runtime: Some("candle".into()),
+        heads: Some(format!("SAM 2.1 Large + BEN2 + EoMT + OWLv2 ({dev})")),
+        fallback: match placement {
+            Placement::Cpu(why) => Some(why.clone()),
+            _ => None,
+        },
+        encode_ms: None,
+        analyze_ms: None,
+    };
+}
+
+fn open_model<'a>(
+    state: &'a mut State,
+    shared: &Shared,
+    dirs: &super::OpenDirs,
+    cpu: bool,
+    failed: Option<&str>,
+) -> Result<&'a mut OpenMasks, Failure> {
+    let now = state.placement.as_ref().map(|(_, best_is_cpu)| wanted(*best_is_cpu, cpu, failed));
+    let stale = state.placement.as_ref().zip(now.as_ref()).is_some_and(|((p, best_is_cpu), now)| moves(p, now, *best_is_cpu));
+    if let (false, Some((p, _)), Some(now)) = (stale, state.placement.as_mut(), now)
+        && *p != now
+    {
+        shared.backend.lock().unwrap_or_else(PoisonError::into_inner).fallback = match &now {
+            Placement::Cpu(why) => Some(why.clone()),
+            _ => None,
+        };
+        *p = now;
+    }
+    if stale || !matches!(&state.model, Some(LoadedModel::Open(d, _)) if d == dirs) {
+        if !lightcraft_segment::is_open_dir(&dirs.sam2, &dirs.ben2, &dirs.eomt, &dirs.owlv2) {
+            return Err(lightcraft_segment::Error::Missing(dirs.sam2.clone()).into());
+        }
+        state.model = None;
+        state.placement = None;
+        state.cache = None;
+        let skip = cpu || failed.is_some() || lightcraft_gpu::env_off_reason().is_some();
+        let best = if skip { Device::Cpu } else { lightcraft_segment::best_device() };
+        let best_is_cpu = if skip { !cfg!(target_os = "macos") } else { best.is_cpu() };
+        let placement = wanted(best_is_cpu, cpu, failed);
+        let dev = match &placement {
+            Placement::Cpu(_) => Device::Cpu,
+            Placement::Best | Placement::GpuBackbone => best,
+        };
+        note_open_loaded(shared, &dev, &placement);
+        state.model = Some(LoadedModel::Open(
+            dirs.clone(),
+            Box::new(OpenMasks::new(dirs.sam2.clone(), dirs.ben2.clone(), dirs.eomt.clone(), dirs.owlv2.clone(), dev)),
+        ));
+        state.placement = Some((placement, best_is_cpu));
+        shared.loaded.store(true, Ordering::SeqCst);
+    }
+    match state.model.as_mut() {
+        Some(LoadedModel::Open(_, m)) => Ok(m),
+        _ => Err("the model did not load".into()),
+    }
 }
 
 /// Render the model input.
@@ -554,11 +646,11 @@ fn render(job: &mut Job) -> Result<Input, String> {
 /// The model and the encoded photo `job.key` (rendering and encoding it when needed).
 fn encoded<'a>(state: &'a mut State, shared: &Shared, job: &mut Job, failed: Option<&str>) -> Result<(&'a mut Sam3, &'a mut Encoded), Failure> {
     model(state, shared, &job.dir, job.cpu, failed)?;
-    if state.cache.as_ref().is_none_or(|(k, _)| *k != job.key) {
+    if !matches!(&state.cache, Some((k, LoadedEncoded::Sam3(_))) if *k == job.key) {
         state.cache = None;
         let input = render(job)?;
         let _busy = Flag::raise(&shared.encoding);
-        let m = state.model.as_mut().map(|(_, m)| m).ok_or("the model did not load")?;
+        let Some(LoadedModel::Sam3(_, m)) = state.model.as_mut() else { return Err("the model did not load".into()) };
         let t = web_time::Instant::now();
         let enc = m.encode(&input.rgb, input.w, input.h);
         let encode = t.elapsed();
@@ -579,11 +671,30 @@ fn encoded<'a>(state: &'a mut State, shared: &Shared, job: &mut Job, failed: Opt
             analyze.saturating_sub(encode),
             m.heads_device()
         );
-        state.cache = Some((job.key, enc));
+        state.cache = Some((job.key, LoadedEncoded::Sam3(enc)));
     }
-    let State { model, cache, .. } = state;
-    match (model.as_mut(), cache.as_mut()) {
-        (Some((_, m)), Some((_, e))) => Ok((m, e)),
+    match (state.model.as_mut(), state.cache.as_mut()) {
+        (Some(LoadedModel::Sam3(_, m)), Some((_, LoadedEncoded::Sam3(e)))) => Ok((m, e)),
+        _ => Err("the model is not ready".into()),
+    }
+}
+
+fn open_cached<'a>(
+    state: &'a mut State,
+    shared: &Shared,
+    job: &mut Job,
+    dirs: &super::OpenDirs,
+    failed: Option<&str>,
+) -> Result<(&'a mut OpenMasks, &'a mut LoadedEncoded), Failure> {
+    open_model(state, shared, dirs, job.cpu, failed)?;
+    if !matches!(&state.cache, Some((k, LoadedEncoded::Open { .. })) if *k == job.key) {
+        state.cache = None;
+        let input = render(job)?;
+        state.cache =
+            Some((job.key, LoadedEncoded::Open { rgb: input.rgb, w: input.w, h: input.h, sam2: None, ben2: None, eomt: None, owlv2: None }));
+    }
+    match (state.model.as_mut(), state.cache.as_mut()) {
+        (Some(LoadedModel::Open(_, m)), Some((_, e @ LoadedEncoded::Open { .. }))) => Ok((m, e)),
         _ => Err("the model is not ready".into()),
     }
 }
@@ -598,6 +709,11 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     let operation = match std::mem::replace(&mut job.kind, Kind::Prepare) {
         Kind::Prepare => Operation::Prepare,
         Kind::Text(text) => Operation::Text(text),
+        Kind::Auto(auto) => match auto {
+            super::AutoKind::Subject => Operation::Subject(None),
+            super::AutoKind::Sky => Operation::Text("sky".into()),
+            super::AutoKind::Background => Operation::Text("background".into()),
+        },
         Kind::Subject { focus } => Operation::Subject(focus.map(|(x, y)| [x, y])),
         Kind::Clicks(clicks) => Operation::Clicks(clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()),
         Kind::Detail { prompt, region: r } => {
@@ -636,6 +752,241 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     }))
 }
 
+fn record_open_timing(shared: &Shared, d: Duration) {
+    let ms = millis(d);
+    let mut b = shared.backend.lock().unwrap_or_else(PoisonError::into_inner);
+    (b.encode_ms, b.analyze_ms) = (Some(ms), Some(ms));
+}
+
+fn ensure_sam2(m: &mut OpenMasks, cache: &mut LoadedEncoded, shared: &Shared) -> Result<(), Failure> {
+    let LoadedEncoded::Open { rgb, w, h, sam2, .. } = cache else { return Err("invalid cache".into()) };
+    if sam2.is_none() {
+        let _busy = Flag::raise(&shared.encoding);
+        let model = m.sam2()?;
+        let t = web_time::Instant::now();
+        let enc = model.encode(rgb, *w, *h)?;
+        record_open_timing(shared, t.elapsed());
+        *sam2 = Some(enc);
+    }
+    Ok(())
+}
+
+fn ensure_eomt(m: &mut OpenMasks, cache: &mut LoadedEncoded, shared: &Shared) -> Result<(), Failure> {
+    let LoadedEncoded::Open { rgb, w, h, eomt, .. } = cache else { return Err("invalid cache".into()) };
+    if eomt.is_none() {
+        let _busy = Flag::raise(&shared.encoding);
+        let model = m.eomt()?;
+        let t = web_time::Instant::now();
+        let enc = model.encode(rgb, *w, *h)?;
+        record_open_timing(shared, t.elapsed());
+        *eomt = Some(enc);
+    }
+    Ok(())
+}
+
+fn ensure_owlv2(m: &mut OpenMasks, cache: &mut LoadedEncoded, shared: &Shared) -> Result<(), Failure> {
+    let LoadedEncoded::Open { rgb, w, h, owlv2, .. } = cache else { return Err("invalid cache".into()) };
+    if owlv2.is_none() {
+        let _busy = Flag::raise(&shared.encoding);
+        let model = m.owlv2()?;
+        let t = web_time::Instant::now();
+        let enc = model.encode(rgb, *w, *h)?;
+        record_open_timing(shared, t.elapsed());
+        *owlv2 = Some(enc);
+    }
+    Ok(())
+}
+
+fn ensure_ben2<'a>(m: &mut OpenMasks, cache: &'a mut LoadedEncoded, shared: &Shared) -> Result<Option<&'a [f32]>, Failure> {
+    let LoadedEncoded::Open { rgb, w, h, ben2, .. } = cache else { return Err("invalid cache".into()) };
+    if ben2.is_none() {
+        let _busy = Flag::raise(&shared.encoding);
+        let model = m.ben2()?;
+        let t = web_time::Instant::now();
+        let pred = model.segment_subject(rgb, *w, *h)?;
+        record_open_timing(shared, t.elapsed());
+        *ben2 = Some(pred.map(|p| p.logits));
+    }
+    Ok(ben2.as_ref().and_then(|o| o.as_deref()))
+}
+
+fn open_text_owlv2(m: &mut OpenMasks, cache: &mut LoadedEncoded, shared: &Shared, text: &str) -> Result<Option<SegMask>, Failure> {
+    ensure_sam2(m, cache, shared)?;
+    ensure_owlv2(m, cache, shared)?;
+    let LoadedEncoded::Open { sam2: Some(sam2_enc), owlv2: Some(owl_enc), .. } = cache else {
+        return Err("invalid cache".into());
+    };
+    let (sam2, owl) = m.sam2_and_owlv2()?;
+    Ok(owl.segment_text(owl_enc, sam2, sam2_enc, text)?.map(|p| SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)))
+}
+
+fn ben2_mask(logits: Option<&[f32]>, invert: bool) -> Option<SegMask> {
+    logits.map(|l| {
+        if invert {
+            let inv: Vec<f32> = l.iter().map(|v| -*v).collect();
+            SegMask::from_logits(BEN2_MASK_SIDE, &inv)
+        } else {
+            SegMask::from_logits(BEN2_MASK_SIDE, l)
+        }
+    })
+}
+
+fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super::OpenDirs, failed: Option<&str>) -> Result<Option<SegMask>, Failure> {
+    match std::mem::replace(&mut job.kind, Kind::Prepare) {
+        Kind::Prepare => {
+            let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
+            ensure_sam2(m, cache, shared)?;
+            ensure_eomt(m, cache, shared)?;
+            Ok(None)
+        }
+        Kind::Clicks(clicks) => {
+            let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
+            ensure_sam2(m, cache, shared)?;
+            ensure_eomt(m, cache, shared)?;
+            let LoadedEncoded::Open { sam2: Some(sam2_enc), eomt: Some(eomt_enc), .. } = cache else {
+                return Err("invalid cache".into());
+            };
+            let sam2 = m.sam2()?;
+            let p = sam2.segment_clicks_guided(sam2_enc, &clicks, eomt_enc.instances())?;
+            Ok(Some(SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)))
+        }
+        Kind::Subject { focus } => {
+            let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
+            if let Some(logits) = ensure_ben2(m, cache, shared)? {
+                let matches_focus = match focus {
+                    None => true,
+                    Some((fx, fy)) if (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy) => {
+                        let ix = ((fx * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
+                        let iy = ((fy * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
+                        logits.get(iy * BEN2_MASK_SIDE + ix).copied().unwrap_or(-1.0) > 0.0
+                    }
+                    Some(_) => false,
+                };
+                if matches_focus {
+                    return Ok(Some(SegMask::from_logits(BEN2_MASK_SIDE, logits)));
+                }
+            }
+            if let Some((fx, fy)) = focus {
+                ensure_sam2(m, cache, shared)?;
+                ensure_eomt(m, cache, shared)?;
+                let LoadedEncoded::Open { sam2: Some(sam2_enc), eomt: Some(eomt_enc), .. } = cache else {
+                    return Err("invalid cache".into());
+                };
+                let sam2 = m.sam2()?;
+                let opt = sam2.segment_subject(sam2_enc, Some((fx, fy)), eomt_enc.instances())?;
+                return Ok(opt.map(|p| SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)));
+            }
+            Ok(None)
+        }
+        Kind::Auto(auto) => {
+            let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
+            match auto {
+                super::AutoKind::Subject => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, false)),
+                super::AutoKind::Background => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, true)),
+                super::AutoKind::Sky => {
+                    ensure_eomt(m, cache, shared)?;
+                    let LoadedEncoded::Open { eomt: Some(eomt_enc), .. } = cache else {
+                        return Err("invalid cache".into());
+                    };
+                    let eomt = m.eomt()?;
+                    Ok(eomt.segment_labels(eomt_enc, &[119]).map(|p| SegMask::from_logits(EOMT_MASK_SIDE, &p.logits)))
+                }
+            }
+        }
+        Kind::Text(text) => {
+            let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
+            match classify_prompt(&text) {
+                PromptMatch::Subject => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, false)),
+                PromptMatch::Background => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, true)),
+                PromptMatch::Panoptic { labels, things_only: false } => {
+                    ensure_eomt(m, cache, shared)?;
+                    let LoadedEncoded::Open { eomt: Some(eomt_enc), .. } = cache else {
+                        return Err("invalid cache".into());
+                    };
+                    let eomt = m.eomt()?;
+                    if let Some(p) = eomt.segment_labels(eomt_enc, &labels) {
+                        return Ok(Some(SegMask::from_logits(EOMT_MASK_SIDE, &p.logits)));
+                    }
+                    open_text_owlv2(m, cache, shared, &text)
+                }
+                PromptMatch::Panoptic { labels, things_only: true } => {
+                    ensure_sam2(m, cache, shared)?;
+                    ensure_eomt(m, cache, shared)?;
+                    let LoadedEncoded::Open { sam2: Some(sam2_enc), eomt: Some(eomt_enc), .. } = cache else {
+                        return Err("invalid cache".into());
+                    };
+                    let boxes = eomt_enc.boxes_for_labels(&labels);
+                    if !boxes.is_empty() {
+                        let (sam2, _) = m.sam2_and_eomt()?;
+                        let mut combined = vec![-16.0f32; SAM2_MASK_SIDE * SAM2_MASK_SIDE];
+                        for bx in boxes {
+                            let p = sam2.segment_box(sam2_enc, bx, &[])?;
+                            for (dst, src) in combined.iter_mut().zip(&p.logits) {
+                                *dst = dst.max(*src);
+                            }
+                        }
+                        if combined.iter().any(|&v| v > 0.0) {
+                            return Ok(Some(SegMask::from_logits(SAM2_MASK_SIDE, &combined)));
+                        }
+                    }
+                    if let Some(logits) = eomt_enc.logits_for_labels(&labels) {
+                        return Ok(Some(SegMask::from_logits(EOMT_MASK_SIDE, &logits)));
+                    }
+                    open_text_owlv2(m, cache, shared, &text)
+                }
+                PromptMatch::OpenVocab => open_text_owlv2(m, cache, shared, &text),
+            }
+        }
+        #[cfg(test)]
+        #[allow(clippy::panic)]
+        Kind::Panic => panic!("a test panic"),
+        #[cfg(test)]
+        #[allow(clippy::panic)]
+        Kind::FailOnGpu { panic } => match failed.is_some() || job.cpu {
+            false if panic => panic!("a test panic on the GPU"),
+            false => Err(Failure::Model("a test error on the GPU".into())),
+            true => Ok(None),
+        },
+        Kind::Detail { prompt, region } => {
+            let input = render(job)?;
+            let m = open_model(state, shared, dirs, job.cpu, failed)?;
+            let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
+            if !(rw > 0.0 && rh > 0.0) {
+                return Ok(None);
+            }
+            match prompt {
+                Prompt::Clicks(clicks) => {
+                    let inside: Vec<lightcraft_segment::Click> = clicks
+                        .iter()
+                        .map(|c| ((c.at.x - region[0]) / rw, (c.at.y - region[1]) / rh, c.include))
+                        .filter(|(x, y, _)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y))
+                        .map(|(x, y, positive)| lightcraft_segment::Click { x: x as f32, y: y as f32, positive })
+                        .collect();
+                    if !inside.iter().any(|c| c.positive) {
+                        return Ok(None);
+                    }
+                    let sam2 = m.sam2()?;
+                    let enc = sam2.encode(&input.rgb, input.w, input.h)?;
+                    let p = sam2.segment_clicks_guided(&enc, &inside, &[])?;
+                    Ok(Some(SegMask::from_logits_in(SAM2_MASK_SIDE, &p.logits, region)))
+                }
+                Prompt::Text(text) => {
+                    if matches!(
+                        classify_prompt(&text),
+                        PromptMatch::Subject | PromptMatch::Background | PromptMatch::Panoptic { things_only: false, .. }
+                    ) {
+                        return Ok(None);
+                    }
+                    let (sam2, owl) = m.sam2_and_owlv2()?;
+                    let sam2_enc = sam2.encode(&input.rgb, input.w, input.h)?;
+                    let owl_enc = owl.encode(&input.rgb, input.w, input.h)?;
+                    Ok(owl.segment_text(&owl_enc, sam2, &sam2_enc, &text)?.map(|p| SegMask::from_logits_in(SAM2_MASK_SIDE, &p.logits, region)))
+                }
+            }
+        }
+    }
+}
+
 fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&str>) -> Result<Option<SegMask>, Failure> {
     if let Some(endpoint) = remote::configured() {
         let result = remote_job(state, shared, job, &endpoint);
@@ -643,6 +994,11 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&st
             state.remote = None;
         }
         return result.map_err(|e| Failure::Other(format!("Remote SAM 3 failed: {e}. Check the worker and SSH tunnel, then retry.")));
+    }
+    if let Some(dirs) = job.open_dirs.clone()
+        && (lightcraft_segment::is_open_dir(&dirs.sam2, &dirs.ben2, &dirs.eomt, &dirs.owlv2) || !lightcraft_segment::is_model_dir(&job.dir))
+    {
+        return run_open_job(state, shared, job, &dirs, failed);
     }
     let side = lightcraft_segment::MASK_SIDE;
     match std::mem::replace(&mut job.kind, Kind::Prepare) {
@@ -661,6 +1017,29 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&st
             // the text heads may have moved to the CPU on the way (a failure on the GPU)
             shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
             Ok(logits.map(|l| SegMask::from_logits(side, &l)))
+        }
+        Kind::Auto(auto) => {
+            let (m, enc) = encoded(state, shared, job, failed)?;
+            match auto {
+                super::AutoKind::Subject => {
+                    let subject = m.segment_subject(enc, None, 0.5)?;
+                    shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+                    Ok(subject.map(|p| SegMask::from_logits(side, &p.logits)))
+                }
+                super::AutoKind::Background => {
+                    let subject = m.segment_subject(enc, None, 0.5)?;
+                    shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+                    Ok(subject.map(|p| {
+                        let inv: Vec<f32> = p.logits.iter().map(|v| -*v).collect();
+                        SegMask::from_logits(side, &inv)
+                    }))
+                }
+                super::AutoKind::Sky => {
+                    let logits = text_logits(m, enc, "sky")?;
+                    shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+                    Ok(logits.map(|l| SegMask::from_logits(side, &l)))
+                }
+            }
         }
         Kind::Subject { focus } => {
             let (m, enc) = encoded(state, shared, job, failed)?;
@@ -719,7 +1098,7 @@ mod tests {
     fn job(tag: Tag, reply: &mpsc::Sender<Outcome>) -> Job {
         // an empty folder: loading fails with an error (no model files)
         let dir = std::env::temp_dir().join(format!("lc-sam3-worker-none-{}", std::process::id()));
-        Job { dir, cpu: false, key: 1, render: None, missing: None, kind: Kind::Prepare, tag, reply: reply.clone() }
+        Job { dir, open_dirs: None, cpu: false, key: 1, render: None, missing: None, kind: Kind::Prepare, tag, reply: reply.clone() }
     }
 
     #[test]

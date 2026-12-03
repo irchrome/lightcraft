@@ -9,9 +9,16 @@ pub(super) fn sam_by_hand(sam: &lightcraft_engine::segment::Segmenter) -> bool {
 /// The model installation guide.
 const SAM_HELP: &str = "https://github.com/storytold/lightcraft/blob/main/docs/ai-masks.md#getting-the-model";
 
-/// Open the configured SAM 3 folder itself; revealing a file opens its parent instead.
+/// Open the configured AI mask model folder itself; revealing a file opens its parent instead.
 pub(crate) fn show_model_folder(app: &mut LightcraftApp) -> Result<serde_json::Value, String> {
-    let dir = app.session.segmenter.dir.as_ref().ok_or("no folder is set for the SAM 3 model")?;
+    let seg = &app.session.segmenter;
+    let dir = seg
+        .open_dirs
+        .as_ref()
+        .filter(|_| seg.uses_open_stack())
+        .and_then(|o| o.sam2.parent())
+        .or(seg.dir.as_deref())
+        .ok_or("no folder is set for the SAM 3 model")?;
     let path = dir.to_str().ok_or("the model folder path is not valid UTF-8")?;
     let open = app.services.open_with.as_mut().ok_or("opening model folders is not available here")?;
     // Create only after the host action is available. Existing model files are left alone.
@@ -37,9 +44,8 @@ pub(crate) fn show_model_folder(app: &mut LightcraftApp) -> Result<serde_json::V
     Ok(json!({"path": path}))
 }
 
-/// The SAM 3 dialog: what the model is, its size and licence, and the download's progress.
+/// The AI mask model download dialog: model summary, size, licence, and download progress.
 pub(super) fn sam_model_body(app: &mut LightcraftApp, ui: &mut egui::Ui, error: Option<&str>) {
-    use lightcraft_engine::segment::{LICENSE_NAME, LICENSE_URL, MODEL_BYTES};
     let t = Tokens::get(ui.ctx());
     let seg = &app.session.segmenter;
     let d = seg.download_status();
@@ -47,24 +53,32 @@ pub(super) fn sam_model_body(app: &mut LightcraftApp, ui: &mut egui::Ui, error: 
         ui.label(crate::i18n::tr("The SAM 3 model is installed: Object and Describe masks are ready."));
         return;
     }
+    let open = seg.uses_open_stack();
+    let (license_name, license_url, model_bytes) = seg.active_license();
     let gb = |b: u64| b as f64 / 1e9;
-    ui.label(crate::i18n::tr(
-        "Object and Describe masks use SAM 3, Meta's segmentation model. It isn't part of LightCraft, and everything else works without it.",
-    ));
-    let dir = seg.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
-    ui.label(format!("{} {:.1} GB, {} {dir}", crate::i18n::tr("A one-time download of about"), gb(MODEL_BYTES), crate::i18n::tr("saved in")));
-    ui.label(
-        egui::RichText::new(format!(
-            "{} {LICENSE_NAME} — {}",
-            crate::i18n::tr("Licence:"),
-            crate::i18n::tr("Meta's terms, not LightCraft's. Downloading it means accepting them.")
-        ))
-        .color(t.text_label),
-    );
-    let r = ui.link(crate::i18n::tr("Read the SAM License")).on_hover_text(LICENSE_URL);
+    let intro = if open {
+        "Object, Subject, Sky, Background, Describe and Lens Blur's Find Subject use SAM 2.1, BEN2, EoMT and OWLv2, open-source segmentation models. They aren't part of LightCraft, and everything else works without them."
+    } else {
+        "Object and Describe masks use SAM 3, Meta's segmentation model. It isn't part of LightCraft, and everything else works without it."
+    };
+    ui.label(crate::i18n::tr(intro));
+    let dir = if open {
+        seg.open_dirs.as_ref().and_then(|o| o.sam2.parent()).map(|p| p.display().to_string()).unwrap_or_default()
+    } else {
+        seg.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
+    };
+    ui.label(format!("{} {:.1} GB, {} {dir}", crate::i18n::tr("A one-time download of about"), gb(model_bytes), crate::i18n::tr("saved in")));
+    let terms = if open {
+        "Open-source Apache-2.0 and MIT licences, downloaded directly from Hugging Face."
+    } else {
+        "Meta's terms, not LightCraft's. Downloading it means accepting them."
+    };
+    ui.label(egui::RichText::new(format!("{} {license_name} — {}", crate::i18n::tr("Licence:"), crate::i18n::tr(terms))).color(t.text_label));
+    let link_text = if open { "Read the Apache-2.0 License" } else { "Read the SAM License" };
+    let r = ui.link(crate::i18n::tr(link_text)).on_hover_text(license_url);
     crate::widgets::register(ui, "link:samLicense", r.rect);
     if r.clicked() {
-        let _ = crate::links::open(app, LICENSE_URL);
+        let _ = crate::links::open(app, license_url);
     }
     let seg = &app.session.segmenter;
     if d.running {
