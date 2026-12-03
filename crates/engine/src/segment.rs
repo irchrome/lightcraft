@@ -16,7 +16,7 @@
 //! MCP, tests) they wait for the worker.
 
 #[cfg(feature = "sam")]
-mod download;
+pub(crate) mod download;
 #[cfg(feature = "sam")]
 mod worker;
 
@@ -50,6 +50,32 @@ pub struct Click {
     pub include: bool,
 }
 
+/// Built-in automatic AI selections in the Masking panel (`Subject`, `Sky`, `Background`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoKind {
+    Subject,
+    Sky,
+    Background,
+}
+
+impl AutoKind {
+    pub fn component_name(self) -> &'static str {
+        match self {
+            AutoKind::Subject => "Subject",
+            AutoKind::Sky => "Sky",
+            AutoKind::Background => "Background",
+        }
+    }
+
+    pub fn prompt_text(self) -> &'static str {
+        match self {
+            AutoKind::Subject => "subject",
+            AutoKind::Sky => "sky",
+            AutoKind::Background => "background",
+        }
+    }
+}
+
 /// What a request's result is for (how [`Session::segment_poll`] applies it).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(feature = "sam"), allow(dead_code))]
@@ -62,10 +88,12 @@ pub(crate) enum Tag {
     Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point> },
     /// A Describe selection: a new mask (`mask: None`) or a component combined by `op`.
     NewPrompt { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, text: String },
+    /// An automatic AI selection (`Subject`, `Sky`, `Background`): a new mask or combined component.
+    Auto { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, auto: AutoKind },
     /// A zoomed-in pass for a component, computed from `shape` (without its detail).
     Detail { photo: PhotoId, mask: u32, comp: usize, shape: MaskShape },
-    /// Find Subject for component `comp` of mask `mask` (an Object waiting for it): the people /
-    /// animals found become a "person" Describe selection; none, the object at `point`.
+    /// Find Subject for component `comp` of mask `mask` (an Object waiting for it): the subject
+    /// (BEN2 / people / animals); none or outside AF point, the object at `point`.
     Subject { photo: PhotoId, mask: u32, comp: usize, point: Point },
 }
 
@@ -161,10 +189,21 @@ struct Settings {
     run_on: Option<String>,
 }
 
+/// Folders for the open Apache-2.0 / MIT AI mask stack (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDirs {
+    pub sam2: PathBuf,
+    pub ben2: PathBuf,
+    pub eomt: PathBuf,
+    pub owlv2: PathBuf,
+}
+
 /// The model (on its worker thread), the download, and AI mask requests in flight.
 pub struct Segmenter {
     /// Where the `facebook/sam3` files live (set by the app; `None`: no AI masks).
     pub dir: Option<PathBuf>,
+    /// Where the open Apache-2.0 / MIT models (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`) live; `None` in hermetic tests.
+    pub open_dirs: Option<OpenDirs>,
     /// The user's list of download mirrors (one base URL per line), if any.
     pub mirrors_file: Option<PathBuf>,
     /// Where [`Segmenter::run_on`] is kept (`<config>/models/sam3-settings.json` in the app; `None`:
@@ -190,6 +229,7 @@ impl Default for Segmenter {
     fn default() -> Self {
         Segmenter {
             dir: None,
+            open_dirs: None,
             mirrors_file: None,
             settings_file: None,
             run_on: RunOn::Auto,
@@ -244,13 +284,50 @@ impl Segmenter {
         None
     }
 
-    /// Whether the local model files are in place.
-    pub fn installed(&self) -> bool {
+    /// Whether local SAM 3 model files are in place.
+    pub fn sam3_installed(&self) -> bool {
         #[cfg(feature = "sam")]
         if let Some(dir) = &self.dir {
             return lightcraft_segment::is_model_dir(dir);
         }
         false
+    }
+
+    /// Whether the open Apache-2.0 / MIT stack (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`) is installed locally.
+    pub fn open_installed(&self) -> bool {
+        #[cfg(feature = "sam")]
+        if let Some(open) = &self.open_dirs {
+            return lightcraft_segment::is_open_dir(&open.sam2, &open.ben2, &open.eomt, &open.owlv2);
+        }
+        false
+    }
+
+    /// Whether the open stack is active (or offered for download) instead of legacy SAM 3.
+    pub fn uses_open_stack(&self) -> bool {
+        self.open_dirs.is_some() && (self.open_installed() || !self.sam3_installed())
+    }
+
+    /// Whether the local model files are in place (either open stack or SAM 3 fallback).
+    pub fn installed(&self) -> bool {
+        self.open_installed() || self.sam3_installed()
+    }
+
+    /// Active `(license_name, license_url, download_size_bytes)` for status and download consent.
+    pub fn active_license(&self) -> (&'static str, &'static str, u64) {
+        #[cfg(feature = "sam")]
+        if self.uses_open_stack() {
+            return (
+                lightcraft_segment::fetch::OPEN_LICENSE_NAME,
+                lightcraft_segment::fetch::OPEN_LICENSE_URL,
+                lightcraft_segment::fetch::OPEN_MASK_BYTES,
+            );
+        }
+        (LICENSE_NAME, LICENSE_URL, MODEL_BYTES)
+    }
+
+    /// Input long edge expected by the active segmentation backend.
+    pub fn input_edge(&self) -> usize {
+        if self.uses_open_stack() { 1024 } else { INPUT_EDGE }
     }
 
     /// Whether requests are queued or running (loading, analyzing the photo, a click…).
@@ -335,6 +412,10 @@ impl Segmenter {
     pub fn mirrors(&self) -> Vec<String> {
         #[cfg(feature = "sam")]
         {
+            if self.uses_open_stack() {
+                let env = std::env::var(lightcraft_segment::fetch::SAM2_MIRRORS_ENV).ok();
+                return lightcraft_segment::fetch::sam2_mirrors(env.as_deref(), None);
+            }
             let env = std::env::var(lightcraft_segment::fetch::MIRRORS_ENV).ok();
             lightcraft_segment::fetch::mirrors(env.as_deref(), self.mirrors_file.as_deref())
         }
@@ -358,18 +439,35 @@ impl Segmenter {
         if lightcraft_segment::remote::configured().is_some() {
             return Ok(PathBuf::new());
         }
-        let dir = self.dir.clone().ok_or_else(|| other("no folder is set for the SAM 3 model"))?;
-        if self.installed() {
-            return Ok(dir);
+        if let Some(open) = &self.open_dirs
+            && self.open_installed()
+        {
+            return Ok(open.sam2.clone());
         }
+        if self.sam3_installed()
+            && let Some(dir) = &self.dir
+        {
+            return Ok(dir.clone());
+        }
+        let dir = self
+            .dir
+            .clone()
+            .or_else(|| self.open_dirs.as_ref().map(|o| o.sam2.clone()))
+            .ok_or_else(|| other("no folder is set for the SAM 3 model"))?;
         let d = self.download_status();
+        let (license, _, bytes) = self.active_license();
         let msg = if d.running {
             let pct = d.done.saturating_mul(100).checked_div(d.total).unwrap_or(0);
             format!("{NOT_INSTALLED} yet: it is downloading ({pct} %).")
+        } else if self.uses_open_stack() {
+            format!(
+                "{NOT_INSTALLED}. Download the open AI mask models (about {:.1} GB, {license}) when LightCraft offers it, or with `segment.model.download {{\"acknowledged\": true}}`.",
+                bytes as f64 / 1e9,
+            )
         } else {
             format!(
-                "{NOT_INSTALLED}. Download it (about {:.1} GB, {LICENSE_NAME}) when LightCraft offers it, with `segment.model.download {{\"acknowledged\": true}}`, or put model.safetensors, vocab.json and merges.txt in {}.",
-                MODEL_BYTES as f64 / 1e9,
+                "{NOT_INSTALLED}. Download it (about {:.1} GB, {license}) when LightCraft offers it, with `segment.model.download {{\"acknowledged\": true}}`, or put model.safetensors, vocab.json and merges.txt in {}.",
+                bytes as f64 / 1e9,
                 dir.display()
             )
         };
@@ -382,12 +480,36 @@ impl Segmenter {
         if !Self::AVAILABLE {
             return Err("AI masks are not available in this build".into());
         }
-        let dir = self.dir.clone().ok_or("no folder is set for the SAM 3 model")?;
         if self.installed() {
             return Ok(false);
         }
         #[cfg(feature = "sam")]
         {
+            if let Some(open) = self.open_dirs.as_ref().filter(|_| self.uses_open_stack()) {
+                let mut batches = Vec::new();
+                if !lightcraft_segment::sam2::is_sam2_dir(&open.sam2) {
+                    let env = std::env::var(lightcraft_segment::fetch::SAM2_MIRRORS_ENV).ok();
+                    let mirrors = lightcraft_segment::fetch::sam2_mirrors(env.as_deref(), None);
+                    batches.push(download::Batch { files: lightcraft_segment::fetch::SAM2_FILES, mirrors, dir: open.sam2.clone() });
+                }
+                if !lightcraft_segment::ben2::is_ben2_dir(&open.ben2) {
+                    let env = std::env::var(lightcraft_segment::fetch::BEN2_MIRRORS_ENV).ok();
+                    let mirrors = lightcraft_segment::fetch::ben2_mirrors(env.as_deref(), None);
+                    batches.push(download::Batch { files: lightcraft_segment::fetch::BEN2_FILES, mirrors, dir: open.ben2.clone() });
+                }
+                if !lightcraft_segment::eomt::is_eomt_dir(&open.eomt) {
+                    let env = std::env::var(lightcraft_segment::fetch::EOMT_MIRRORS_ENV).ok();
+                    let mirrors = lightcraft_segment::fetch::eomt_mirrors(env.as_deref(), None);
+                    batches.push(download::Batch { files: lightcraft_segment::fetch::EOMT_FILES, mirrors, dir: open.eomt.clone() });
+                }
+                if !lightcraft_segment::owlv2::is_owlv2_dir(&open.owlv2) {
+                    let env = std::env::var(lightcraft_segment::fetch::OWLV2_MIRRORS_ENV).ok();
+                    let mirrors = lightcraft_segment::fetch::owlv2_mirrors(env.as_deref(), None);
+                    batches.push(download::Batch { files: lightcraft_segment::fetch::OWLV2_FILES, mirrors, dir: open.owlv2.clone() });
+                }
+                return self.download.start_multi(batches, lightcraft_segment::fetch::Options::default(), activity, "AI Masks");
+            }
+            let dir = self.dir.clone().ok_or("no folder is set for the SAM 3 model")?;
             let mirrors = self.mirrors();
             if mirrors.is_empty() {
                 return Err(lightcraft_segment::fetch::no_mirrors_message());
@@ -396,7 +518,7 @@ impl Segmenter {
         }
         #[cfg(not(feature = "sam"))]
         {
-            let _ = (dir, activity);
+            let _ = activity;
             Ok(false)
         }
     }
@@ -533,23 +655,34 @@ impl Session {
             lightcraft_catalog::Source::File { path } if !std::path::Path::new(path).exists() => Some(path.clone()),
             _ => None,
         };
+        let edge = self.segmenter.input_edge();
         let render = match region {
-            None => self.preview_job(id, INPUT_EDGE, INPUT_EDGE, false, &d).ok_or("no such photo")?,
+            None => self.preview_job(id, edge, edge, false, &d).ok_or("no such photo")?,
             Some(region) => {
                 d.crop.geometry =
                     lightcraft_geom::CropGeometry { rect: lightcraft_geom::Rect::new(region[0], region[1], region[2], region[3]), angle: 0.0 };
                 d.crop.flip_h = false;
                 d.crop.flip_v = false;
                 d.geometry.constrain_crop = false;
-                let mut job = self.preview_job(id, INPUT_EDGE, INPUT_EDGE, true, &d).ok_or("no such photo")?;
+                let mut job = self.preview_job(id, edge, edge, true, &d).ok_or("no such photo")?;
                 let frac = (region[2] - region[0]).max(region[3] - region[1]).max(0.01);
-                job.level = crate::media::SourceLevel::for_size((INPUT_EDGE as f64 / frac) as usize);
+                job.level = crate::media::SourceLevel::for_size((edge as f64 / frac) as usize);
                 job.source = self.media.source_ref(&p, job.level);
                 job
             }
         };
         let cpu = self.segmenter.run_on == RunOn::Cpu;
-        Ok(worker::Job { dir, cpu, key: if region.is_some() { 0 } else { key }, render: Some(render), missing, kind, tag, reply })
+        Ok(worker::Job {
+            dir,
+            open_dirs: self.segmenter.open_dirs.clone(),
+            cpu,
+            key: if region.is_some() { 0 } else { key },
+            render: Some(render),
+            missing,
+            kind,
+            tag,
+            reply,
+        })
     }
 
     /// Send a request and wait for its result (CLI, MCP, tests; or when not in background mode).
@@ -673,6 +806,42 @@ impl Session {
         }
     }
 
+    /// Segment an automatic AI selection (`Subject`, `Sky`, `Background`) synchronously.
+    pub fn segment_auto(&mut self, id: PhotoId, auto: AutoKind) -> Result<Option<SegMask>, String> {
+        self.segmenter.model_dir()?;
+        #[cfg(feature = "sam")]
+        {
+            self.segment_wait(id, worker::Kind::Auto(auto), None)
+        }
+        #[cfg(not(feature = "sam"))]
+        {
+            let _ = (id, auto);
+            Err("AI masks are not available in this build".into())
+        }
+    }
+
+    /// Background mode: queue an automatic AI selection (`Subject`, `Sky`, `Background`).
+    pub(crate) fn segment_auto_later(
+        &mut self,
+        id: PhotoId,
+        mask: Option<u32>,
+        op: &str,
+        name: Option<String>,
+        auto: AutoKind,
+    ) -> Result<(), String> {
+        self.segmenter.model_dir()?;
+        #[cfg(feature = "sam")]
+        {
+            let tag = Tag::Auto { photo: id, mask, op: op.to_string(), name, auto };
+            self.segment_queue(id, worker::Kind::Auto(auto), tag, None)
+        }
+        #[cfg(not(feature = "sam"))]
+        {
+            let _ = (id, mask, op, name, auto);
+            Err("AI masks are not available in this build".into())
+        }
+    }
+
     /// Find Subject for component `comp` of mask `mask` on photo `id` (an Object without clicks):
     /// the photo's main people / animals ([`worker::Kind::Subject`]), those the camera's `focus`
     /// falls on when the file records it; when the subject is neither, the object at `point`. In
@@ -716,7 +885,13 @@ impl Session {
             MaskShape::Object { hint, exclude, seg: Some(seg), .. } if !hint.is_empty() && hint.len() + exclude.len() <= MAX_CLICKS => {
                 (seg.clone(), Prompt::Clicks(clicks_of(hint, exclude)))
             }
-            MaskShape::Prompt { text, seg: Some(seg), .. } => (seg.clone(), Prompt::Text(text.clone())),
+            MaskShape::Prompt { text, seg: Some(seg), .. } => {
+                // Full-scene BEN2 (512²) and EoMT (320²) outputs need no zoomed detail crop.
+                if self.segmenter.uses_open_stack() && seg.side >= 320 {
+                    return Ok(false);
+                }
+                (seg.clone(), Prompt::Text(text.clone()))
+            }
             _ => return Ok(false),
         };
         let p = self.catalog.photo(id).ok_or("no such photo")?;
@@ -756,12 +931,14 @@ impl Session {
         {
             // (before draining: a worker that is idle now has sent everything)
             let idle = !self.segmenter.busy();
+            let prev_pending = self.segmenter.pending.clone();
             let done: Vec<worker::Outcome> = self.segmenter.results.1.try_iter().collect();
             for o in done {
                 self.apply_outcome(o, &mut polled);
             }
-            // clicks whose request was lost (the worker restarted) aren't pending forever
-            if idle {
+            // clicks whose request was lost (the worker restarted) aren't pending forever;
+            // never wipe a new `pending` queued while applying outcomes (e.g. Find Subject fallback).
+            if idle && self.segmenter.pending.is_some() && self.segmenter.pending == prev_pending {
                 self.segmenter.pending = None;
             }
         }
@@ -814,6 +991,7 @@ impl Session {
                 if self.active() != Some(photo) {
                     return polled.messages.push(format!("The photo changed before “{text}” was found; try again."));
                 }
+                let seg_side = seg.side;
                 let Ok(seg) = serde_json::to_value(seg) else { return };
                 let mut p = serde_json::json!({"kind": "prompt", "text": text, "seg": seg});
                 if let Some(n) = name {
@@ -833,8 +1011,51 @@ impl Session {
                 match r {
                     Ok(_) => {
                         polled.changed = true;
-                        polled.refine = self.active_mask;
+                        if !self.segmenter.uses_open_stack() || seg_side < 320 {
+                            polled.refine = self.active_mask;
+                        }
                     }
+                    Err(e) => polled.messages.push(e.to_string()),
+                }
+            }
+            Tag::Auto { photo, mask, op, name, auto } => {
+                let seg = match o.result {
+                    Ok(Some(seg)) => seg,
+                    Ok(None) => {
+                        let msg = match auto {
+                            AutoKind::Sky => "No sky was found in this photo.",
+                            AutoKind::Subject | AutoKind::Background => "No subject was found in this photo.",
+                        };
+                        return polled.messages.push(msg.into());
+                    }
+                    Err(e) => return polled.messages.push(e),
+                };
+                if self.active() != Some(photo) {
+                    return polled.messages.push("The photo changed before the selection was found; try again.".into());
+                }
+                let Ok(seg) = serde_json::to_value(seg) else { return };
+                let mut p = serde_json::json!({
+                    "kind": "prompt",
+                    "text": auto.prompt_text(),
+                    "seg": seg,
+                    "componentName": auto.component_name(),
+                });
+                if let Some(n) = name {
+                    p["name"] = serde_json::json!(n);
+                }
+                let r = match mask {
+                    None => self.execute("mask.add", &p),
+                    Some(m) => {
+                        if !self.develop_of(photo).is_some_and(|d| d.masks.iter().any(|x| x.id == m)) {
+                            return polled.messages.push("The mask was removed before the selection was found.".into());
+                        }
+                        self.active_mask = Some(m);
+                        p["op"] = serde_json::json!(op);
+                        self.execute("mask.addComponent", &p)
+                    }
+                };
+                match r {
+                    Ok(_) => polled.changed = true,
                     Err(e) => polled.messages.push(e.to_string()),
                 }
             }
@@ -876,7 +1097,7 @@ impl Session {
                         return;
                     }
                 };
-                let text = lightcraft_segment::SUBJECT_CONCEPTS.join(", ");
+                let text = if self.segmenter.uses_open_stack() { "subject".to_string() } else { lightcraft_segment::SUBJECT_CONCEPTS.join(", ") };
                 c.shape = MaskShape::Prompt { text, seg: Some(seg), detail: Vec::new(), edge };
                 match self.set_develop(photo, d, "Find Subject") {
                     Ok(()) => polled.changed = true,
@@ -963,6 +1184,83 @@ mod tests {
         assert_eq!(shape(&s), before);
         // an error reaches the user
         assert_eq!(send(&mut s, Err("boom".into())).messages, vec!["boom".to_string()]);
+    }
+
+    #[cfg(feature = "sam")]
+    #[test]
+    fn auto_mask_outcome_adds_prompt_with_component_name() {
+        let mut s = Session::with_demo();
+        let photo = s.active().unwrap();
+        let cases = [(AutoKind::Subject, "subject", "Subject"), (AutoKind::Sky, "sky", "Sky"), (AutoKind::Background, "background", "Background")];
+        for (idx, (auto, prompt_text, comp_name)) in cases.into_iter().enumerate() {
+            let tag = Tag::Auto { photo, mask: None, op: "add".into(), name: None, auto };
+            s.segmenter
+                .results
+                .0
+                .send(worker::Outcome { tag, result: Ok(Some(seg_box(20, 2, 2, 16, 16))), superseded: false, notice: None })
+                .unwrap();
+            let polled = s.segment_poll();
+            assert!(polled.changed && polled.messages.is_empty(), "{:?}", polled.messages);
+            assert_eq!(polled.refine, None);
+            let m = &s.develop_of(photo).unwrap().masks[idx];
+            assert_eq!(m.components[0].name.as_deref(), Some(comp_name));
+            let MaskShape::Prompt { text, seg: Some(_), .. } = &m.components[0].shape else {
+                panic!("expected Prompt shape: {:?}", m.components[0].shape);
+            };
+            assert_eq!(text, prompt_text);
+        }
+
+        let miss_tag = Tag::Auto { photo, mask: None, op: "add".into(), name: None, auto: AutoKind::Sky };
+        s.segmenter.results.0.send(worker::Outcome { tag: miss_tag, result: Ok(None), superseded: false, notice: None }).unwrap();
+        let polled = s.segment_poll();
+        assert!(!polled.changed);
+        assert_eq!(polled.messages, vec!["No sky was found in this photo.".to_string()]);
+    }
+
+    #[cfg(feature = "sam")]
+    #[test]
+    fn find_subject_fallback_keeps_pending_clicks_alive() {
+        use lightcraft_develop::{Mask, MaskComponent, MaskOp};
+        let dir = std::env::temp_dir().join(format!("lc-sam3-subject-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("model.safetensors"), b"\x02\x00\x00\x00{}").unwrap();
+        std::fs::write(dir.join("vocab.json"), b"{}").unwrap();
+        std::fs::write(dir.join("merges.txt"), b"").unwrap();
+
+        let mut s = Session::with_demo();
+        s.segmenter.dir = Some(dir.clone());
+        s.segmenter.background = true;
+        let photo = s.active().unwrap();
+        let mut d = (*s.develop_of(photo).unwrap()).clone();
+        d.masks.push(Mask {
+            id: 7,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+            }],
+            ..Default::default()
+        });
+        s.set_develop(photo, d, "test").unwrap();
+
+        let point = Point::new(0.45, 0.55);
+        s.segmenter
+            .results
+            .0
+            .send(worker::Outcome { tag: Tag::Subject { photo, mask: 7, comp: 0, point }, result: Ok(None), superseded: false, notice: None })
+            .unwrap();
+        let polled = s.segment_poll();
+        assert!(polled.messages.is_empty(), "{:?}", polled.messages);
+        assert_eq!(s.segmenter.pending_clicks(), Some(&PendingClicks { photo, mask: 7, comp: 0, hint: vec![point], exclude: vec![] }));
+        // Drain worker job cleanly before deleting tempdir.
+        let t = web_time::Instant::now();
+        while s.segmenter.busy() && t.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = s.segment_poll();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn seg_box(side: usize, x0: usize, y0: usize, x1: usize, y1: usize) -> SegMask {

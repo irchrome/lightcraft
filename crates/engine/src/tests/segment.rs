@@ -377,3 +377,117 @@ fn the_choice_of_where_ai_masks_run_is_kept() {
     assert_eq!(memory.execute("segment.settings", &json!({"runOn": "cpu"})).unwrap()["runOn"], "cpu");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(feature = "sam")]
+#[test]
+fn open_stack_selection_and_sam3_fallback() {
+    let root = tmp("open-stack");
+    let sam3 = root.join("sam3");
+    let sam2 = root.join("sam2");
+    let ben2 = root.join("ben2");
+    let eomt = root.join("eomt");
+    let owlv2 = root.join("owlv2");
+
+    let mut s = Session::with_demo();
+    s.segmenter.dir = Some(sam3.clone());
+    s.segmenter.open_dirs = Some(crate::segment::OpenDirs { sam2: sam2.clone(), ben2: ben2.clone(), eomt: eomt.clone(), owlv2: owlv2.clone() });
+
+    // Neither installed: open stack is offered by default under Apache-2.0 / MIT with built-in HF mirrors.
+    assert!(s.segmenter.uses_open_stack());
+    assert!(!s.segmenter.installed());
+    assert_eq!(s.segmenter.active_license().0, "Apache-2.0 / MIT");
+    assert!(!s.segmenter.mirrors().is_empty());
+
+    // SAM 3 installed while open stack is absent: quietly falls back to SAM 3.
+    std::fs::create_dir_all(&sam3).unwrap();
+    std::fs::write(sam3.join("model.safetensors"), b"{}").unwrap();
+    std::fs::write(sam3.join("vocab.json"), b"{}").unwrap();
+    std::fs::write(sam3.join("merges.txt"), b"").unwrap();
+    assert!(!s.segmenter.uses_open_stack());
+    assert!(s.segmenter.installed());
+    assert_eq!(s.segmenter.active_license().0, crate::segment::LICENSE_NAME);
+
+    // Open stack also installed: open stack takes precedence.
+    std::fs::create_dir_all(&sam2).unwrap();
+    std::fs::write(sam2.join("model.safetensors"), b"{}").unwrap();
+    std::fs::create_dir_all(&ben2).unwrap();
+    std::fs::write(ben2.join("model.safetensors"), b"{}").unwrap();
+    std::fs::create_dir_all(&eomt).unwrap();
+    std::fs::write(eomt.join("model.safetensors"), b"{}").unwrap();
+    std::fs::create_dir_all(&owlv2).unwrap();
+    std::fs::write(owlv2.join("model.safetensors"), b"{}").unwrap();
+    std::fs::write(owlv2.join("vocab.json"), b"{}").unwrap();
+    std::fs::write(owlv2.join("merges.txt"), b"").unwrap();
+    assert!(s.segmenter.uses_open_stack());
+    assert!(s.segmenter.installed());
+    assert_eq!(s.segmenter.active_license().0, "Apache-2.0 / MIT");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(feature = "sam")]
+#[test]
+fn multi_batch_download_tracks_combined_progress() {
+    use std::io::{BufRead, BufReader, Write};
+
+    const A_BYTES: &[u8] = b"sam2-batch-payload";
+    const B_BYTES: &[u8] = b"owlv2-batch-payload-longer";
+    let a_spec: &'static [lightcraft_segment::fetch::FileSpec<'static>] =
+        Box::leak(Box::new([lightcraft_segment::fetch::FileSpec { name: "a.bin", size: Some(A_BYTES.len() as u64), sha256: None, max: 1024 }]));
+    let b_spec: &'static [lightcraft_segment::fetch::FileSpec<'static>] =
+        Box::leak(Box::new([lightcraft_segment::fetch::FileSpec { name: "b.bin", size: Some(B_BYTES.len() as u64), sha256: None, max: 1024 }]));
+
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut req_line = String::new();
+            let _ = r.read_line(&mut req_line);
+            let mut hdr = String::new();
+            while r.read_line(&mut hdr).unwrap_or(0) > 2 {
+                hdr.clear();
+            }
+            let body = if req_line.contains("/a.bin") {
+                A_BYTES
+            } else if req_line.contains("/b.bin") {
+                B_BYTES
+            } else {
+                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = c.write_all(resp.as_bytes());
+            let _ = c.write_all(body);
+        }
+    });
+
+    let root = tmp("multi-batch");
+    let dir_a = root.join("a");
+    let dir_b = root.join("b");
+    let dl = crate::segment::download::Downloader::default();
+    let activity = crate::activity::Activity::default();
+    let started = dl
+        .start_multi(
+            vec![
+                crate::segment::download::Batch { files: a_spec, mirrors: vec![base.clone()], dir: dir_a.clone() },
+                crate::segment::download::Batch { files: b_spec, mirrors: vec![base], dir: dir_b.clone() },
+            ],
+            lightcraft_segment::fetch::Options::default(),
+            &activity,
+            "AI Masks",
+        )
+        .unwrap();
+    assert!(started);
+    let t = Instant::now();
+    while dl.status().running {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let st = dl.status();
+    assert!(st.finished, "{st:?}");
+    assert_eq!(st.error, None);
+    assert_eq!(st.done, (A_BYTES.len() + B_BYTES.len()) as u64);
+    assert_eq!(std::fs::read(dir_a.join("a.bin")).unwrap(), A_BYTES);
+    assert_eq!(std::fs::read(dir_b.join("b.bin")).unwrap(), B_BYTES);
+    let _ = std::fs::remove_dir_all(&root);
+}

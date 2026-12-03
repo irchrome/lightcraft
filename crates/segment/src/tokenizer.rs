@@ -11,6 +11,7 @@ use std::path::Path;
 use crate::{Error, Result};
 
 pub const CONTEXT: usize = 32;
+pub const CLIP_CONTEXT: usize = 77;
 const BOS: u32 = 49406;
 const EOS: u32 = 49407;
 
@@ -61,6 +62,21 @@ impl Tokenizer {
 
     /// Token ids (start, words, end, padding) and which positions are real tokens.
     pub fn encode(&self, text: &str) -> (Vec<u32>, Vec<bool>) {
+        let (ids, valid, _) = self.encode_padded(text, CONTEXT, EOS);
+        (ids, valid)
+    }
+
+    /// Token ids padded to `max_len` with `pad_id`, validity mask, and the EOS token position.
+    pub fn encode_padded(&self, text: &str, max_len: usize, pad_id: u32) -> (Vec<u32>, Vec<bool>, usize) {
+        let mut ids = self.encode_unpadded(text, max_len);
+        let n = ids.len();
+        ids.resize(max_len, pad_id);
+        let valid = (0..max_len).map(|i| i < n).collect();
+        (ids, valid, n.saturating_sub(1))
+    }
+
+    /// Token ids `[BOS, ...tokens..., EOS]` truncated to `max_len` (without trailing padding).
+    pub fn encode_unpadded(&self, text: &str, max_len: usize) -> Vec<u32> {
         let mut ids = vec![BOS];
         for word in pre_tokenize(&text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()) {
             let mapped: String = word.bytes().map(|b| self.byte_char.get(usize::from(b)).copied().unwrap_or('?')).collect();
@@ -68,12 +84,9 @@ impl Tokenizer {
                 ids.push(self.vocab.get(&piece).copied().unwrap_or(EOS));
             }
         }
-        ids.truncate(CONTEXT - 1);
+        ids.truncate(max_len.saturating_sub(1));
         ids.push(EOS);
-        let n = ids.len();
-        ids.resize(CONTEXT, EOS);
-        let valid = (0..CONTEXT).map(|i| i < n).collect();
-        (ids, valid)
+        ids
     }
 
     fn bpe(&self, word: &str) -> Vec<String> {
