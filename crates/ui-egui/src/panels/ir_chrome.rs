@@ -23,6 +23,32 @@ use crate::theme::Tokens;
 use crate::widgets::{flyout_row, one_line, register, text_button};
 use crate::{HoverPreview, LightcraftApp};
 
+fn chrome_base_tip(base: IrChromeBase) -> &'static str {
+    match base {
+        IrChromeBase::Standard => "Balanced dual-band E-6 slide matrix with crimson foliage and crisp blue sky (click again to turn off)",
+        IrChromeBase::Lite => "Gentle dual-band E-6 matrix for high-attenuation red-IR filters (click again to turn off)",
+        IrChromeBase::Compat => "Stronger red-green separation for wide-pass dual-band IR filters (click again to turn off)",
+        IrChromeBase::Portrait => "Portrait-friendly dual-band matrix protecting warm skin tones from magenta foliage (click again to turn off)",
+        IrChromeBase::BalancedRedIr => "Balanced red-IR dual-band matrix for vintage glass filter passbands (click again to turn off)",
+        IrChromeBase::HighRedLowBlue => "Dual-band matrix tuned for high-red, low-blue filter transmission (click again to turn off)",
+        IrChromeBase::Cooling80AE6 => {
+            "Full-spectrum + 80A cooling filter matrix separating foliage into deep crimson-magenta with cool cyan-blue E-6 sky (click again to turn off)"
+        }
+        IrChromeBase::Cooling80ANative => {
+            "Full-spectrum + 80A cooling filter matrix rendering warm coral-terracotta foliage against natural cerulean sky (click again to turn off)"
+        }
+    }
+}
+
+fn chrome_finish_tip(finish: IrChromeFinish) -> &'static str {
+    match finish {
+        IrChromeFinish::MatrixOnly => "Pure 3×3 linear sRGB matrix with no OkLCh hue refinement",
+        IrChromeFinish::ClassicE6 => "Rotate sunlit orange-red foliage into deep slide-film crimson while leaving sky and neutrals untouched",
+        IrChromeFinish::PortraitSafe => "Rotate saturated foliage toward crimson while preserving a clean hue gap around skin tones",
+        IrChromeFinish::CoralNative => "Subtle warm coral-rose foliage refinement tailored for 80A cooling filters",
+    }
+}
+
 fn chrome_base_row(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -55,7 +81,6 @@ fn chrome_base_row(
     let text_c = if active || prominent { t.text } else { t.text_label };
     let font = if prominent { t.semibold(12.0) } else { t.font(12.0) };
     let galley = one_line(p, label, font, text_c, (row_w - 14.0).max(16.0));
-    let elided = galley.elided;
     p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
     if resp.hovered()
         && !active
@@ -63,7 +88,7 @@ fn chrome_base_row(
     {
         app.hover_preview = Some(HoverPreview { label: format!("IR Chrome: {}", base.label()), settings: preview });
     }
-    let resp = if elided { resp.on_hover_text(label) } else { resp };
+    let resp = resp.on_hover_text(format!("{label}\n{}", crate::i18n::tr(chrome_base_tip(base))));
     if resp.clicked() {
         run(app, ui, "develop.irChromeLook", json!({"base": base.id(), "finish": current_finish.id(), "rolloff": current_rolloff}));
     }
@@ -96,10 +121,16 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         preview_only_dcp_notice(app, ui, id, is_raw, "irAeroPreviewOnly", &t);
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irAeroImportDcp", "Import DCP…", false).clicked() {
+            if text_button(ui, "irAeroImportDcp", "Import DCP…", false)
+                .on_hover_text(crate::i18n::tr("Import custom Chrome or 80A camera colour profiles (.dcp) from disk"))
+                .clicked()
+            {
                 let _ = app.run("file.importPresets", json!({}));
             }
-            if text_button(ui, "irAeroBrowseProfiles", "Browse Profiles", false).clicked() {
+            if text_button(ui, "irAeroBrowseProfiles", "Browse Profiles", false)
+                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
+                .clicked()
+            {
                 let _ = app.run("panel.profiles", json!({}));
             }
         });
@@ -148,7 +179,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     let more_id = egui::Id::unique("irChromeMoreBandsOpen");
     let more_open: bool = ui.data(|m| m.get_temp(more_id)).unwrap_or(false);
-    if flyout_row(ui, "irChromeMoreBands", "More Filter Bands", Icon::Sliders, more_open).clicked() {
+    if flyout_row(ui, "irChromeMoreBands", "More Filter Bands", Icon::Sliders, more_open)
+        .on_hover_text(crate::i18n::tr("Show or hide additional dual-band red/IR glass filter matrices"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(more_id, !more_open));
     }
     if more_open {
@@ -173,7 +207,8 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         ui.horizontal_wrapped(|ui| {
             for finish in IrChromeFinish::ALL {
                 let active = active_look.is_some_and(|(_, f, _)| f == finish);
-                let resp = text_button(ui, &format!("irChromeFinish:{}", finish.id()), finish.label(), active);
+                let resp = text_button(ui, &format!("irChromeFinish:{}", finish.id()), finish.label(), active)
+                    .on_hover_text(crate::i18n::tr(chrome_finish_tip(finish)));
                 if resp.hovered()
                     && !active
                     && let Ok(preview) = preview_chrome_look(d, target_base, finish, current_rolloff)
@@ -187,7 +222,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         });
         ui.add_space(4.0);
         let roll_active = active_look.map(|(_, _, r)| r).unwrap_or(current_rolloff);
-        let resp = text_button(ui, "irChromeRolloff", "Highlight Roll-off", roll_active);
+        let resp = text_button(ui, "irChromeRolloff", "Highlight Roll-off", roll_active).on_hover_text(crate::i18n::tr(
+            "Apply filmic upper-highlight and red-channel shoulder roll-off to prevent blown red foliage while keeping clouds neutral",
+        ));
         if resp.hovered()
             && let Ok(preview) = preview_chrome_look(d, target_base, current_finish, !roll_active)
         {
@@ -205,7 +242,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     let hsl_id = egui::Id::unique("irAeroHslOpen");
     let hsl_open: bool = ui.data(|m| m.get_temp(hsl_id)).unwrap_or(false);
-    if flyout_row(ui, "irAeroHsl", "Foliage & Sky HSL", Icon::Radial, hsl_open).clicked() {
+    if flyout_row(ui, "irAeroHsl", "Foliage & Sky HSL", Icon::Radial, hsl_open)
+        .on_hover_text(crate::i18n::tr("Fine-tune Hue, Saturation, and Luminance for Red, Orange, Yellow foliage and Blue sky"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(hsl_id, !hsl_open));
     }
     if hsl_open {
@@ -219,7 +259,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     let calib_id = egui::Id::unique("irAeroCalibOpen");
     let calib_open: bool = ui.data(|m| m.get_temp(calib_id)).unwrap_or(false);
-    if flyout_row(ui, "irAeroCalib", "Primary Calibration", Icon::Sliders, calib_open).clicked() {
+    if flyout_row(ui, "irAeroCalib", "Primary Calibration", Icon::Sliders, calib_open)
+        .on_hover_text(crate::i18n::tr("Adjust scene-linear Red, Green, and Blue primary hue and saturation"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(calib_id, !calib_open));
     }
     if calib_open {

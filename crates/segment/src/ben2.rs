@@ -671,7 +671,7 @@ impl Ben2 {
     }
 
     /// Segment the salient subject of an 8-bit RGB image (`w × h`), returning `512 × 512` logits
-    /// (`None` if no pixel exceeds `0.0`).
+    /// (`None` if no pixel exceeds `0.0` or when `BEN2` degenerates into whole-scene/landscape fill).
     pub fn segment_subject(&self, rgb: &[u8], w: usize, h: usize) -> Result<Option<Prediction>> {
         let pixels = mask::preprocess_imagenet(rgb, w, h, BEN2_INPUT)?;
         let tensor = Tensor::from_vec(pixels, (1, 3, BEN2_INPUT, BEN2_INPUT), &self.device)?;
@@ -685,11 +685,62 @@ impl Ben2 {
                 any_pos = true;
             }
         }
-        if !any_pos {
+        if !any_pos || is_degenerate_scene_mask(&logits, BEN2_MASK_SIDE) {
             return Ok(None);
         }
         Ok(Some(Prediction { logits, score: 0.95 }))
     }
+}
+
+/// Detects when dichotomous `BEN2` matting degenerates on a pure landscape/cityscape without an
+/// isolated foreground object (either filling `> 80 %` of the frame, or filling `> 50 %` of the
+/// frame while spanning `> 45 %` of the outer frame border across at least 3 of the 4 image edges).
+pub fn is_degenerate_scene_mask(logits: &[f32], side: usize) -> bool {
+    if side == 0 || logits.len() != side * side {
+        return true;
+    }
+    let total = (side * side) as f32;
+    let pos_count = logits.iter().filter(|&&v| v > 0.0).count();
+    let pos_frac = pos_count as f32 / total;
+    if pos_frac > 0.80 {
+        return true;
+    }
+    if pos_frac <= 0.50 {
+        return false;
+    }
+    let band = (side / 64).max(1);
+    let edge_area = (band * side) as f32;
+    let (mut top, mut bot, mut left, mut right, mut border_pos, mut border_tot) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for y in 0..side {
+        for x in 0..side {
+            let on_top = y < band;
+            let on_bot = y >= side - band;
+            let on_left = x < band;
+            let on_right = x >= side - band;
+            if !(on_top || on_bot || on_left || on_right) {
+                continue;
+            }
+            border_tot += 1;
+            if logits[y * side + x] > 0.0 {
+                border_pos += 1;
+                if on_top {
+                    top += 1;
+                }
+                if on_bot {
+                    bot += 1;
+                }
+                if on_left {
+                    left += 1;
+                }
+                if on_right {
+                    right += 1;
+                }
+            }
+        }
+    }
+    let border_frac = border_pos as f32 / (border_tot.max(1) as f32);
+    let heavy_edges = [top, bot, left, right].into_iter().filter(|&c| (c as f32 / edge_area) > 0.50).count();
+    border_frac > 0.45 && heavy_edges >= 3
 }
 
 #[cfg(test)]
@@ -719,5 +770,31 @@ mod tests {
         assert_eq!(idx.len(), 144 * 144);
         let max = *idx.iter().max().unwrap();
         assert_eq!(max, (2 * SWIN_WINDOW as u32 - 1).pow(2) - 1);
+    }
+
+    #[test]
+    fn degenerate_scene_mask_rejects_whole_frame_and_horizon_fills_but_keeps_subjects() {
+        let s = 64usize;
+        // Whole-frame fill (90% positive) -> degenerate
+        let whole: Vec<f32> = (0..(s * s)).map(|i| if i < s * s * 9 / 10 { 4.0 } else { -4.0 }).collect();
+        assert!(is_degenerate_scene_mask(&whole, s));
+
+        // Wide landscape lower-62% fill touching left, right, and bottom edges -> degenerate
+        let mut landscape = vec![-4.0f32; s * s];
+        for y in (s * 38 / 100)..s {
+            for x in 0..s {
+                landscape[y * s + x] = 4.0;
+            }
+        }
+        assert!(is_degenerate_scene_mask(&landscape, s));
+
+        // Large close-up portrait (58% area, centered horizontally, touching bottom edge only) -> valid subject
+        let mut portrait = vec![-4.0f32; s * s];
+        for y in (s * 15 / 100)..s {
+            for x in (s * 16 / 100)..(s * 84 / 100) {
+                portrait[y * s + x] = 4.0;
+            }
+        }
+        assert!(!is_degenerate_scene_mask(&portrait, s));
     }
 }

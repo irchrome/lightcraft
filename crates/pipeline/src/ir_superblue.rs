@@ -145,9 +145,12 @@ pub struct SuperBlueFoliageParams {
 
 // Keep in exact step with `ir_superblue_foliage` in `crates/gpu/src/wgsl/finish.wgsl`.
 const H_MID: f32 = 58.5 * PI / 180.0;
-const H_INNER: f32 = 43.5 * PI / 180.0;
-const H_OUTER: f32 = 70.5 * PI / 180.0;
+const H_NEG_INNER: f32 = 43.5 * PI / 180.0;
+const H_NEG_OUTER: f32 = 70.5 * PI / 180.0;
+const H_POS_INNER: f32 = 96.5 * PI / 180.0;
+const H_POS_OUTER: f32 = 119.5 * PI / 180.0;
 const H_REF: f32 = 60.0 * PI / 180.0;
+const H_VAR_MAX: f32 = 40.0 * PI / 180.0;
 const H_KEEP: f32 = 0.16;
 const C_HUE_LO: f32 = 0.005;
 const C_HUE_HI: f32 = 0.014;
@@ -199,7 +202,9 @@ pub fn apply_foliage_oklab(lab: [f32; 3], p: SuperBlueFoliageParams) -> [f32; 3]
         return lab;
     }
     let h = b.atan2(a);
-    let wh = 1.0 - smooth(H_INNER, H_OUTER, wrap_angle(h - H_MID).abs());
+    let dh = wrap_angle(h - H_MID);
+    let (h_inner, h_outer) = if dh >= 0.0 { (H_POS_INNER, H_POS_OUTER) } else { (H_NEG_INNER, H_NEG_OUTER) };
+    let wh = 1.0 - smooth(h_inner, h_outer, dh.abs());
     if wh <= 0.0 {
         return lab;
     }
@@ -212,7 +217,7 @@ pub fn apply_foliage_oklab(lab: [f32; 3], p: SuperBlueFoliageParams) -> [f32; 3]
     let w_sat = smooth(C_SAT_LO, C_SAT_HI, c) * w_cloud;
     let sat_gain = p.sat_boost * (1.0 - smooth(C_KNEE_LO, C_KNEE_HI, c));
     let c_tgt = c * (1.0 + w_sat * sat_gain);
-    let h_tgt = p.target_h + H_KEEP * wrap_angle(h - H_REF);
+    let h_tgt = p.target_h + H_KEEP * wrap_angle(h - H_REF).clamp(-H_VAR_MAX, H_VAR_MAX);
     let (sin_h, cos_h) = h_tgt.sin_cos();
     let a_out = a + w_blend * (c_tgt * cos_h - a);
     let b_out = b + w_blend * (c_tgt * sin_h - b);
@@ -501,6 +506,8 @@ mod tests {
             (0.65, 0.055, 76.0, "VividGold sunlit leaf"),
             (0.63, 0.066, 31.0, "CoralAzure warm leaf"),
             (0.65, 0.037, 95.0, "cool WB leaf"),
+            (0.58, 0.045, 138.0, "WB-picked + cooled chartreuse leaf"),
+            (0.54, 0.040, 152.0, "WB-picked + cooled green leaf"),
         ];
 
         for base in SuperBlueBase::ALL {
@@ -510,15 +517,15 @@ mod tests {
                 apply_superblue_look(&mut d, base, foliage).unwrap();
                 let p = active_foliage_params(&d).expect("active foliage params");
 
-                // Skies (cobalt & azure) and green edges (h=140) must remain completely untouched
+                // Skies (cobalt, azure, and cyan-teal >= 185°) must remain completely untouched
                 let (_, c_cobalt, h_cobalt) = run_lch(p, 0.55, 0.11, 265.0);
                 assert!((c_cobalt - 0.11).abs() < 1e-4 && wrap_deg(h_cobalt as f64 - 265.0).abs() < 0.1, "{base:?}/{foliage:?} cobalt sky shifted");
 
                 let (_, c_azure, h_azure) = run_lch(p, 0.69, 0.12, 208.0);
                 assert!((c_azure - 0.12).abs() < 1e-4 && wrap_deg(h_azure as f64 - 208.0).abs() < 0.1, "{base:?}/{foliage:?} azure sky shifted");
 
-                let (_, c_edge, h_edge) = run_lch(p, 0.70, 0.03, 140.0);
-                assert!((c_edge - 0.03).abs() < 1e-4 && wrap_deg(h_edge as f64 - 140.0).abs() < 0.1, "{base:?}/{foliage:?} green edge shifted");
+                let (_, c_cyan, h_cyan) = run_lch(p, 0.70, 0.08, 185.0);
+                assert!((c_cyan - 0.08).abs() < 1e-4 && wrap_deg(h_cyan as f64 - 185.0).abs() < 0.1, "{base:?}/{foliage:?} cyan sky shifted");
 
                 // Near-neutral warm tones (skin/legs/stone C=0.008) must not amplify
                 let (_, c_leg, _) = run_lch(p, 0.50, 0.008, 95.0);

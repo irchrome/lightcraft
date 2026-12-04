@@ -14,6 +14,27 @@ use super::edit::{control, sub_title};
 
 const CATEGORIES: [&str; 5] = ["All", "Film", "Contrast", "Soft", "Tech"];
 
+fn mono_category_tip(cat: &str) -> &'static str {
+    match cat {
+        "Film" => "Show classic silver-halide emulsion curves with balanced grain and tonal response",
+        "Contrast" => "Show high-contrast dramatic monochrome presets for deep blacks and bright infrared foliage",
+        "Soft" => "Show low-contrast, lifted-shadow, and atmospheric monochrome presets",
+        "Tech" => "Show fine-grained, extended-latitude technical and architectural monochrome presets",
+        _ => "Show all 29 monochrome film presets",
+    }
+}
+
+fn mono_toner_tip(toner: MonoToner) -> &'static str {
+    match toner {
+        MonoToner::None => "Pure neutral black-and-white tones without split print tinting",
+        MonoToner::Sepia => "Warm classic brown-amber darkroom sepia toning across midtones and shadows",
+        MonoToner::WarmSilver => "Subtle warm-tone silver-gelatin fibre paper warmth",
+        MonoToner::Selenium => "Cool plum-violet shadow depth with crisp neutral highlights",
+        MonoToner::Platinum => "Smooth neutral-warm platinum-palladium tonal tint",
+        MonoToner::Cyanotype => "Prussian-blue iron-salt print toning",
+    }
+}
+
 fn preset_matches(d: &DevelopSettings, s: &MonoPresetSpec) -> bool {
     let eq = |a: f64, b: f64| (a - b).abs() < 0.15;
     d.treatment == Treatment::Bw
@@ -48,7 +69,6 @@ fn preset_row(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, spec: &
     p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, if active { t.accent } else { t.button_border }), StrokeKind::Inside);
     let text_c = if active { t.text } else { t.text_label };
     let galley = one_line(p, crate::i18n::tr(spec.name), t.font(12.0), text_c, (row_w - 58.0).max(16.0));
-    let elided = galley.elided;
     p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
     let cat_text = crate::i18n::tr(spec.category);
     p.text(pos2(r.right() - 7.0, r.center().y), egui::Align2::RIGHT_CENTER, cat_text, t.font(10.5), t.text_dim);
@@ -60,11 +80,7 @@ fn preset_row(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, spec: &
         }
         app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Mono Film: {}", crate::i18n::tr(spec.name)), settings: s });
     }
-    let tip = if elided {
-        format!("{}\n{}", crate::i18n::tr(spec.name), crate::i18n::tr(spec.description))
-    } else {
-        crate::i18n::tr(spec.description).to_string()
-    };
+    let tip = format!("{}\n{}", crate::i18n::tr(spec.name), crate::i18n::tr(spec.description));
     let resp = resp.on_hover_text(tip);
     if resp.clicked()
         && let Err(e) = app.run("mono.applyLook", json!({"id": spec.id}))
@@ -84,7 +100,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, id_prefix
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal_wrapped(|ui| {
             for cat in CATEGORIES {
-                if text_button(ui, &format!("{id_prefix}Cat:{cat}"), cat, selected_cat == cat).clicked() {
+                if text_button(ui, &format!("{id_prefix}Cat:{cat}"), cat, selected_cat == cat)
+                    .on_hover_text(crate::i18n::tr(mono_category_tip(cat)))
+                    .clicked()
+                {
                     ui.data_mut(|m| m.insert_temp(cat_key, cat.to_string()));
                 }
             }
@@ -112,6 +131,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, id_prefix
                 }
             });
         name_combo(&combo.response, crate::i18n::tr("Base Gamma"));
+        combo.response.on_hover_text(crate::i18n::tr("Choose the base monochrome tone-response gamma curve before film toe and shoulder shaping"));
         if let Some(g) = next_gamma
             && let Err(e) = app.run("mono.setFilm", json!({"gamma": g.as_str()}))
         {
@@ -122,7 +142,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, id_prefix
         ui.label(RichText::new(crate::i18n::tr("Print Toner")).font(t.semibold(11.5)).color(t.text_dim));
         ui.horizontal_wrapped(|ui| {
             for toner in MonoToner::ALL {
-                if text_button(ui, &format!("{id_prefix}Toner:{}", toner.as_str()), toner.label(), d.mono.toner == toner).clicked()
+                if text_button(ui, &format!("{id_prefix}Toner:{}", toner.as_str()), toner.label(), d.mono.toner == toner)
+                    .on_hover_text(crate::i18n::tr(mono_toner_tip(toner)))
+                    .clicked()
                     && let Err(e) = app.run("mono.setFilm", json!({"toner": toner.as_str()}))
                 {
                     app.toast(ui.ctx(), e);

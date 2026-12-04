@@ -36,6 +36,21 @@ pub(crate) fn reset_swap_preview(s: &mut DevelopSettings) {
     s.ir_mix = None;
 }
 
+fn mix_family_tip(spec: &HubIrMixSpec) -> String {
+    let fam = match spec.family {
+        "swap" => crate::i18n::tr("Neutral-preserving sRGB false-colour channel swap"),
+        "swap-variant" => crate::i18n::tr("Neutral-preserving sRGB partial or cyclic swap variation"),
+        "creative" => crate::i18n::tr("Neutral-preserving creative false-colour infrared matrix"),
+        "fit" => crate::i18n::tr("Neutral-preserving fitted foliage-and-sky infrared matrix"),
+        "mono" => crate::i18n::tr("Neutral-preserving infrared monochrome channel mix"),
+        "chrome" => crate::i18n::tr("Neutral-preserving dual-band infrared colour matrix (no R↔B swap)"),
+        _ => crate::i18n::tr("Neutral-preserving sRGB 3×3 infrared channel mix"),
+    };
+    let bands: Vec<&str> = spec.filters.iter().copied().filter(|f| f.chars().all(|c| c.is_ascii_digit())).collect();
+    let toggle = crate::i18n::tr("Click to apply; click again when active to return to the base mixer.");
+    if bands.is_empty() { format!("{}\n{fam}. {toggle}", spec.name) } else { format!("{}\n{fam} ({} nm). {toggle}", spec.name, bands.join(" / ")) }
+}
+
 /// The sRGB swap, a toggle for the other infrared mixes, and those mixes when open (state per session). The IR mix
 /// that is on is drawn selected: clicking it again turns it off, clicking another replaces it.
 pub fn buttons(app: &mut LightcraftApp, ui: &mut Ui) {
@@ -43,10 +58,16 @@ pub fn buttons(app: &mut LightcraftApp, ui: &mut Ui) {
     let open: bool = ui.data(|m| m.get_temp(open_id)).unwrap_or(false);
     let on = app.session.active().and_then(|id| app.session.develop_of(id)).and_then(|d| active_hub_ir_mix(&d));
     ui.horizontal_wrapped(|ui| {
-        if text_button(ui, "mixerSwapRBsRGB", "Swap Red and Blue (sRGB)", on.is_some_and(|s| s.ir_mix_id == Some("swapRB"))).clicked() {
+        if text_button(ui, "mixerSwapRBsRGB", "Swap Red and Blue (sRGB)", on.is_some_and(|s| s.ir_mix_id == Some("swapRB")))
+            .on_hover_text(crate::i18n::tr("Swap Red and Blue between sRGB primaries for classic false-colour infrared (click again to turn off)"))
+            .clicked()
+        {
             run(app, ui, "develop.mixerSwapRBsRGB", json!({}));
         }
-        if text_button(ui, "irMixes", "More IR mixes", open).clicked() {
+        if text_button(ui, "irMixes", "More IR mixes", open)
+            .on_hover_text(crate::i18n::tr("Show or hide additional sRGB infrared channel permutations and partial swaps"))
+            .clicked()
+        {
             ui.data_mut(|m| m.insert_temp(open_id, !open));
         }
     });
@@ -58,7 +79,20 @@ pub fn buttons(app: &mut LightcraftApp, ui: &mut Ui) {
                 if mix == IrMix::SwapRB {
                     continue;
                 }
-                if text_button(ui, &format!("irMix:{id}"), label, on.is_some_and(|s| s.ir_mix_id == Some(id))).clicked() {
+                let tip = match mix {
+                    IrMix::SwapRB => "Swap Red and Blue between sRGB primaries",
+                    IrMix::SwapRG => "Swap Red and Green between sRGB primaries (click again to turn off)",
+                    IrMix::SwapGB => "Swap Green and Blue between sRGB primaries (click again to turn off)",
+                    IrMix::RotateRGB => "Cycle Red → Green → Blue between sRGB primaries (click again to turn off)",
+                    IrMix::RotateRBG => "Cycle Red → Blue → Green between sRGB primaries (click again to turn off)",
+                    IrMix::SwapRB70 => "70 % Red ↔ Blue sRGB swap for softer pastel foliage and sky (click again to turn off)",
+                    IrMix::SwapRB30 => "30 % Red ↔ Blue sRGB swap keeping warm rust-red foliage (click again to turn off)",
+                    IrMix::MonoRed => "Monochrome mix from the infrared-carrying Red channel (click again to turn off)",
+                };
+                if text_button(ui, &format!("irMix:{id}"), label, on.is_some_and(|s| s.ir_mix_id == Some(id)))
+                    .on_hover_text(crate::i18n::tr(tip))
+                    .clicked()
+                {
                     run(app, ui, "develop.mixerIrMix", json!({"mix": id}));
                 }
             }
@@ -83,7 +117,6 @@ pub(crate) fn mix_row(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings,
     p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, if active { t.accent } else { t.button_border }), StrokeKind::Inside);
     let text_c = if active { t.text } else { t.text_label };
     let galley = one_line(p, spec.name, t.font(12.0), text_c, (row_w - 14.0).max(16.0));
-    let elided = galley.elided;
     p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
     if resp.hovered() && !active {
         let mut s = d.clone();
@@ -94,7 +127,7 @@ pub(crate) fn mix_row(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings,
             app.hover_preview = Some(HoverPreview { label: format!("IR Mix: {}", spec.name), settings: s });
         }
     }
-    let resp = if elided { resp.on_hover_text(spec.name) } else { resp };
+    let resp = resp.on_hover_text(mix_family_tip(spec));
     if resp.clicked() {
         run(app, ui, "develop.mixerIrMix", json!({"mix": spec.ir_mix_id.unwrap_or(spec.id)}));
     }

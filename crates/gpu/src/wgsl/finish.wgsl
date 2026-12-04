@@ -281,9 +281,10 @@ fn ir_superblue_foliage(rgb: vec3<f32>) -> vec3<f32> {
     }
     let h = atan2(b, a);
     let h_mid = 58.5 * PI / 180.0;
-    let h_inner = 43.5 * PI / 180.0;
-    let h_outer = 70.5 * PI / 180.0;
-    let wh = 1.0 - sstep(h_inner, h_outer, abs(wrap_angle(h - h_mid)));
+    let dh = wrap_angle(h - h_mid);
+    let h_inner = select(43.5 * PI / 180.0, 96.5 * PI / 180.0, dh >= 0.0);
+    let h_outer = select(70.5 * PI / 180.0, 119.5 * PI / 180.0, dh >= 0.0);
+    let wh = 1.0 - sstep(h_inner, h_outer, abs(dh));
     if (wh <= 0.0) {
         return rgb;
     }
@@ -297,7 +298,8 @@ fn ir_superblue_foliage(rgb: vec3<f32>) -> vec3<f32> {
     let sat_gain = pf(F_IR_SB_SAT) * (1.0 - sstep(0.06, 0.16, c));
     let c_tgt = c * (1.0 + w_sat * sat_gain);
     let h_ref = 60.0 * PI / 180.0;
-    let h_tgt = pf(F_IR_SB_H) + 0.16 * wrap_angle(h - h_ref);
+    let h_var_max = 40.0 * PI / 180.0;
+    let h_tgt = pf(F_IR_SB_H) + 0.16 * clamp(wrap_angle(h - h_ref), -h_var_max, h_var_max);
     let a_out = a + w_blend * (c_tgt * cos(h_tgt) - a);
     let b_out = b + w_blend * (c_tgt * sin(h_tgt) - b);
     let l_out = max(l + w_blend * w_sat * pf(F_IR_SB_DL), 0.0);

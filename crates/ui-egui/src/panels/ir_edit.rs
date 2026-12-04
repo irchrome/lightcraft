@@ -34,9 +34,39 @@ pub(super) fn is_chrome_profile(pid: &str, name: &str) -> bool {
     p.contains("chrome") || p.contains("aero") || p.contains("80a") || n.contains("chrome") || n.contains("aero") || n.contains("80a")
 }
 
+fn ir_section_tip(id: &str) -> &'static str {
+    match id {
+        "monoDebayer" => "Monochrome sensor debayering, 2×2 phase equalization, defect repair, and monochrome film looks (⌥-click for Solo Mode)",
+        "irFalseColor" => {
+            "550–850 nm false-colour infrared workflow: camera profile, wide IR white balance, and sRGB channel swaps (⌥-click for Solo Mode)"
+        }
+        "irMono" => "High-contrast infrared monochrome mixes, monochrome film curves, print toners, and tone controls (⌥-click for Solo Mode)",
+        "irAerochrome" => {
+            "Dual-band IR Chrome (Classic E-6) and 80A cooling filter looks with zero R↔B swap, neutral WB anchor, and highlight roll-off (⌥-click for Solo Mode)"
+        }
+        "irSuperBlue" => {
+            "Dual-band SuperBlue sky base matrices, OkLab foliage colour palette, and subtractive monochrome mixes (⌥-click for Solo Mode)"
+        }
+        _ => "Click to expand or collapse section (⌥-click for Solo Mode)",
+    }
+}
+
+fn family_filter_tip(key: &str) -> &'static str {
+    match key {
+        "all" => "Show all clean-room false-colour infrared channel mixes",
+        "swap" => "Show full channel swaps and primary false-colour infrared mixes",
+        "swap-variant" => "Show partial, cyclic, and minus-blue channel swap variations",
+        "creative" => "Show stylized two-strip and creative false-colour infrared mixes",
+        "fit" => "Show calibrated foliage-and-sky fitted 3×3 infrared matrices",
+        "builtin" => "Show core built-in sRGB channel permutations and partial swaps",
+        _ => "Filter infrared channel mixes by family",
+    }
+}
+
 fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui)) {
     let open = app.ui.section_open(id);
     let (resp, _) = section_header(ui, id, title, open, None);
+    let resp = resp.on_hover_text(crate::i18n::tr(ir_section_tip(id)));
     if resp.clicked() {
         let solo = ui.input(|i| i.modifiers.alt);
         if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
@@ -60,10 +90,36 @@ fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str,
     divider(ui);
 }
 
-pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
-    if develops_raw && !is_dcp_id(&d.profile.id) {
+pub(crate) fn ir_wb_sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    use lightcraft_develop::controls;
+    use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+
+    let perm = active_channel_permutation(d);
+    if perm == [0, 1, 2] {
         control(app, ui, d, "wb.irTemp", true);
         control(app, ui, d, "wb.irTint", true);
+        return;
+    }
+    let (disp_t, disp_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+    if let Some(spec_t) = controls::find("wb.irTemp") {
+        let out_t = crate::widgets::slider(ui, spec_t, disp_t, true, None);
+        apply_slider_out(app, spec_t, out_t, |app, v| {
+            let (ir_t, ir_ti) = ir_wb_from_display(v, disp_ti, perm);
+            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+        });
+    }
+    if let Some(spec_ti) = controls::find("wb.irTint") {
+        let out_ti = crate::widgets::slider(ui, spec_ti, disp_ti, true, None);
+        apply_slider_out(app, spec_ti, out_ti, |app, v| {
+            let (ir_t, ir_ti) = ir_wb_from_display(disp_t, v, perm);
+            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+        });
+    }
+}
+
+pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
+    if develops_raw && !is_dcp_id(&d.profile.id) {
+        ir_wb_sliders(app, ui, d);
     } else if raw_kelvin {
         control(app, ui, d, "wb.temp", true);
         control(app, ui, d, "wb.tint", true);
@@ -112,7 +168,10 @@ pub(super) fn picker_bar_with_wb_tip(
                     app.toast(ui.ctx(), e);
                 }
             }
-            if text_button(ui, reset_id, "Reset", false).clicked() {
+            if text_button(ui, reset_id, "Reset", false)
+                .on_hover_text(crate::i18n::tr("Reset the Channel Mixer and active infrared mix back to neutral identity"))
+                .clicked()
+            {
                 let _ = app.run("develop.resetSection", json!({"section": reset_section}));
             }
         });
@@ -145,8 +204,9 @@ fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
     } else {
         t.button
     };
+    let border = if active { t.accent } else { t.button_border };
     let p = ui.painter();
-    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, border), StrokeKind::Inside);
     let galley = one_line(p, label, t.semibold(12.0), t.text, (row_w - 14.0).max(16.0));
     p.galley(r.center() - galley.size() / 2.0, galley, t.text);
     if resp.hovered()
@@ -161,6 +221,9 @@ fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
             app.hover_preview = Some(HoverPreview { label: format!("IR Mix: {}", spec.name), settings: s });
         }
     }
+    let resp = resp.on_hover_text(crate::i18n::tr(
+        "Swap Red and Blue between sRGB primaries for classic false-colour infrared (turns amber sky azure while keeping white neutral; click again to turn off)",
+    ));
     if resp.clicked() {
         run(app, ui, "develop.mixerSwapRBsRGB", json!({}));
     }
@@ -207,10 +270,16 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         preview_only_dcp_notice(app, ui, id, is_raw, "irFcPreviewOnly", &t);
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irFcImportDcp", "Import DCP…", false).clicked() {
+            if text_button(ui, "irFcImportDcp", "Import DCP…", false)
+                .on_hover_text(crate::i18n::tr("Import custom camera colour profiles (.dcp) or 3D LUTs from disk"))
+                .clicked()
+            {
                 let _ = app.run("file.importPresets", json!({}));
             }
-            if text_button(ui, "irFcBrowseProfiles", "Browse Profiles", false).clicked() {
+            if text_button(ui, "irFcBrowseProfiles", "Browse Profiles", false)
+                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
+                .clicked()
+            {
                 let _ = app.run("panel.profiles", json!({}));
             }
         });
@@ -236,7 +305,10 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for (key, label) in FALSE_COLOR_FAMILIES {
-                if text_button(ui, &format!("irFcFilter:{key}"), label, selected == *key).clicked() {
+                if text_button(ui, &format!("irFcFilter:{key}"), label, selected == *key)
+                    .on_hover_text(crate::i18n::tr(family_filter_tip(key)))
+                    .clicked()
+                {
                     ui.data_mut(|m| m.insert_temp(fam_id, *key));
                 }
             }
@@ -312,7 +384,6 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
     p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, if active { t.accent } else { t.button_border }), StrokeKind::Inside);
     let text_c = if active { t.text } else { t.text_label };
     let galley = one_line(p, &shown, t.font(12.0), text_c, (row_w - 14.0).max(16.0));
-    let elided = galley.elided;
     p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
     if resp.hovered() && !active {
         let mut s = d.clone();
@@ -326,7 +397,12 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
         }
         app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(pid, label)), settings: s });
     }
-    let resp = if elided { resp.on_hover_text(shown) } else { resp };
+    let profile_tip = if pid == "lc.color" {
+        crate::i18n::tr("Standard camera colour with wide-range DCP-free infrared white balance").to_string()
+    } else {
+        format!("{shown}\n{}", crate::i18n::tr("Imported camera colour profile (.dcp); unlocks Kelvin white balance calibrated for this camera"))
+    };
+    let resp = resp.on_hover_text(profile_tip);
     if resp.clicked()
         && !active
         && let Err(e) = app.run("develop.profile", json!({"id": pid}))

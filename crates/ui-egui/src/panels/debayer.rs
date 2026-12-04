@@ -14,6 +14,32 @@ use crate::widgets::{divider, flyout_row, register, text_button};
 
 use super::edit::{control, sub_title};
 
+fn debayer_mode_tip(mode: DebayerMode) -> &'static str {
+    match mode {
+        DebayerMode::Auto => {
+            "Automatic: colour demosaic for standard Bayer/X-Trans RAWs, or Mono Raw when a native monochrome sensor or saved camera rule matches"
+        }
+        DebayerMode::MonoRaw => "Read every sensor photosite 1:1 as monochrome luminance without colour demosaicing",
+        DebayerMode::MonoEqualized => "Read photosites 1:1 and equalize 2×2 sub-grid gains to remove microlens or stripped-CFA checkerboard",
+        DebayerMode::MonoSuperpixel => {
+            "Bin each 2×2 photosite quad into one monochrome pixel for half resolution, lower noise, and zero checkerboard"
+        }
+        DebayerMode::MonoChannelR => "Extract only red-filtered photosites and interpolate monochrome luminance from same-channel neighbours",
+        DebayerMode::MonoChannelG => "Extract only green-filtered photosites and interpolate monochrome luminance from same-channel neighbours",
+        DebayerMode::MonoChannelB => "Extract only blue-filtered photosites and interpolate monochrome luminance from same-channel neighbours",
+        DebayerMode::ColorAhd => "Force adaptive homogeneity-directed colour demosaicing (useful for A/B comparison on converted sensors)",
+        DebayerMode::ColorBilinear => "Force fast bilinear colour demosaicing",
+    }
+}
+
+fn equalize_method_tip(eq: EqualizeMethod) -> &'static str {
+    match eq {
+        EqualizeMethod::Off => "Disable automatic 2×2 sub-grid phase equalization",
+        EqualizeMethod::Global => "Apply one global 4-phase gain estimated from smooth regions across the frame",
+        EqualizeMethod::Adaptive => "Fit a 2D optical surface plus local tile residuals to compensate radial microlens and corner shading",
+    }
+}
+
 fn set_debayer(app: &mut LightcraftApp, ui: &egui::Ui, params: serde_json::Value) {
     if let Err(e) = app.run("debayer.set", params) {
         app.toast(ui.ctx(), e);
@@ -34,7 +60,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 ui.add(egui::Label::new(RichText::new(cam).font(t.font(12.0)).color(t.text_dim)).truncate());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if text_button(ui, "debayerReset", "Reset", !d.debayer.is_default()).clicked() {
+                if text_button(ui, "debayerReset", "Reset", !d.debayer.is_default())
+                    .on_hover_text(crate::i18n::tr("Reset debayer mode, phase equalization, and sensor repair settings to defaults"))
+                    .clicked()
+                {
                     let _ = app.run("develop.resetSection", json!({"section": "debayer"}));
                 }
             });
@@ -50,7 +79,10 @@ pub fn section_body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if text_button(ui, "editMonoDebayerReset", "Reset Debayer", !d.debayer.is_default()).clicked() {
+                if text_button(ui, "editMonoDebayerReset", "Reset Debayer", !d.debayer.is_default())
+                    .on_hover_text(crate::i18n::tr("Reset debayer mode, phase equalization, and sensor repair settings to defaults"))
+                    .clicked()
+                {
                     let _ = app.run("develop.resetSection", json!({"section": "debayer"}));
                 }
             });
@@ -105,20 +137,29 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
             let serial_key = egui::Id::unique(("debayerMatchSerial", mono_id_prefix));
             let mut serial_only: bool = ui.data(|m| m.get_temp(serial_key)).unwrap_or(false);
             if !p.meta.serial_number.trim().is_empty() {
-                let r = ui.checkbox(&mut serial_only, crate::i18n::tr("Match Serial Number"));
+                let r = ui
+                    .checkbox(&mut serial_only, crate::i18n::tr("Match Serial Number"))
+                    .on_hover_text(crate::i18n::tr("Bind the saved debayer rule only to this specific camera body serial number"));
                 register(ui, "check:debayerMatchSerial", r.rect);
                 if r.changed() {
                     ui.data_mut(|m| m.insert_temp(serial_key, serial_only));
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if text_button(ui, "debayerRememberCamera", "Remember for Camera", rule.is_some()).clicked() {
+                if text_button(ui, "debayerRememberCamera", "Remember for Camera", rule.is_some())
+                    .on_hover_text(crate::i18n::tr("Save the current debayer settings as the automatic default for photos from this camera"))
+                    .clicked()
+                {
                     match app.run("debayer.setCameraDefault", json!({"serialOnly": serial_only})) {
                         Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Saved camera debayer rule")),
                         Err(e) => app.toast(ui.ctx(), e),
                     }
                 }
-                if rule.is_some() && text_button(ui, "debayerClearCamera", "Clear Rule", false).clicked() {
+                if rule.is_some()
+                    && text_button(ui, "debayerClearCamera", "Clear Rule", false)
+                        .on_hover_text(crate::i18n::tr("Remove the saved automatic debayer rule for this camera"))
+                        .clicked()
+                {
                     let _ = app.run("debayer.clearCameraDefault", json!({}));
                 }
             });
@@ -141,7 +182,10 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
         ui.horizontal_wrapped(|ui| {
             for mode in DebayerMode::ALL {
                 let label = if mode == DebayerMode::Auto && rule.is_some() { "Auto (Rule)" } else { mode.label() };
-                if text_button(ui, &format!("debayerMode:{}", mode.as_str()), label, d.debayer.mode == mode).clicked() {
+                if text_button(ui, &format!("debayerMode:{}", mode.as_str()), label, d.debayer.mode == mode)
+                    .on_hover_text(crate::i18n::tr(debayer_mode_tip(mode)))
+                    .clicked()
+                {
                     set_debayer(app, ui, json!({"mode": mode.as_str()}));
                 }
             }
@@ -153,7 +197,10 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             for eq in EqualizeMethod::ALL {
-                if text_button(ui, &format!("debayerEq:{}", eq.as_str()), eq.label(), eff.equalize == eq).clicked() {
+                if text_button(ui, &format!("debayerEq:{}", eq.as_str()), eq.label(), eff.equalize == eq)
+                    .on_hover_text(crate::i18n::tr(equalize_method_tip(eq)))
+                    .clicked()
+                {
                     set_debayer(app, ui, json!({"equalize": eq.as_str()}));
                 }
             }
@@ -163,21 +210,27 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
 
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         let mut hot = d.debayer.mono_hot_pixels;
-        let r_hot = ui.checkbox(&mut hot, crate::i18n::tr("Hot Pixels (Mono)"));
+        let r_hot = ui
+            .checkbox(&mut hot, crate::i18n::tr("Hot Pixels (Mono)"))
+            .on_hover_text(crate::i18n::tr("Detect and replace isolated bright hot pixels during monochrome raw readout"));
         register(ui, "check:debayerHotPixels", r_hot.rect);
         if r_hot.changed() {
             set_debayer(app, ui, json!({"hotPixels": hot}));
         }
 
         let mut dead = d.debayer.mono_dead_pixels;
-        let r_dead = ui.checkbox(&mut dead, crate::i18n::tr("Dead Pixels (Mono)"));
+        let r_dead = ui
+            .checkbox(&mut dead, crate::i18n::tr("Dead Pixels (Mono)"))
+            .on_hover_text(crate::i18n::tr("Detect and replace isolated dark or dead photosites from stripped-sensor conversion"));
         register(ui, "check:debayerDeadPixels", r_dead.rect);
         if r_dead.changed() {
             set_debayer(app, ui, json!({"deadPixels": dead}));
         }
 
         let mut meter = d.debayer.auto_meter;
-        let r_meter = ui.checkbox(&mut meter, crate::i18n::tr("Auto Meter (p99)"));
+        let r_meter = ui
+            .checkbox(&mut meter, crate::i18n::tr("Auto Meter (p99)"))
+            .on_hover_text(crate::i18n::tr("Normalize monochrome raw exposure using the 99th-percentile highlight level"));
         register(ui, "check:debayerAutoMeter", r_meter.rect);
         if r_meter.changed() {
             set_debayer(app, ui, json!({"autoMeter": meter}));
@@ -186,7 +239,10 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
 
     let gains_id = egui::Id::unique(("debayerPhaseGainsOpen", mono_id_prefix));
     let gains_open: bool = ui.data(|m| m.get_temp(gains_id)).unwrap_or(false);
-    if flyout_row(ui, "debayerPhaseGains", "Manual Phase Gains", Icon::Sliders, gains_open).clicked() {
+    if flyout_row(ui, "debayerPhaseGains", "Manual Phase Gains", Icon::Sliders, gains_open)
+        .on_hover_text(crate::i18n::tr("Manually trim multiplicative gains for each of the four (row%2, col%2) sensor phases"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(gains_id, !gains_open));
     }
     if gains_open {

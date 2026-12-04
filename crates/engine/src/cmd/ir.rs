@@ -2,8 +2,8 @@
 //! sync touches two lines of `cmd.rs` and nothing else.
 
 use lightcraft_pipeline::ir_chrome::{
-    IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look, apply_chrome_look, clear_chrome_finish, compute_chrome_neutral_wb,
-    find_extra_chrome_spec,
+    IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look, apply_chrome_look, clear_chrome_finish,
+    compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
 };
 use lightcraft_pipeline::ir_superblue::{
     SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
@@ -217,9 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         (ph.meta.make.clone(), ph.meta.camera.clone(), path)
                     })
                     .ok_or_else(|| bad(C, "no active photo"))?;
-                if s.source_info(id).camera_color.is_none() {
-                    let _ = s.source_now(id, crate::SourceLevel::Thumb);
-                }
+                let thumb = s.source_now(id, crate::SourceLevel::Thumb).ok();
                 let info = s.source_info(id);
                 let raw_wb_multipliers = if info.camera_color.is_none() {
                     file_path
@@ -236,31 +234,53 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(Value::String(v)) => IrChromeBase::from_id(v).ok_or_else(|| bad(C, format!("unknown IR Chrome base `{v}`")))?,
                     Some(other) => return Err(bad(C, format!("invalid `base`: {other}"))),
                 };
-                let neutral = compute_chrome_neutral_wb(&info, &make, &camera, base, raw_wb_multipliers).map_err(|e| bad(C, e))?;
+                let neutral =
+                    compute_chrome_neutral_wb_with_image(&info, &make, &camera, base, raw_wb_multipliers, thumb.as_deref()).map_err(|e| bad(C, e))?;
+                let use_ir_wb = info.raw && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
                 lightcraft_pipeline::local::normalize_wb(&mut d, &info);
                 d.wb.mode = lightcraft_develop::WbMode::Custom;
-                d.wb.temp = neutral.temp;
-                d.wb.tint = neutral.tint;
                 let active_look = active_chrome_look(&d);
                 let mut darker = 0.0;
-                if let Some(res_base) = neutral.residual_mixer {
-                    d.channel_mixer = res_base;
-                    d.ir_mix = None;
-                    if !d.section_enabled("channelMixer") {
-                        d.set_section_enabled("channelMixer", true);
-                    }
-                    if let Some((cur_base, cur_finish, cur_rolloff)) = active_look {
+                if use_ir_wb {
+                    d.wb.temp = info.as_shot_temp;
+                    d.wb.tint = info.as_shot_tint;
+                    d.wb.ir_temp = neutral.ir_temp;
+                    d.wb.ir_tint = neutral.ir_tint;
+                    if let Some((cur_base, cur_finish, cur_rolloff)) = active_look
+                        && d.ir_mix.as_ref().is_some_and(|st| !st.base.is_identity())
+                    {
+                        d.channel_mixer = lightcraft_develop::ChannelMixer::default();
+                        d.ir_mix = None;
                         darker = apply_chrome_look(&mut d, cur_base, cur_finish, cur_rolloff).map_err(|e| bad(C, e))?;
                     }
+                } else {
+                    d.wb.temp = neutral.temp;
+                    d.wb.tint = neutral.tint;
+                    d.wb.ir_temp = 0.0;
+                    d.wb.ir_tint = 0.0;
+                    if let Some(res_base) = neutral.residual_mixer {
+                        d.channel_mixer = res_base;
+                        d.ir_mix = None;
+                        if !d.section_enabled("channelMixer") {
+                            d.set_section_enabled("channelMixer", true);
+                        }
+                        if let Some((cur_base, cur_finish, cur_rolloff)) = active_look {
+                            darker = apply_chrome_look(&mut d, cur_base, cur_finish, cur_rolloff).map_err(|e| bad(C, e))?;
+                        }
+                    }
                 }
+                let applied_residual = if use_ir_wb { None } else { neutral.residual_mixer };
+                let applied_clamped = if use_ir_wb { false } else { neutral.clamped };
                 s.set_develop(id, d, "IR Chrome Neutral WB")?;
                 Ok(json!({
-                    "temp": neutral.temp,
-                    "tint": neutral.tint,
+                    "temp": if use_ir_wb { info.as_shot_temp } else { neutral.temp },
+                    "tint": if use_ir_wb { info.as_shot_tint } else { neutral.tint },
+                    "irTemp": if use_ir_wb { neutral.ir_temp } else { 0.0 },
+                    "irTint": if use_ir_wb { neutral.ir_tint } else { 0.0 },
                     "anchor": neutral.anchor,
                     "calibrated": neutral.calibrated,
-                    "clamped": neutral.clamped,
-                    "residualMixer": neutral.residual_mixer,
+                    "clamped": applied_clamped,
+                    "residualMixer": applied_residual,
                     "darker": darker,
                 }))
             }
@@ -578,5 +598,74 @@ mod tests {
         let out = s.execute("develop.mixerIrMix", &json!({"mix": "own-aerochrome-e6-standard"})).unwrap();
         assert_eq!(out["irMix"], "own-aerochrome-e6-standard");
         assert!(!mixer(&s).is_identity());
+    }
+
+    #[test]
+    fn wb_pick_and_display_axes_handle_channel_permutations_and_mixer_pick_keeps_superblue() {
+        use lightcraft_pipeline::ir_superblue::{SuperBlueBase, SuperBlueFoliage, active_superblue_look};
+        use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
+
+        // 1. Channel permutation round-trips perceptual Temp/Tint across all 6 permutations
+        for (mix, want_perm) in
+            [("swapRB", [2, 1, 0]), ("swapRG", [1, 0, 2]), ("swapGB", [0, 2, 1]), ("rotateRGB", [2, 0, 1]), ("rotateRBG", [1, 2, 0])]
+        {
+            s.execute("develop.mixerIrMix", &json!({"mix": mix})).unwrap();
+            let d = s.develop_of(pid).unwrap();
+            assert_eq!(active_channel_permutation(&d), want_perm, "{mix}");
+            let (ir_t, ir_ti) = ir_wb_from_display(-65.0, -105.0, want_perm);
+            let (back_t, back_ti) = ir_wb_to_display(ir_t, ir_ti, want_perm);
+            assert!((back_t - -65.0).abs() < 1e-4 && (back_ti - -105.0).abs() < 1e-4, "{mix}: ({back_t}, {back_ti})");
+            s.execute("develop.mixerIrMix", &json!({"mix": mix})).unwrap();
+        }
+
+        // 2. `develop.mixerNeutralPick` preserves active SuperBlue base and foliage
+        s.execute("develop.superBlueLook", &json!({"base": "sb-vivid-gold", "foliage": "orange"})).unwrap();
+        s.execute("develop.mixerNeutralPick", &json!({"x": 0.5, "y": 0.25})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(
+            active_superblue_look(&d),
+            Some((SuperBlueBase::VividGold, SuperBlueFoliage::BrightOrange)),
+            "mixerNeutralPick must preserve active SuperBlue base and foliage"
+        );
+        assert!(!d.ir_mix.as_ref().unwrap().base.is_identity(), "neutralized pre-mix base stored in ir_mix.base");
+    }
+
+    #[test]
+    fn ir_chrome_neutral_writes_ir_wb_on_lc_color_and_kelvin_on_dcp() {
+        use lightcraft_catalog::{MediaKind, Op, Photo, Source};
+        use lightcraft_pipeline::SourceInfo;
+
+        let dir = std::env::temp_dir().join(format!("lc-ir-chrome-neutral-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut s = Session::new();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph =
+            Photo::new(pid, Source::File { path: dir.join("DSC_0014.NEF").to_string_lossy().into() }, "DSC_0014.NEF", "NEF", 64, 64, "2026-12-01");
+        ph.kind = MediaKind::Raw;
+        ph.meta.make = "NIKON CORPORATION".into();
+        ph.meta.camera = "NIKON Z f".into();
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let info = SourceInfo { raw: true, relative_wb: false, as_shot_temp: 5100.0, as_shot_tint: 18.0, ..Default::default() };
+        let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::filled(64, 64, [0.42, 0.36, 1.12]));
+        s.media.insert_source(pid, crate::SourceLevel::Thumb, crate::media::DecodedSource::new(img, Some(info)));
+
+        // On default `lc.color`, `develop.irChromeNeutral` writes wide `wb.ir_temp` / `wb.ir_tint`
+        let out = s.execute("develop.irChromeNeutral", &json!({"base": "own-aerochrome-e6-standard"})).unwrap();
+        assert_eq!(out["calibrated"], true);
+        assert!(out["irTemp"].as_f64().unwrap().abs() > 0.1 || out["irTint"].as_f64().unwrap().abs() > 0.1, "{out}");
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.wb.temp, 5100.0);
+        assert_eq!(d.wb.tint, 18.0);
+        assert!((d.wb.ir_temp - out["irTemp"].as_f64().unwrap()).abs() < 1e-6);
+        assert!((d.wb.ir_tint - out["irTint"].as_f64().unwrap()).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

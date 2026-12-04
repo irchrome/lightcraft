@@ -88,11 +88,12 @@ pub fn checked_wb(s: &DevelopSettings) -> bool {
 
 const IR_WB_MAX: f64 = lightcraft_develop::controls::IR_WB_MAX;
 // Quadratic-in-magnitude log-gain curve: fine control near 0 (~1% per unit),
-// huge IR reach at ±200 (R/B up to e^8 ≈ 2980×, G/√(RB) up to e^3.5 ≈ 33×).
+// symmetric wide IR reach at ±200 under all channel permutations (R/B up to e^9 ≈ 8100×,
+// G/√(RB) up to e^6.5 ≈ 665× so swapping R/G/B never clamps Tint or Temp).
 const IR_ALPHA_C1: f64 = 1.0;
-const IR_ALPHA_C2: f64 = 3.0;
-const IR_BETA_C1: f64 = 0.8;
-const IR_BETA_C2: f64 = 2.7;
+const IR_ALPHA_C2: f64 = 3.5;
+const IR_BETA_C1: f64 = 1.0;
+const IR_BETA_C2: f64 = 5.5;
 
 fn ir_slider_to_log(val: f64, c1: f64, c2: f64) -> f64 {
     let s = (val / IR_WB_MAX).clamp(-1.0, 1.0);
@@ -171,6 +172,83 @@ pub fn ir_wb_for_sample_with(info: &SourceInfo, sample: [f32; 3]) -> (f64, f64) 
 /// Compute `(ir_temp, ir_tint)` slider values that neutralize `sample` (linear Rec.2020) via [`ir_wb_matrix`].
 pub fn ir_wb_for_sample(sample: [f32; 3]) -> (f64, f64) {
     ir_wb_for_sample_with(&SourceInfo::default(), sample)
+}
+
+/// Dominant input-channel permutation `[in_for_r, in_for_g, in_for_b]` of the active sRGB/Rec.2020
+/// channel mixer when all 3 output channels map to distinct input channels, else `[0, 1, 2]`.
+pub fn active_channel_permutation(s: &DevelopSettings) -> [usize; 3] {
+    if !s.section_enabled("channelMixer") || s.channel_mixer.is_identity() {
+        return [0, 1, 2];
+    }
+    let srgb_rows = if let Some(spec) = crate::ir_swap::active_hub_ir_mix(s) {
+        if spec.family == "mono" {
+            return [0, 1, 2];
+        }
+        spec.rows_unit
+    } else {
+        let p = lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020);
+        let Some(p_inv) = p.inverse() else {
+            return [0, 1, 2];
+        };
+        let m2020 = lightcraft_color::Mat3(s.channel_mixer.rows().map(|r| r.map(|v| v * 0.01)));
+        p_inv.mul(&m2020).mul(&p).0
+    };
+    let mut perm = [0usize; 3];
+    let mut used = [false; 3];
+    for (out_c, row) in srgb_rows.iter().enumerate() {
+        let (mut best_col, mut best_val) = (0usize, f64::NEG_INFINITY);
+        for (col, &v) in row.iter().enumerate() {
+            if v > best_val {
+                best_val = v;
+                best_col = col;
+            }
+        }
+        if !best_val.is_finite() || best_val <= 0.45 || used[best_col] {
+            return [0, 1, 2];
+        }
+        used[best_col] = true;
+        perm[out_c] = best_col;
+    }
+    perm
+}
+
+/// Projects sensor-space `(ir_temp, ir_tint)` into post-permutation perceptual `(Temp, Tint)`
+/// so the Blue↔Yellow (`Temp`) and Green↔Magenta (`Tint`) sliders match the visible output axes
+/// when a channel-permuting mix (`SwapGB`, `SwapRG`, `RotateRGB`, `RotateRBG`, `SwapRB`) is active.
+pub fn ir_wb_to_display(ir_temp: f64, ir_tint: f64, perm: [usize; 3]) -> (f64, f64) {
+    if perm == [0, 1, 2] {
+        return (ir_temp, ir_tint);
+    }
+    let alpha = ir_slider_to_log(ir_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta = ir_slider_to_log(ir_tint, IR_BETA_C1, IR_BETA_C2);
+    let l_in = [alpha + beta / 3.0, -2.0 * beta / 3.0, -alpha + beta / 3.0];
+    let l_out = [l_in[perm[0]], l_in[perm[1]], l_in[perm[2]]];
+    let alpha_out = 0.5 * (l_out[0] - l_out[2]);
+    let beta_out = -1.5 * l_out[1];
+    (
+        ir_log_to_slider(alpha_out, IR_ALPHA_C1, IR_ALPHA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+        ir_log_to_slider(beta_out, IR_BETA_C1, IR_BETA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+    )
+}
+
+/// Unprojects post-permutation perceptual `(disp_temp, disp_tint)` back into sensor-space `(ir_temp, ir_tint)`.
+pub fn ir_wb_from_display(disp_temp: f64, disp_tint: f64, perm: [usize; 3]) -> (f64, f64) {
+    if perm == [0, 1, 2] {
+        return (disp_temp, disp_tint);
+    }
+    let alpha_out = ir_slider_to_log(disp_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta_out = ir_slider_to_log(disp_tint, IR_BETA_C1, IR_BETA_C2);
+    let l_out = [alpha_out + beta_out / 3.0, -2.0 * beta_out / 3.0, -alpha_out + beta_out / 3.0];
+    let mut l_in = [0.0; 3];
+    l_in[perm[0]] = l_out[0];
+    l_in[perm[1]] = l_out[1];
+    l_in[perm[2]] = l_out[2];
+    let alpha = 0.5 * (l_in[0] - l_in[2]);
+    let beta = -1.5 * l_in[1];
+    (
+        ir_log_to_slider(alpha, IR_ALPHA_C1, IR_ALPHA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+        ir_log_to_slider(beta, IR_BETA_C1, IR_BETA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+    )
 }
 
 /// The white-balance matrix (linear Rec.2020) for the settings, or `None` when the as-shot white

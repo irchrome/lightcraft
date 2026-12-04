@@ -364,9 +364,21 @@ mod tests {
                 }
             }
         }
-        for spec in catalog::HUB_IR_MIXES {
+        for (i, spec) in catalog::HUB_IR_MIXES.iter().enumerate() {
+            for (ri, r) in spec.rows_unit.iter().enumerate() {
+                assert!(close(r.iter().sum::<f64>(), 1.0, 1e-6), "{} row {ri} must sum to 1.0: {:?}", spec.id, spec.rows_unit);
+            }
+            for prev in &catalog::HUB_IR_MIXES[..i] {
+                let same = spec.rows_unit.iter().flatten().zip(prev.rows_unit.iter().flatten()).all(|(a, b)| close(*a, *b, 1e-6));
+                assert!(!same, "duplicate sRGB matrix between {} and {}", prev.id, spec.id);
+            }
             let (m, _darker) = apply_srgb_matrix(spec.rows_unit, &picked()).unwrap();
             assert!(m.rows().iter().flatten().all(|v| v.is_finite() && v.abs() <= 200.0 + 1e-9), "{}", spec.id);
         }
+
+        // BUG 1 regression: `panel-swap-mixer-6` keeps slightly cool/green clouds neutral without negative-green clipping.
+        let m6 = catalog::find_hub_ir_mix("panel-swap-mixer-6").unwrap();
+        let cloud_out = Mat3(m6.rows_unit).apply([0.92, 1.00, 0.90]);
+        assert!(cloud_out[1] > 0.80 && (cloud_out[1] - cloud_out[0]).abs() < 0.05, "panel-swap-mixer-6 cloud: {cloud_out:?}");
     }
 }

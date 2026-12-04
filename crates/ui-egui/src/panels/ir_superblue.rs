@@ -22,6 +22,28 @@ use crate::theme::Tokens;
 use crate::widgets::{flyout_row, one_line, register, text_button};
 use crate::{HoverPreview, LightcraftApp};
 
+fn superblue_base_tip(base: SuperBlueBase) -> &'static str {
+    match base {
+        SuperBlueBase::SnowCobalt => "Crisp white infrared foliage with deep cobalt-blue sky; click again to toggle off",
+        SuperBlueBase::VividGold => "Rich golden-amber infrared foliage against vivid cobalt sky; click again to toggle off",
+        SuperBlueBase::CobaltGold => "Balanced warm gold foliage with saturated royal-blue sky; click again to toggle off",
+        SuperBlueBase::VividOrange => "Punchy warm orange foliage paired with deep blue sky; click again to toggle off",
+        SuperBlueBase::AutumnAmber => "Earthy autumn-bronze foliage with natural sky separation; click again to toggle off",
+        SuperBlueBase::CoralAzure => "Warm coral-tinted foliage against bright azure sky; click again to toggle off",
+        SuperBlueBase::NeutralFilm => "Restrained film-like contrast with gentle gold foliage and clean neutrals; click again to toggle off",
+    }
+}
+
+fn superblue_foliage_tip(foliage: SuperBlueFoliage) -> &'static str {
+    match foliage {
+        SuperBlueFoliage::Base => "Keep the selected Sky Base's native foliage tone without additional hue rotation",
+        SuperBlueFoliage::BrightYellow => "Shift dual-band infrared foliage to bright sunlit yellow while keeping blue skies untouched",
+        SuperBlueFoliage::BrightOrange => "Shift dual-band infrared foliage to warm vivid orange while keeping blue skies untouched",
+        SuperBlueFoliage::BrightRed => "Shift dual-band infrared foliage to deep crimson-red while keeping blue skies untouched",
+        SuperBlueFoliage::BrightPink => "Shift dual-band infrared foliage to vibrant magenta-pink while keeping blue skies untouched",
+    }
+}
+
 fn base_row(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -53,7 +75,6 @@ fn base_row(
     let text_c = if active || prominent { t.text } else { t.text_label };
     let font = if prominent { t.semibold(12.0) } else { t.font(12.0) };
     let galley = one_line(p, label, font, text_c, (row_w - 14.0).max(16.0));
-    let elided = galley.elided;
     p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
     if resp.hovered()
         && !active
@@ -61,7 +82,7 @@ fn base_row(
     {
         app.hover_preview = Some(HoverPreview { label: format!("SuperBlue: {}", base.label()), settings: preview });
     }
-    let resp = if elided { resp.on_hover_text(label) } else { resp };
+    let resp = resp.on_hover_text(format!("{label}\n{}", crate::i18n::tr(superblue_base_tip(base))));
     if resp.clicked() {
         run(app, ui, "develop.superBlueLook", json!({"base": base.id(), "foliage": current_foliage.id()}));
     }
@@ -93,10 +114,16 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         }
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irSbImportDcp", "Import DCP…", false).clicked() {
+            if text_button(ui, "irSbImportDcp", "Import DCP…", false)
+                .on_hover_text(crate::i18n::tr("Import custom camera colour profiles (.dcp) or 3D LUTs from disk"))
+                .clicked()
+            {
                 let _ = app.run("file.importPresets", json!({}));
             }
-            if text_button(ui, "irSbBrowseProfiles", "Browse Profiles", false).clicked() {
+            if text_button(ui, "irSbBrowseProfiles", "Browse Profiles", false)
+                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
+                .clicked()
+            {
                 let _ = app.run("panel.profiles", json!({}));
             }
         });
@@ -133,7 +160,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     let more_id = egui::Id::unique("irSbMoreBasesOpen");
     let more_open: bool = ui.data(|m| m.get_temp(more_id)).unwrap_or(false);
-    if flyout_row(ui, "irSbMoreBases", "More Sky Bases", Icon::Sliders, more_open).clicked() {
+    if flyout_row(ui, "irSbMoreBases", "More Sky Bases", Icon::Sliders, more_open)
+        .on_hover_text(crate::i18n::tr("Show or hide additional dual-band sky and foliage base matrices"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(more_id, !more_open));
     }
     if more_open {
@@ -151,7 +181,8 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         ui.horizontal_wrapped(|ui| {
             for foliage in SuperBlueFoliage::ALL {
                 let active = active_look.is_some_and(|(_, f)| f == foliage);
-                let resp = text_button(ui, &format!("irSbFoliage:{}", foliage.id()), foliage.label(), active);
+                let resp = text_button(ui, &format!("irSbFoliage:{}", foliage.id()), foliage.label(), active)
+                    .on_hover_text(crate::i18n::tr(superblue_foliage_tip(foliage)));
                 if resp.hovered()
                     && !active
                     && let Ok(preview) = preview_superblue_look(d, target_base, foliage)
@@ -181,7 +212,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     let hsl_id = egui::Id::unique("irSbHslOpen");
     let hsl_open: bool = ui.data(|m| m.get_temp(hsl_id)).unwrap_or(false);
-    if flyout_row(ui, "irSbHsl", "Foliage & Sky HSL", Icon::Radial, hsl_open).clicked() {
+    if flyout_row(ui, "irSbHsl", "Foliage & Sky HSL", Icon::Radial, hsl_open)
+        .on_hover_text(crate::i18n::tr("Fine-tune hue, saturation, and luminance of foliage and sky colour bands"))
+        .clicked()
+    {
         ui.data_mut(|m| m.insert_temp(hsl_id, !hsl_open));
     }
     if hsl_open {

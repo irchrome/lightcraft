@@ -791,7 +791,18 @@ pub fn specs() -> Vec<CommandSpec> {
             let use_ir_wb = info.raw && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
             if use_ir_wb {
                 let sample = sample_point(&src, &d, x, y);
-                let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, sample);
+                let target_sample = if d.section_enabled("channelMixer") && !d.channel_mixer.is_identity() {
+                    let rows = d.channel_mixer.rows().map(|r| r.map(|v| v.clamp(-200.0, 200.0) / 100.0));
+                    lightcraft_color::Mat3(rows)
+                        .inverse()
+                        .map(|mi| mi.apply([1.0, 1.0, 1.0]))
+                        .filter(|u| u.iter().all(|v| v.is_finite() && *v > 1e-6))
+                        .map(|u| [sample[0] / u[0] as f32, sample[1] / u[1] as f32, sample[2] / u[2] as f32])
+                        .unwrap_or(sample)
+                } else {
+                    sample
+                };
+                let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, target_sample);
                 edit(s, "develop.wbPick", "White Balance", |d| {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
                     d.wb.mode = WbMode::Custom;
@@ -833,12 +844,32 @@ pub fn specs() -> Vec<CommandSpec> {
                 let sample = sample_point(&src, &d, x, y);
                 let c = lightcraft_pipeline::local::apply_white_balance_pixel(&info, &d.effective(), sample);
                 let section_off = !d.section_enabled("channelMixer");
-                let current = d.channel_mixer;
                 let calib = if d.section_enabled("calibration") {
                     lightcraft_pipeline::colorops::calibration_matrix(&d.calibration).map(|m| m.map(|r| r.map(f64::from)))
                 } else {
                     None
                 };
+                if let (Some(spec), Some(state)) = (lightcraft_pipeline::ir_swap::active_hub_ir_mix(&d), d.ir_mix.clone()) {
+                    let (new_base, base_scaled) = lightcraft_pipeline::colorops::mixer_neutral(&state.base, c.map(f64::from), calib)
+                        .map_err(|e| bad("develop.mixerNeutralPick", e))?;
+                    let (mixer, spec_darker) =
+                        lightcraft_pipeline::ir_swap::apply_srgb_matrix(spec.rows_unit, &new_base).map_err(|e| bad("develop.mixerNeutralPick", e))?;
+                    let total_scaled = base_scaled * 2f64.powf(-spec_darker);
+                    edit(s, "develop.mixerNeutralPick", "Channel Mixer Neutral", |d| {
+                        if section_off {
+                            d.set_section_enabled("channelMixer", true);
+                        }
+                        d.channel_mixer = mixer;
+                        d.ir_mix = Some(lightcraft_develop::IrMixState { base: new_base, mix: state.mix, foliage: state.foliage });
+                        Ok(())
+                    })?;
+                    return Ok(json!({
+                        "scaled": total_scaled,
+                        "darker": if total_scaled < 1.0 { -total_scaled.log2() } else { 0.0 },
+                        "mixer": mixer,
+                    }));
+                }
+                let current = d.channel_mixer;
                 let (mixer, scaled) = lightcraft_pipeline::colorops::mixer_neutral(&current, c.map(f64::from), calib)
                     .map_err(|e| bad("develop.mixerNeutralPick", e))?;
                 edit(s, "develop.mixerNeutralPick", "Channel Mixer Neutral", |d| {

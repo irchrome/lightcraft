@@ -831,6 +831,70 @@ fn ben2_mask(logits: Option<&[f32]>, invert: bool) -> Option<SegMask> {
     })
 }
 
+/// Resolves `Subject` (or inverted `Background`) using `BEN2` first, falling back to `EoMT` +
+/// `SAM 2.1` salient foreground `thing` instances when `BEN2` returns `None` (including when `BEN2`
+/// degenerates on a pure landscape) or misses `focus`.
+fn open_subject_mask(
+    m: &mut OpenMasks,
+    cache: &mut LoadedEncoded,
+    shared: &Shared,
+    focus: Option<(f32, f32)>,
+    invert: bool,
+) -> Result<Option<SegMask>, Failure> {
+    if let Some(logits) = ensure_ben2(m, cache, shared)? {
+        let matches_focus = match focus {
+            None => true,
+            Some((fx, fy)) if (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy) => {
+                let ix = ((fx * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
+                let iy = ((fy * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
+                logits.get(iy * BEN2_MASK_SIDE + ix).copied().unwrap_or(-1.0) > 0.0
+            }
+            Some(_) => false,
+        };
+        if matches_focus {
+            return Ok(ben2_mask(Some(logits), invert));
+        }
+    }
+    ensure_sam2(m, cache, shared)?;
+    ensure_eomt(m, cache, shared)?;
+    let LoadedEncoded::Open { sam2: Some(sam2_enc), eomt: Some(eomt_enc), .. } = cache else {
+        return Err("invalid cache".into());
+    };
+    let salient: Vec<_> = eomt_enc
+        .instances()
+        .iter()
+        .filter(|inst| {
+            let n = (inst.side * inst.side).max(1) as f32;
+            let area = inst.mask.iter().filter(|&&v| v > 0).count() as f32 / n;
+            if area >= 0.01 {
+                return true;
+            }
+            if let Some((fx, fy)) = focus
+                && (0.0..=1.0).contains(&fx)
+                && (0.0..=1.0).contains(&fy)
+            {
+                let [x0, y0, x1, y1] = inst.box_xyxy;
+                return fx >= x0 && fx <= x1 && fy >= y0 && fy <= y1;
+            }
+            false
+        })
+        .cloned()
+        .collect();
+    if salient.is_empty() {
+        return Ok(None);
+    }
+    let sam2 = m.sam2()?;
+    let opt = sam2.segment_subject(sam2_enc, focus, &salient)?;
+    Ok(opt.map(|p| {
+        if invert {
+            let inv: Vec<f32> = p.logits.iter().map(|v| -*v).collect();
+            SegMask::from_logits(SAM2_MASK_SIDE, &inv)
+        } else {
+            SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)
+        }
+    }))
+}
+
 fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super::OpenDirs, failed: Option<&str>) -> Result<Option<SegMask>, Failure> {
     match std::mem::replace(&mut job.kind, Kind::Prepare) {
         Kind::Prepare => {
@@ -852,37 +916,13 @@ fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super:
         }
         Kind::Subject { focus } => {
             let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
-            if let Some(logits) = ensure_ben2(m, cache, shared)? {
-                let matches_focus = match focus {
-                    None => true,
-                    Some((fx, fy)) if (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy) => {
-                        let ix = ((fx * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
-                        let iy = ((fy * BEN2_MASK_SIDE as f32).floor() as usize).min(BEN2_MASK_SIDE - 1);
-                        logits.get(iy * BEN2_MASK_SIDE + ix).copied().unwrap_or(-1.0) > 0.0
-                    }
-                    Some(_) => false,
-                };
-                if matches_focus {
-                    return Ok(Some(SegMask::from_logits(BEN2_MASK_SIDE, logits)));
-                }
-            }
-            if let Some((fx, fy)) = focus {
-                ensure_sam2(m, cache, shared)?;
-                ensure_eomt(m, cache, shared)?;
-                let LoadedEncoded::Open { sam2: Some(sam2_enc), eomt: Some(eomt_enc), .. } = cache else {
-                    return Err("invalid cache".into());
-                };
-                let sam2 = m.sam2()?;
-                let opt = sam2.segment_subject(sam2_enc, Some((fx, fy)), eomt_enc.instances())?;
-                return Ok(opt.map(|p| SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)));
-            }
-            Ok(None)
+            open_subject_mask(m, cache, shared, focus, false)
         }
         Kind::Auto(auto) => {
             let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
             match auto {
-                super::AutoKind::Subject => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, false)),
-                super::AutoKind::Background => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, true)),
+                super::AutoKind::Subject => open_subject_mask(m, cache, shared, None, false),
+                super::AutoKind::Background => open_subject_mask(m, cache, shared, None, true),
                 super::AutoKind::Sky => {
                     ensure_eomt(m, cache, shared)?;
                     let LoadedEncoded::Open { eomt: Some(eomt_enc), .. } = cache else {
@@ -896,8 +936,8 @@ fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super:
         Kind::Text(text) => {
             let (m, cache) = open_cached(state, shared, job, dirs, failed)?;
             match classify_prompt(&text) {
-                PromptMatch::Subject => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, false)),
-                PromptMatch::Background => Ok(ben2_mask(ensure_ben2(m, cache, shared)?, true)),
+                PromptMatch::Subject => open_subject_mask(m, cache, shared, None, false),
+                PromptMatch::Background => open_subject_mask(m, cache, shared, None, true),
                 PromptMatch::Panoptic { labels, things_only: false } => {
                     ensure_eomt(m, cache, shared)?;
                     let LoadedEncoded::Open { eomt: Some(eomt_enc), .. } = cache else {

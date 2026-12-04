@@ -254,8 +254,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&d.profile.id)
             && (!raw_kelvin || d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0);
         if use_ir_wb {
-            control(app, ui, d, "wb.irTemp", true);
-            control(app, ui, d, "wb.irTint", true);
+            super::ir_edit::ir_wb_sliders(app, ui, d);
         } else if raw_kelvin {
             control(app, ui, d, "wb.temp", true);
             control(app, ui, d, "wb.tint", true);
@@ -431,7 +430,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                         app.toast(ui.ctx(), e);
                     }
                 }
-                if crate::widgets::text_button(ui, "mixerSwapRB", "Swap Red and Blue", false).clicked()
+                if crate::widgets::text_button(ui, "mixerSwapRB", "Swap Red and Blue", false)
+                    .on_hover_text(crate::i18n::tr("Exchange the Red and Blue output rows of the linear 3×3 Channel Mixer"))
+                    .clicked()
                     && let Err(e) = app.run("develop.mixerSwapRB", json!({}))
                 {
                     app.toast(ui.ctx(), e);
