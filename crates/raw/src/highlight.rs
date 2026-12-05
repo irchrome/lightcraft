@@ -2,7 +2,7 @@
 
 use crate::Rgb32f;
 
-pub use craft_develop::sensor::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R};
+pub use craft_develop::sensor::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R};
 
 pub fn clip_neutral(img: &mut Rgb32f, wb: [f32; 3], clip: f32) {
     let mut craft = crate::bridge::take_craft_rgb32f(img);

@@ -20,12 +20,17 @@ pub use craft_develop::local::{
 
 /// White balance (relative to the source's as-shot white) and exposure, in place.
 pub fn scene_linear_pre(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings) {
-    wb_gain(img, info, s, 2f32.powf(s.light.exposure as f32));
+    wb_gain(img, info, s, 2f32.powf(s.light.exposure as f32), None);
 }
 
 /// White balance only (exposure is applied by the per-pixel stage, see [`crate::Prepared`]).
 pub fn white_balance(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings) {
-    wb_gain(img, info, s, 1.0);
+    wb_gain(img, info, s, 1.0, None);
+}
+
+/// White balance only, using `frame` to sample [`SourceInfo::highlight_clip`] in output geometry.
+pub fn white_balance_in(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: Option<&Frame>) {
+    wb_gain(img, info, s, 1.0, frame);
 }
 
 /// Deferred DCP `ProfileHueSatMap` / `ProfileLookTable` for `(info, s)` interpolated at the active WB.
@@ -58,12 +63,14 @@ pub fn apply_white_balance_pixel(info: &SourceInfo, s: &DevelopSettings, sample:
     c.map(|v| if v.is_finite() { v } else { 0.0 })
 }
 
-fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32) {
+fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, frame: Option<&Frame>) {
     let m = wb_matrix_for(info, s);
     let tables = profile_tables_for(info, s);
-    let w = img.width;
-    crate::for_rows(&mut img.data, w, |_, row| {
-        for p in row.iter_mut() {
+    let clip = m.as_ref().and(info.highlight_clip.as_deref());
+    let (w, h) = (img.width, img.height);
+    let geom = frame.map(|f| (f, f.ow.max(1e-9), f.oh.max(1e-9), f.out_to_oriented(w, h), f.orient.inverse()));
+    crate::for_rows(&mut img.data, w, |y, row| {
+        for (x, p) in row.iter_mut().enumerate() {
             let mut c = *p;
             if let Some(m) = &m {
                 c = [
@@ -71,6 +78,29 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32) 
                     m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2],
                     m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2],
                 ];
+            }
+            if let Some(clip) = clip {
+                let clip_w = match &geom {
+                    Some((f, ow, oh, o2t, user)) => {
+                        let pt = match &f.warp {
+                            Some(wp) => wp.frame(o2t, x, y).map(|(_, s)| s),
+                            None => Some(o2t.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5))),
+                        };
+                        match pt {
+                            Some(s) => {
+                                let (u, v) = user.map(s.x / *ow, s.y / *oh, 1.0, 1.0);
+                                clip.sample(u, v)
+                            }
+                            None => 0.0,
+                        }
+                    }
+                    None if (w, h) == (clip.0.width, clip.0.height) => clip.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0),
+                    None => clip.sample((x as f64 + 0.5) / w.max(1) as f64, (y as f64 + 0.5) / h.max(1) as f64),
+                };
+                if clip_w > 0.0 {
+                    let luma = (c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593).max(0.0);
+                    c = [c[0] + (luma - c[0]) * clip_w, c[1] + (luma - c[1]) * clip_w, c[2] + (luma - c[2]) * clip_w];
+                }
             }
             if let Some(tables) = &tables {
                 c = tables.apply(c, 1.0).map(|v| if v.is_finite() { v } else { 0.0 });
@@ -110,9 +140,26 @@ fn ir_log_to_slider(y: f64, c1: f64, c2: f64) -> f64 {
     (s * IR_WB_MAX).copysign(y)
 }
 
+fn mat_inf_norm(m: &lightcraft_color::Mat3) -> f64 {
+    m.0.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max)
+}
+
 fn sensor_basis(info: &SourceInfo) -> Option<(lightcraft_color::Mat3, lightcraft_color::Mat3, [f64; 3])> {
     let m = info.develop_matrix?;
+    if !m.0.iter().flatten().all(|v| v.is_finite()) || m.determinant() <= 1e-6 {
+        return None;
+    }
     let m_inv = m.inverse()?;
+    if !m_inv.0.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Overfitted JPEG look matrices can have high infinity-norm condition numbers or negative
+    // determinants, causing diagonal sensor WB conjugated through M * D * M^-1 to drive sky
+    // highlights negative in one channel; fall back to diagonal linear Rec.2020 WB.
+    let cond = mat_inf_norm(&m) * mat_inf_norm(&m_inv);
+    if !cond.is_finite() || cond > 8.0 {
+        return None;
+    }
     let u = m_inv.apply([1.0, 1.0, 1.0]);
     u.iter().all(|v| v.is_finite() && *v > 1e-6).then_some((m, m_inv, u))
 }

@@ -272,9 +272,30 @@ fn load_bytes_now(
         // Unbinned denoised twins are already RGB (the product's cell-protected representation). The
         // ordinary demosaic's sensor mask does not describe them; applying it would put Bayer-pattern
         // colour into a uniform protected cell. Binned twins keep the existing block mask.
-        let finish = |mut img: Rgb32f, use_mask: bool| {
+        let finish = |mut img: Rgb32f, use_mask: bool, record_clip: bool| {
             let mut stages = vec![("develop", t0.elapsed())];
             stages.push(("transform", t0.elapsed()));
+            let sat_count = if record_clip {
+                use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R};
+                let mask = if use_mask { clip_mask.as_deref() } else { None };
+                let mut any = false;
+                let counts: Vec<u8> = img
+                    .data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let m = mask.and_then(|m| m.get(i).copied()).unwrap_or(0);
+                        let n = ((p[0] >= HIGHLIGHT_CLIP || (m & (CLIPPED_R | FROM_CLIPPED_R)) != 0) as u8)
+                            + ((p[1] >= HIGHLIGHT_CLIP || (m & (CLIPPED_G | FROM_CLIPPED_G)) != 0) as u8)
+                            + ((p[2] >= HIGHLIGHT_CLIP || (m & (CLIPPED_B | FROM_CLIPPED_B)) != 0) as u8);
+                        any |= n > 0;
+                        n
+                    })
+                    .collect();
+                any.then_some(counts)
+            } else {
+                None
+            };
             match (use_mask, &clip_mask) {
                 (true, Some(mask)) => colour.rebuild_highlights_masked(&mut img, mask),
                 _ => colour.rebuild_highlights(&mut img),
@@ -282,14 +303,22 @@ fn load_bytes_now(
             stages.push(("highlights", t0.elapsed()));
             colour.apply(&mut img);
             stages.push(("colour", t0.elapsed()));
+            let (src_w, src_h) = (img.width, img.height);
+            let clip_weights = sat_count.and_then(|sat| build_highlight_clip_weights(&img.data, &sat));
             // a full-size render keeps the picture (fitting it to its own size would copy it, ~390 MB at 33 MP)
             let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
             stages.push(("fit", t0.elapsed()));
+            let (dst_w, dst_h) = (img.width, img.height);
+            let highlight_clip = clip_weights.map(|weights| {
+                let scaled = if (dst_w, dst_h) == (src_w, src_h) { weights } else { box_downsample_u8(&weights, src_w, src_h, dst_w, dst_h) };
+                let map = lightcraft_raster::Image { width: dst_w, height: dst_h, data: scaled }.into_oriented(raw.orientation);
+                Arc::new(lightcraft_pipeline::HighlightClipMap(map))
+            });
             let img = img.into_oriented(raw.orientation);
             stages.push(("orient", t0.elapsed()));
-            (img, stages)
+            (img, highlight_clip, stages)
         };
-        let (img, stages) = finish(img, true);
+        let (img, highlight_clip, stages) = finish(img, true, true);
         if lightcraft_pipeline::profiling() {
             let mut prev = std::time::Duration::ZERO;
             let parts: Vec<String> = stages
@@ -302,7 +331,7 @@ fn load_bytes_now(
                 .collect();
             eprintln!("[profile] raw source {}×{} (max {max_edge}, ms after decode): {}", img.width, img.height, parts.join(", "));
         }
-        let twin = twin.map(|picture| finish(picture, use_twin_mask).0);
+        let twin = twin.map(|picture| finish(picture, use_twin_mask, false).0);
         // White balance re-evaluates the file's own colour model (when it has one and no file-local look matrix sits
         // on top of it). A model's measured matrices never do: they only give the Kelvin scale its numbers, and the
         // picture is adapted from the as-shot white as every fitted look is (so settings from before that scale
@@ -319,6 +348,8 @@ fn load_bytes_now(
             kept_tone,
         );
         let local_tone = local_tone(&raw);
+        let has_fitted_colour_look = raw.format != lightcraft_raw::RawFormat::Dng
+            && camera_look.as_ref().is_some_and(|p| p.hue_sat.is_some() || p.matrix.0 != lightcraft_color::Mat3::IDENTITY.0);
         let (temp, tint) = scale.as_shot(xy);
         return Ok((
             img,
@@ -331,7 +362,7 @@ fn load_bytes_now(
                 relative_wb: scale.relative,
                 legacy_relative_wb: scale.legacy_relative,
                 camera_color,
-                develop_matrix: Some(colour.matrix),
+                develop_matrix: (!has_fitted_colour_look).then_some(colour.matrix),
                 camera_tone,
                 profile_look: defer_profile_look
                     .then(|| Arc::new(lightcraft_raw::profile::ProfileLook { tone_curve: None, gain_table_map: None, ..raw.color.profile.clone() })),
@@ -341,6 +372,7 @@ fn load_bytes_now(
                 native_long: None,
                 is_mono_source: false,
                 mono_diagnostics: None,
+                highlight_clip,
             },
             used_reduced,
         ));
@@ -534,6 +566,59 @@ fn with_dng_lens_ops<R, L, T>(
 /// `kept` (the photo's own tone, kept for a profile without a curve). With a camera profile (`profile`), its curve
 /// comes first, then the kept tone, and the fitted look's only last: the look was fitted without the profile, so it
 /// must not replace the profile's curve or the contrast kept for it. Without one, the fitted look leads as before.
+fn build_highlight_clip_weights(pixels: &[[f32; 3]], sat: &[u8]) -> Option<Vec<u8>> {
+    let mut any = false;
+    let weights: Vec<u8> = pixels
+        .iter()
+        .zip(sat.iter().copied())
+        .map(|(p, n_sat)| {
+            let w = match n_sat {
+                0 => 0,
+                3 => 255,
+                1 | 2 => {
+                    let hi = p[0].max(p[1]).max(p[2]);
+                    let lo = p[0].min(p[1]).min(p[2]).max(0.0);
+                    let ratio = if hi > 1e-6 && hi.is_finite() { lo / hi } else { 0.0 };
+                    let (lo_edge, hi_edge) = if n_sat == 2 { (0.25, 0.55) } else { (0.35, 0.62) };
+                    let t = ((ratio - lo_edge) / (hi_edge - lo_edge)).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    (s * 255.0).round() as u8
+                }
+                _ => 0,
+            };
+            any |= w > 0;
+            w
+        })
+        .collect();
+    any.then_some(weights)
+}
+
+fn box_downsample_u8(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; dst_w * dst_h];
+    if dst_w == 0 || dst_h == 0 || src_w == 0 || src_h == 0 {
+        return out;
+    }
+    for dy in 0..dst_h {
+        let y0 = dy * src_h / dst_h;
+        let y1 = ((dy + 1) * src_h / dst_h).max(y0 + 1).min(src_h);
+        for dx in 0..dst_w {
+            let x0 = dx * src_w / dst_w;
+            let x1 = ((dx + 1) * src_w / dst_w).max(x0 + 1).min(src_w);
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            for sy in y0..y1 {
+                let row = sy * src_w;
+                for sx in x0..x1 {
+                    sum += u32::from(src[row + sx]);
+                    count += 1;
+                }
+            }
+            out[dy * dst_w + dx] = ((sum + count / 2) / count.max(1)) as u8;
+        }
+    }
+    out
+}
+
 fn camera_tone_of<T>(profile: bool, look: Option<T>, curve: Option<T>, kept: Option<T>) -> Option<T> {
     if profile { curve.or(kept).or(look) } else { look.or(curve).or(kept) }
 }

@@ -84,6 +84,34 @@ pub struct CameraColor {
     pub developed_for: lightcraft_color::Xy,
 }
 
+/// Per-pixel mask (oriented decoded source resolution, `0..=255` -> `0.0..=1.0`) marking
+/// saturated highlights rebuilt toward as-shot neutral so subsequent white-balance shifts
+/// keep them neutral instead of casting them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightClipMap(pub lightcraft_raster::Image<u8>);
+
+impl HighlightClipMap {
+    /// Bilinear sample at normalized oriented source coordinates `(u, v)` in `0..=1`, returning `0.0..=1.0`.
+    pub fn sample(&self, u: f64, v: f64) -> f32 {
+        let (w, h) = (self.0.width, self.0.height);
+        if w == 0 || h == 0 || !u.is_finite() || !v.is_finite() || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return 0.0;
+        }
+        let fx = (u * w as f64 - 0.5).clamp(0.0, (w - 1) as f64);
+        let fy = (v * h as f64 - 0.5).clamp(0.0, (h - 1) as f64);
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = (fx - x0 as f64) as f32;
+        let ty = (fy - y0 as f64) as f32;
+        let g = |x: usize, y: usize| self.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0);
+        let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
+        let bot = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
+        top + (bot - top) * ty
+    }
+}
+
 /// Facts about the source the settings are interpreted against.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceInfo {
@@ -126,6 +154,8 @@ pub struct SourceInfo {
     pub is_mono_source: bool,
     /// Sensor diagnostics measured during monochrome debayering (2×2 phase ratios, hot/dead fixes).
     pub mono_diagnostics: Option<Arc<lightcraft_raw::mono_debayer::MonoDiagnostics>>,
+    /// Per-pixel mask of saturated highlights rebuilt toward as-shot neutral during decode.
+    pub highlight_clip: Option<Arc<HighlightClipMap>>,
 }
 
 impl Default for SourceInfo {
@@ -146,6 +176,7 @@ impl Default for SourceInfo {
             native_long: None,
             is_mono_source: false,
             mono_diagnostics: None,
+            highlight_clip: None,
         }
     }
 }
@@ -598,6 +629,8 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         local_tone::enabled(info, s),
         // and any deferred DCP hue/sat/look tables
         info.profile_look.as_ref().map(|p| Arc::as_ptr(p) as usize),
+        // and any highlight-clip protection mask
+        info.highlight_clip.as_ref().map(|p| Arc::as_ptr(p) as usize),
         src_long,
         // and the lens blur (after noise reduction, but a draft must not reuse planes without it)
         lens_blur::key(s),
@@ -671,7 +704,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                 ..*p
             };
             local_tone::apply(&mut img, info, &tile);
-            local::white_balance(&mut img, info, s);
+            local::white_balance_in(&mut img, info, s, Some(&tile.frame));
             local::apply_nr(&mut img, lum, None);
             img
         })
@@ -687,7 +720,11 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
 pub fn lin_needs_cpu(s: &DevelopSettings, info: &SourceInfo) -> bool {
     let o = &s.optics;
     let defringe = s.section_enabled("optics") && (o.defringe_purple_amount > 0.0 || o.defringe_green_amount > 0.0);
-    defringe || !s.spots.is_empty() || local_tone::enabled(info, s) || info.profile_look.is_some()
+    defringe
+        || !s.spots.is_empty()
+        || local_tone::enabled(info, s)
+        || info.profile_look.is_some()
+        || (info.highlight_clip.is_some() && local::wb_matrix_for(info, s).is_some())
 }
 
 /// The white-balanced, defringed, retouched image (before noise reduction): the CPU part of the
@@ -696,7 +733,7 @@ pub fn lin_cpu(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) {
     let s = &*p.settings;
     // (before the white balance: the gain's input is the as-shot development, as in the file)
     local_tone::apply(img, info, p);
-    local::white_balance(img, info, s);
+    local::white_balance_in(img, info, s, Some(&p.frame));
     optics::defringe(img, s, p.px_per_long / optics::DEFRINGE_REF_LONG);
     spots::apply(img, &s.spots, &p.frame, p.px_per_long, spots::HealMethod::of(s));
     redeye::apply(img, &p.eyes);
@@ -716,7 +753,7 @@ pub fn defringe_tap(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, req: &
     let mut img = plan.frame.sample(src, plan.w, plan.h);
     // `lin_cpu` up to the Defringe stage: retouching and red-eye come after it
     local_tone::apply(&mut img, info, &plan);
-    local::white_balance(&mut img, info, &plan.settings);
+    local::white_balance_in(&mut img, info, &plan.settings, Some(&plan.frame));
     (img, plan.frame)
 }
 
