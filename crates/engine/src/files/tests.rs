@@ -1129,20 +1129,87 @@ fn dng_profile_look_is_applied() {
         gain_table_map: None,
     };
     let with = lightcraft_raw::write_dng(&raw, &Default::default()).unwrap();
-    let (after, info) = load_bytes(&with, 64).unwrap();
+    let (mut after, info) = load_bytes(&with, 64).unwrap();
+    assert!(info.profile_look.is_some(), "DNG hue_sat_map must be deferred until after white balance");
+    lightcraft_pipeline::local::white_balance(&mut after, &info, &lightcraft_develop::DevelopSettings::default());
     assert!(sat(&after) < 1e-3, "saturation {} → {}", sat(&before), sat(&after));
     // a saturation-only map keeps brightness roughly (HSV value is kept in ProPhoto RGB)
     let mean = |img: &Rgb32f| img.data.iter().map(|p| p[0].max(p[1]).max(p[2])).sum::<f32>() / img.data.len() as f32;
     assert!((0.8..1.1).contains(&(mean(&after) / mean(&before))), "{} vs {}", mean(&after), mean(&before));
     let tone = info.camera_tone.expect("the DNG tone curve becomes the camera tone");
     assert!((tone.apply(0.18) - 0.3).abs() < 0.01, "{}", tone.apply(0.18));
-    // a look table alone changes the render too (applied after exposure)
+    // a look table alone changes the render too (deferred until after white balance)
     raw.color.profile = ProfileLook {
         look_table: Some(HsvTable { hue_divisions: 1, sat_divisions: 2, val_divisions: 1, data: vec![[0.0, 1.0, 0.5]; 2], srgb_value: false }),
         ..Default::default()
     };
-    let (dim, _) = load_bytes(&lightcraft_raw::write_dng(&raw, &Default::default()).unwrap(), 64).unwrap();
+    let (mut dim, dim_info) = load_bytes(&lightcraft_raw::write_dng(&raw, &Default::default()).unwrap(), 64).unwrap();
+    assert!(dim_info.profile_look.is_some(), "DNG look_table must be deferred until after white balance");
+    lightcraft_pipeline::local::white_balance(&mut dim, &dim_info, &lightcraft_develop::DevelopSettings::default());
     assert!((mean(&dim) / mean(&before) - 0.5).abs() < 0.02, "{} vs {}", mean(&dim), mean(&before));
+}
+
+#[test]
+fn dng_deferred_profile_look_neutralizes_ir_wb_across_brightness() {
+    use lightcraft_raw::profile::{HsvTable, ProfileLook};
+    let (w, h) = (32usize, 24usize);
+    let mut bayer = vec![256u16; w * h];
+    for y in 0..h {
+        let scale = if y < h / 2 { 1 } else { 2 };
+        for x in 0..w {
+            let sig = match (y % 2, x % 2) {
+                (0, 0) => 5500 * scale, // R
+                (1, 1) => 600 * scale,  // B
+                _ => 900 * scale,       // G
+            };
+            bayer[y * w + x] = 256 + sig;
+        }
+    }
+    let plain = crate::tests_xmp::synthetic_dng_of(w, h, "RGGB", bayer, None, Default::default());
+    let mut raw = lightcraft_raw::decode(&plain).unwrap();
+    // Value-dependent LookTable + HueSatMap warping saturated colours differently across brightness slices,
+    // while leaving neutral (s = 0) untouched — mimicking CLiR / Adobe Standard DNG tables on 590nm IR.
+    let hsm = HsvTable {
+        hue_divisions: 2,
+        sat_divisions: 2,
+        val_divisions: 1,
+        data: vec![[0.0, 1.0, 1.0], [15.0, 1.8, 1.2], [0.0, 1.0, 1.0], [15.0, 1.8, 1.2]],
+        srgb_value: false,
+    };
+    let look = HsvTable {
+        hue_divisions: 1,
+        sat_divisions: 2,
+        val_divisions: 2,
+        data: vec![
+            [0.0, 1.0, 1.0],
+            [24.0, 0.85, 1.0], // v = 0, s = 1
+            [0.0, 1.0, 1.0],
+            [-24.0, 0.70, 1.0], // v = 1, s = 1
+        ],
+        srgb_value: true,
+    };
+    raw.color.profile = ProfileLook { hue_sat_map: [Some(hsm), None], look_table: Some(look), tone_curve: None, gain_table_map: None };
+    let dng = lightcraft_raw::write_dng(&raw, &Default::default()).unwrap();
+    let (img, info) = load_bytes(&dng, 64).unwrap();
+    assert!(info.profile_look.is_some());
+
+    let top_sample = img.data[(img.height / 4) * img.width + img.width / 2];
+    let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, top_sample);
+    let mut settings = lightcraft_develop::DevelopSettings::default();
+    settings.wb.mode = lightcraft_develop::WbMode::Custom;
+    settings.wb.ir_temp = ir_temp;
+    settings.wb.ir_tint = ir_tint;
+
+    let mut balanced = img.clone();
+    lightcraft_pipeline::local::white_balance(&mut balanced, &info, &settings);
+
+    for (label, y_row) in [("midtone", balanced.height / 4), ("bright", (3 * balanced.height) / 4)] {
+        let p = balanced.data[y_row * balanced.width + balanced.width / 2];
+        let mx = p[0].max(p[1]).max(p[2]);
+        let mn = p[0].min(p[1]).min(p[2]);
+        let spread = (mx - mn) / mx.max(1e-6);
+        assert!(spread < 0.05, "{label} patch should be neutral after deferred profile_look WB, got {p:?} (spread {spread:.3})");
+    }
 }
 
 /// Corrections used while fitting a DNG's preview must not be baked into its editable source.

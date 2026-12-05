@@ -348,9 +348,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let has_ir_wb = vals.iter().any(|(k, _)| k == "wb.irTemp" || k == "wb.irTint");
                     if has_kelvin_wb || has_ir_wb {
                         lightcraft_pipeline::local::normalize_wb(d, info);
-                        if d.wb.mode == WbMode::AsShot
-                            || (has_ir_wb && !has_kelvin_wb && (d.wb.mode != WbMode::Custom || (d.wb.ir_temp == 0.0 && d.wb.ir_tint == 0.0)))
-                        {
+                        if d.wb.mode == WbMode::AsShot || (has_ir_wb && !has_kelvin_wb) {
                             d.wb.temp = info.as_shot_temp;
                             d.wb.tint = info.as_shot_tint;
                         }
@@ -403,10 +401,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.wb.mode = WbMode::Custom;
                 } else if c == "wb.irTemp" || c == "wb.irTint" {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
-                    if d.wb.mode != WbMode::Custom || (d.wb.ir_temp == 0.0 && d.wb.ir_tint == 0.0) {
-                        d.wb.temp = info.as_shot_temp;
-                        d.wb.tint = info.as_shot_tint;
-                    }
+                    d.wb.temp = info.as_shot_temp;
+                    d.wb.tint = info.as_shot_tint;
                     d.wb.mode = WbMode::Custom;
                 }
                 let v = controls::get(d, &c).unwrap_or(spec.default);

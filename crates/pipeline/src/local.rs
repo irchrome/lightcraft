@@ -257,26 +257,17 @@ pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]
     if info.is_mono_source {
         return None;
     }
+    if let Some(ir) = (s.wb.mode != lightcraft_develop::WbMode::AsShot).then(|| ir_wb_matrix_for(info, s.wb.ir_temp, s.wb.ir_tint)).flatten() {
+        // Wide IR WB supersedes Kelvin Temp/Tint so stale/pasted/clamped Kelvin values never stack on top.
+        return Some(ir.to_f32());
+    }
     let rebalance = |target: craft_color_transform::Xy| {
         let cc = info.camera_color.as_deref()?;
         lightcraft_raw::color::rebalance(&cc.tags, cc.developed_for, crate::bridge::from_craft_xy(target)).map(crate::bridge::to_craft_mat3)
     };
     let cb: Option<&dyn Fn(craft_color_transform::Xy) -> Option<craft_color_transform::Mat3>> =
         (info.camera_color.is_some() && info.raw && !info.relative_wb).then_some(&rebalance);
-    let base = craft_develop::local::wb_matrix_for_with(&crate::bridge::to_craft_wb_source(info), &crate::bridge::to_craft_settings(s), cb);
-    let ir = (s.wb.mode != lightcraft_develop::WbMode::AsShot).then(|| ir_wb_matrix_for(info, s.wb.ir_temp, s.wb.ir_tint)).flatten();
-    match (base, ir) {
-        (None, None) => None,
-        (Some(b), None) => Some(b),
-        (None, Some(i)) => Some(i.to_f32()),
-        (Some(b), Some(i)) => {
-            let m = i.mul(&lightcraft_color::Mat3(b.map(|r| r.map(f64::from))));
-            let g = m.apply([1.0, 1.0, 1.0]);
-            let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
-            let m = if y.is_finite() && y.abs() > 1e-12 { m.mul(&lightcraft_color::Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y)) } else { m };
-            Some(m.to_f32())
-        }
-    }
+    craft_develop::local::wb_matrix_for_with(&crate::bridge::to_craft_wb_source(info), &crate::bridge::to_craft_settings(s), cb)
 }
 
 pub fn effective_wb(info: &SourceInfo, s: &DevelopSettings) -> (f64, f64) {

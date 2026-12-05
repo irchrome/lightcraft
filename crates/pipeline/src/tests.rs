@@ -1170,3 +1170,31 @@ fn ir_wb_neutralizes_extreme_infrared_casts_and_invalidates_stage_cache() {
     let shifted = render_cached(&src, &info, &s, &req, &cache).image.data;
     assert_ne!(base, shifted, "StageCache must invalidate when wb.ir_temp/ir_tint change");
 }
+
+#[test]
+fn ir_wb_supersedes_stale_or_clamped_kelvin_wb() {
+    use crate::local::{ir_wb_matrix_for, wb_matrix_for};
+    use lightcraft_develop::{WbMode, WbScale};
+
+    let info = SourceInfo { raw: true, relative_wb: false, as_shot_temp: 7651.0, as_shot_tint: 164.0, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.wb.mode = WbMode::Custom;
+    s.wb.temp = 3325.0;
+    s.wb.tint = -9.0;
+    s.wb.scale = WbScale::Kelvin;
+    s.wb.ir_temp = -55.0;
+    s.wb.ir_tint = -52.0;
+
+    let got = wb_matrix_for(&info, &s).expect("expected IR WB matrix");
+    let expected = ir_wb_matrix_for(&info, -55.0, -52.0).expect("expected direct IR WB matrix").to_f32();
+    for r in 0..3 {
+        for c in 0..3 {
+            assert!((got[r][c] - expected[r][c]).abs() < 1e-6, "IR WB must supersede stale Kelvin WB at [{r}][{c}]: {got:?} vs {expected:?}");
+        }
+    }
+
+    s.wb.ir_temp = 0.0;
+    s.wb.ir_tint = 0.0;
+    let kelvin_only = wb_matrix_for(&info, &s).expect("expected Kelvin WB matrix when IR WB is zero");
+    assert_ne!(kelvin_only, expected);
+}
