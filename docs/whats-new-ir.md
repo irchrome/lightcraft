@@ -2,6 +2,11 @@
 
 ## LightCraft IR 0.22.0-ir (Beta)
 
+### QA Fixes, Highlight Protection & DNG / IR WB Polish (beta.5)
+- **Clean sky highlights under IR & strong WB shifts (`HighlightClipMap` & `sensor_basis` guard):** excludes overfitted per-file JPEG look matrices (`cond > 8.0` or `det <= 0`) from sensor-space `M·D·M⁻¹` IR WB conjugation and tracks sensor-rebuilt neutral highlights (`CLIPPED_*` + `FROM_CLIPPED_*`) via `HighlightClipMap` so post-decode IR and Kelvin WB shifts keep clipped sky highlights neutral (CPU + GPU parity) without desaturating unclipped foliage.
+- **Deferred DNG profile look tables & decoupled IR WB:** defers embedded DNG `ProfileHueSatMap` and `ProfileLookTable` past white balance (fixing unrecoverable blue casts on 590 nm / IR DNGs) and decouples wide `wb.irTemp` / `wb.irTint` from stale or clamped Kelvin `Temp`/`Tint`.
+- **Channel-permutation-aware IR WB, neutral mixes & SuperBlue / Chrome / BEN2 QA fixes:** projects perceptual Blue↔Yellow / Green↔Magenta sliders across all 6 RGB channel permutations (`SwapGB`, `SwapRG`, `RotateRGB`, `RotateRBG`, `SwapRB`), preserves SuperBlue base and foliage during `mixerNeutralPick`, syncs 62 neutral-preserving clean-room mixes from `ir-profiles-hub`, routes `Filter Neutral WB` (`develop.irChromeNeutral`) to wide `wb.irTemp`/`wb.irTint` on built-in `Color` (and Kelvin on DCPs), tightens SuperBlue cyan/sky hue protection (`>= 185°`), adds BEN2 degenerate landscape-mask fallback (`is_degenerate_scene_mask`), and refines tooltips across IR, Debayer, and Masking panels.
+
 ### Rebased on upstream LightCraft v0.22.0
 - **Optics ▸ AI Defringe:** optional model-driven colour-fringe removal (configure a user-supplied model in Settings ▸ AI Defringe).
 - **WB-balanced RAW demosaicing:** removes thin yellow/green/cyan/magenta outlines along high-contrast branches, foliage, and highlights against bright skies.

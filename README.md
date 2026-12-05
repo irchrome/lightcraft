@@ -9,11 +9,12 @@ An infrared photography fork of [storytold/lightcraft](https://github.com/storyt
 
 ![LightCraft IR — IR-FALSE-COLOR workflow](docs/images/ir-false-color-showcase.jpg)
 
-## Download (macOS)
+## Download (macOS & Windows)
 
-Prebuilt macOS (Apple Silicon, `aarch64`) binaries are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases/latest):
+Prebuilt **0.22.0-ir.1-beta.5** binaries for macOS (Apple Silicon, `aarch64`) and Windows (`x64`) are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) ([latest release](https://github.com/irchrome/lightcraft/releases/latest)):
 
-1. Download `LightCraft-IR-*-macos-aarch64.dmg` from [GitHub Releases](https://github.com/irchrome/lightcraft/releases/latest).
+**macOS (Apple Silicon, `aarch64`):**
+1. Download `LightCraft-IR-*-macos-aarch64.dmg` (pure Rust, `MIT OR Apache-2.0`, without LibRaw).
 2. Open the DMG and drag **`LightCraft IR.app`** into `/Applications`.
 3. Because community fork builds are ad-hoc signed, on first launch run:
    ```sh
@@ -21,35 +22,44 @@ Prebuilt macOS (Apple Silicon, `aarch64`) binaries are available on [GitHub Rele
    ```
    *(or allow it in **System Settings → Privacy & Security → Open Anyway**).*
 
-> **Note:** Prebuilt releases are pure Rust (`MIT OR Apache-2.0`) and do **not** bundle LibRaw. If you need Nikon High Efficiency NEF (`HE` / `HE★`) decoding, build locally with `--features lightcraft/nikon-he` against a local LibRaw build (see [`IR-FORK.md`](IR-FORK.md)).
+**Windows (`x64`, portable):**
+1. Download `LightCraft-IR-*-windows-x64-portable.zip` (pure Rust, `MIT OR Apache-2.0`, static CRT — no VC++ redistributable required).
+2. Extract the archive and run **`LightCraft-IR.exe`** (CLI `lightcraft-cli.exe` is also included).
+
+> **Note:** Prebuilt releases are pure Rust (`MIT OR Apache-2.0`) and do **not** bundle LibRaw. If you need Nikon High Efficiency NEF (`HE` / `HE★`) decoding, build locally with `--features lightcraft/nikon-he,lightcraft-cli/nikon-he` against a local LibRaw build (see [`IR-FORK.md`](IR-FORK.md)).
 
 ## What LightCraft IR adds
 
-- **Three IR workspaces at the top of `Edit`:**
-  - **`IR-FALSE-COLOR`** — camera-bound IR `.dcp` profiles, white-balance (`W`) and neutral mixer pickers, `Temp` down to `1300 K`, `Exposure`, prominent `Swap Red and Blue (sRGB)`, 46 filterable clean-room sRGB false-color mixes (`Swaps`, `Swap Variants`, `Creative`, `Fitted Looks`, `Built-in`), plus `Vibrance` and `Saturation`.
+- **Five dedicated IR & monochrome workspaces at the top of `Edit`:**
+  - **`MONO / DEBAYER`** — sensor-level monochrome RAW debayering (`MonoRaw`, `MonoEqualized` with Global and 2D polynomial + `r⁴` Adaptive phase equalization + local residual, `MonoSuperpixel`, single-channel extraction), post-equalization 8-neighbor hot/dead pixel suppression, 29 clean-room monochrome film presets (H&D curve, 7 base curves, edge-preserving NR, halation, 6 print toners), and Adams Zone ticks on the histogram.
+  - **`IR-FALSE-COLOR`** — camera-bound IR `.dcp` profiles, white-balance (`W`) and neutral mixer pickers, wide DCP-free IR WB + `1300 K` lower Kelvin floor, `Exposure`, prominent `Swap Red and Blue (sRGB)`, 62 filterable clean-room sRGB false-color mixes (`Swaps`, `Swap Variants`, `Creative`, `Fitted Looks`, `Built-in`) with live hover preview, plus `Vibrance` and `Saturation`.
   - **`IR-MONO`** — neutral pickers, 7 infrared monochrome mixes (`Mono from Red (IR)`, `IR Mono Swap BW`, and classic B&W IR/colour filter mixes), plus `Exposure`, `Contrast`, `Whites`, `Blacks`, `Clarity`, and `Dehaze`.
-  - **`AEROCHROME`** — camera-bound Chrome / Aerochrome `.dcp` profiles, white balance and `Exposure`, `Vibrance` / `Saturation`, `Foliage & Sky HSL`, and `Primary Calibration`.
-- **Accurate IR white balance & clean whites:** `1300 K` lower Kelvin floor for deep-red IR raws, imported DCP `HueSatMap` and `LookTable` applied **after** white balance (Adobe DNG Spec, Chapter 6), RGB Channel Mixer + Neutral Picker, and automatic channel-swap reset when switching camera profiles (single-step `Undo`).
+  - **`AEROCHROME`** — camera-bound Chrome / Aerochrome `.dcp` profiles, clean-room Classic E-6 (`Standard`, `Lite`, `Compatible`, `Portrait`, balanced/high-red bands) and 80A looks (zero R↔B swap), OkLCh finishes, film highlight roll-off curve, measured **`Filter Neutral WB`** (`develop.irChromeNeutral`), `Exposure`, `Vibrance` / `Saturation`, `Foliage & Sky HSL`, and `Primary Calibration`.
+  - **`IR-SUPERBLUE`** — 7 dual-band sky base matrices (`Snow Cobalt`, `Vivid Gold`, `Cobalt Gold`, `Vivid Orange`, `Autumn Amber`, `Coral Azure`, `Neutral Tame`) paired with a native Cartesian OkLab foliage palette (`Base`, `Yellow`, `Orange`, `Red`, `Pink`) on CPU and GPU, protecting cobalt skies, clouds, snow, and neutral stone (`>= 185°` cyan/sky gate).
+- **Accurate IR white balance, neutral mixes & highlight protection:** singularity-free `wb.irTemp` / `wb.irTint` (`±200`) for DCP-free RAWs on built-in `Color`, perceptual Temp/Tint projection across all 6 RGB channel permutations, `1300 K` lower Kelvin floor, post-WB `HueSatMap` / `LookTable` evaluation for both `.dcp` profiles and DNGs, `HighlightClipMap` highlight neutrality under strong WB shifts (with `sensor_basis` condition guard), and single-step `Undo` swap reset on profile switch.
+- **Open AI Masking (`SAM 2.1`, `BEN2`, `EoMT`, `OWLv2`):** permissive Apache-2.0 / MIT local interactive segmentation, foreground matting (with degenerate landscape-fill fallback), semantic Subject/Sky/Background masks, and open-vocabulary text masks alongside SAM 3 ([`tools/install-open-masks.sh`](tools/install-open-masks.sh)).
 - **Soft gamut compression (`ir_gamut`):** ACES Reference Gamut Compression on CPU and GPU (active only with a user `.dcp` or non-neutral channel mixer) to prevent flat yellow/cyan fills in saturated IR skies while leaving normal photos untouched.
 - **Camera-bound `.dcp` profiles & Lightroom recovery:** `.dcp` profiles match strictly by `UniqueCameraModel` and recover missing camera/lens metadata from imported `.lrcat` catalogs and RAW EXIF headers.
-- **Extended RAW decoding:** compressed 12-bit Olympus `.ORF` support and optional local Nikon High Efficiency `.NEF` (`HE` / `HE★`) via `--features lightcraft/nikon-he`.
-- **Standalone macOS app (`LightCraft IR.app`):** distinct infrared praying-mantis app icon and disabled upstream auto-update checks.
+- **Extended RAW decoding:** compressed 12-bit Olympus `.ORF` support (`ir_olympus12`), optional local Nikon High Efficiency `.NEF` (`HE` / `HE★`), and automatic NEF capability re-probe.
+- **Standalone macOS app (`LightCraft IR.app`) & test flavors:** distinct infrared praying-mantis app icon, disabled upstream auto-update checks, and isolated side-by-side feature test bundles (`tools/install-macos-app.sh`).
 
 ## Quick IR Workflow
 
-1. **False-Color IR (`550–720 nm`):** Open **`Edit ▸ IR-FALSE-COLOR`**, pick an **IR `.dcp`** profile (or import one with **Import DCP…**), click **`W`** (or the neutral mixer target) on white foliage/clouds/neutral stone, adjust **`Exposure`**, then apply **`Swap Red and Blue (sRGB)`** or choose a recipe from `Swaps` / `Swap Variants`.
-2. **Monochrome IR (`720 / 850 nm`):** Open **`Edit ▸ IR-MONO`**, balance foliage/neutral grey with **`W`**, pick **`Mono from Red (IR)`** or `IR Mono Swap BW`, and shape tonal contrast.
-3. **Aerochrome / IRChrome:** Open **`Edit ▸ AEROCHROME`**, select a **Chrome / Aerochrome `.dcp`**, set white balance and `Exposure`, and fine-tune **`Foliage & Sky HSL`** and **`Primary Calibration`**.
+1. **False-Color IR (`550–720 nm`):** Open **`Edit ▸ IR-FALSE-COLOR`**, pick an **IR `.dcp`** profile (or stay on built-in `Color`), click **`W`** (or the neutral mixer target) on white foliage/clouds/neutral stone, adjust **`Exposure`**, then apply **`Swap Red and Blue (sRGB)`** or choose a recipe from `Swaps` / `Swap Variants`.
+2. **SuperBlue IR (`470 / 590 nm`):** Open **`Edit ▸ IR-SUPERBLUE`**, balance white/clouds with **`W`**, choose a dual-band sky base (`Cobalt Gold`, `Snow Cobalt`, etc.), and tune foliage (`Yellow`, `Orange`, `Red`, `Pink`) via the OkLab foliage palette.
+3. **Aerochrome / IRChrome:** Open **`Edit ▸ AEROCHROME`**, click **`Filter Neutral WB`** (or pick WB on clouds/grey), select a **Classic E-6** or **80A** base look + `E-6 Finish`, and refine **`Foliage & Sky HSL`** or **`Primary Calibration`**.
+4. **Monochrome IR (`720 / 850 nm`):** Open **`Edit ▸ IR-MONO`**, balance foliage/neutral grey with **`W`**, pick **`Mono from Red (IR)`** or `IR Mono Swap BW`, and shape tonal contrast.
+5. **Native Monochrome RAW:** Open **`Edit ▸ MONO / DEBAYER`** (or the `Debayer` panel), pick `MonoEqualized` (`Adaptive` or `Global`) for Bayer phase equalization and apply one of the 29 film presets.
 
 ## Building from source (macOS)
 
 See [`AGENTS.md`](AGENTS.md), [`IR-FORK.md`](IR-FORK.md), and [`docs/IR-FORK-INVENTORY.md`](docs/IR-FORK-INVENTORY.md).
 
 ```sh
-./tools/install-macos-app.sh --install
+./tools/install-macos-app.sh --flavor ir --install
 ```
 
-Add `--nikon-he` if you have a local LibRaw build in `~/Documents/_vendor/LibRaw` (or `LIBRAW_DIR`), or `--dmg dist/release/LightCraft-IR.dmg` to build a DMG.
+Add `--nikon-he` if you have a local LibRaw build in `~/Documents/_vendor/LibRaw` (or `LIBRAW_DIR`), or `--dmg dist/release/LightCraft-IR.dmg` to build a pure-Rust DMG.
 
 ## Compatibility & Licence
 
