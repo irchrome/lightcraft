@@ -34,6 +34,18 @@ pub(super) fn is_chrome_profile(pid: &str, name: &str) -> bool {
     p.contains("chrome") || p.contains("aero") || p.contains("80a") || n.contains("chrome") || n.contains("aero") || n.contains("80a")
 }
 
+/// True when `(pid, name)` is a legacy Adobe-workaround `Infrared Temp` `.dcp` profile
+/// (superseded by built-in `Color` + wide `wb.irTemp` / `wb.irTint`).
+pub(crate) fn is_legacy_infrared_temp_dcp(pid: &str, name: &str) -> bool {
+    if !is_dcp_id(pid) {
+        return false;
+    }
+    let has_marker = |s: &str| {
+        s.contains("infrared temp") || s.contains("infrrared temp") || s.contains("infrared -") || s.contains("infrared +") || s.contains("ir temp")
+    };
+    has_marker(&pid.to_ascii_lowercase()) || has_marker(&name.to_ascii_lowercase())
+}
+
 fn ir_section_tip(id: &str) -> &'static str {
     match id {
         "monoDebayer" => "Monochrome sensor debayering, 2×2 phase equalization, defect repair, and monochrome film looks (⌥-click for Solo Mode)",
@@ -244,8 +256,91 @@ pub(super) fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id
     }
 }
 
-fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+/// Shared camera-profile selector block for IR Edit sections.
+///
+/// Built-in `Color` + wide `wb.irTemp`/`wb.irTint` is the primary workflow, so legacy `.dcp`
+/// selection is hidden behind `Enable DCP selection (legacy)` (`UiState::legacy_dcp_selection`).
+/// If the active photo already uses a `.dcp` profile while the toggle is off, the active `.dcp`
+/// and `Color` stay visible so the user can always return to `Color` in one click.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn legacy_dcp_profile_block(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    d: &DevelopSettings,
+    id: PhotoId,
+    is_raw: bool,
+    section_title: &str,
+    prefix: &str,
+    dcps: &[(String, String)],
+    empty_msg: &str,
+    import_tip: &str,
+    show_preview_notice: bool,
+) {
     let t = Tokens::get(ui.ctx());
+    let profile_prefix = format!("{prefix}Profile");
+    sub_title(ui, section_title);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let mut enabled = app.ui.legacy_dcp_selection;
+        let cb = ui
+            .checkbox(&mut enabled, crate::i18n::tr("Enable DCP selection (legacy)"))
+            .on_hover_text(crate::i18n::tr(
+                "Show legacy camera .dcp profiles (such as Infrared Temp -50/-100) and DCP import; off by default because Color uses native wide-range IR white balance",
+            ));
+        register(ui, format!("check:{prefix}LegacyDcp"), cb.rect);
+        if cb.changed()
+            && let Err(e) = app.run("view.legacyDcpSelection", json!({"on": enabled}))
+        {
+            app.toast(ui.ctx(), e);
+        }
+
+        if app.ui.legacy_dcp_selection {
+            let color_label = crate::i18n::tr("Color").to_string();
+            profile_row(app, ui, d, &profile_prefix, "lc.color", &color_label);
+            for (pid, name) in dcps {
+                profile_row(app, ui, d, &profile_prefix, pid, name);
+            }
+            if is_raw && dcps.is_empty() {
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(crate::i18n::tr(empty_msg)).size(11.5).color(t.text_dim));
+            }
+            if show_preview_notice {
+                preview_only_dcp_notice(app, ui, id, is_raw, &format!("{prefix}PreviewOnly"), &t);
+            }
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                if text_button(ui, &format!("{prefix}ImportDcp"), "Import DCP…", false)
+                    .on_hover_text(crate::i18n::tr(import_tip))
+                    .clicked()
+                {
+                    let _ = app.run("file.importPresets", json!({}));
+                }
+                if text_button(ui, &format!("{prefix}BrowseProfiles"), "Browse Profiles", false)
+                    .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
+                    .clicked()
+                {
+                    let _ = app.run("panel.profiles", json!({}));
+                }
+            });
+        } else {
+            if is_dcp_id(&d.profile.id) {
+                let color_label = crate::i18n::tr("Color").to_string();
+                profile_row(app, ui, d, &profile_prefix, "lc.color", &color_label);
+                let active_name = app.session.profile_info(&d.profile.id).map(|(n, _)| n.to_string()).unwrap_or_else(|| d.profile.id.clone());
+                profile_row(app, ui, d, &profile_prefix, &d.profile.id, &active_name);
+            }
+            if show_preview_notice {
+                preview_only_dcp_notice(app, ui, id, is_raw, &format!("{prefix}PreviewOnly"), &t);
+            }
+        }
+    });
+    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
+        control(app, ui, d, "profile.amount", true);
+        ui.add_space(4.0);
+    }
+}
+
+fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     let ir_dcps: Vec<(String, String)> = app
         .session
         .imported_profiles_for(Some(id))
@@ -255,39 +350,19 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         .collect();
     let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
 
-    sub_title(ui, "Camera Profile");
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let color_label = crate::i18n::tr("Color").to_string();
-        profile_row(app, ui, d, "irFcProfile", "lc.color", &color_label);
-        for (pid, name) in &ir_dcps {
-            profile_row(app, ui, d, "irFcProfile", pid, name);
-        }
-        if is_raw && ir_dcps.is_empty() {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(crate::i18n::tr("No IR camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
-        }
-        preview_only_dcp_notice(app, ui, id, is_raw, "irFcPreviewOnly", &t);
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irFcImportDcp", "Import DCP…", false)
-                .on_hover_text(crate::i18n::tr("Import custom camera colour profiles (.dcp) or 3D LUTs from disk"))
-                .clicked()
-            {
-                let _ = app.run("file.importPresets", json!({}));
-            }
-            if text_button(ui, "irFcBrowseProfiles", "Browse Profiles", false)
-                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
-                .clicked()
-            {
-                let _ = app.run("panel.profiles", json!({}));
-            }
-        });
-    });
-    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
-        control(app, ui, d, "profile.amount", true);
-        ui.add_space(4.0);
-    }
+    legacy_dcp_profile_block(
+        app,
+        ui,
+        d,
+        id,
+        is_raw,
+        "Camera Profile",
+        "irFc",
+        &ir_dcps,
+        "No IR camera profiles for this camera yet.",
+        "Import custom camera colour profiles (.dcp) or 3D LUTs from disk",
+        true,
+    );
 
     sub_title(ui, "White Balance");
     picker_bar(app, ui, "irFcWbPicker", "irFcMixerPicker", "irFcResetMixer", "channelMixer");
@@ -560,7 +635,17 @@ mod tests {
         let ir_widget = format!("irFcProfile:{ir_id}");
         let chrome_widget = format!("irFcProfile:{chrome_id}");
         let eighty_a_widget = format!("irFcProfile:{eighty_a_id}");
-        assert!(widget(&h, &ir_widget).is_some(), "missing IR DCP in IR-FALSE-COLOR");
+        // Legacy DCP selection is hidden by default behind the opt-in checkbox
+        assert!(!h.app.ui.legacy_dcp_selection);
+        assert!(widget(&h, &ir_widget).is_none(), "legacy IR DCP must be hidden by default");
+        assert!(widget(&h, "button:irFcImportDcp").is_none(), "legacy Import DCP button must be hidden by default");
+        assert_fits(&h, panel, &["check:irFcLegacyDcp", "button:irFcSwapRB"]);
+
+        // Ticking Enable DCP selection (legacy) reveals camera-bound IR DCPs and import controls
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irFcLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(h.app.ui.legacy_dcp_selection);
+        assert!(widget(&h, &ir_widget).is_some(), "missing IR DCP in IR-FALSE-COLOR once legacy DCP selection is enabled");
         assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must not appear in IR-FALSE-COLOR");
         assert!(widget(&h, &eighty_a_widget).is_none(), "80A DCP must not appear in IR-FALSE-COLOR");
         assert!(widget(&h, "irFcMix:own-swap-amber").is_some());
@@ -573,6 +658,7 @@ mod tests {
             &h,
             panel,
             &[
+                "check:irFcLegacyDcp",
                 "irFcProfile:lc.color",
                 &ir_widget,
                 "button:irFcImportDcp",
@@ -613,6 +699,13 @@ mod tests {
         assert!(d.ir_mix.is_none(), "swap must auto-reset on profile change");
         assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
         assert!(widget(&h, "slider:profile.amount").is_none(), "DCP profiles should not show a dead Amount slider");
+
+        // Turning legacy DCP selection back off while a DCP is active keeps the active DCP and Color reachable
+        h.app.run("view.legacyDcpSelection", json!({"on": false})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, &ir_widget).is_some(), "active DCP must stay visible when toggle is turned off");
+        assert!(widget(&h, "irFcProfile:lc.color").is_some(), "Color must stay reachable to leave an active DCP");
+        assert!(widget(&h, "button:irFcImportDcp").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -656,6 +749,9 @@ mod tests {
         let chrome_widget = format!("irAeroProfile:{chrome_id}");
         let eighty_a_widget = format!("irAeroProfile:{eighty_a_id}");
         let non_chrome_widget = format!("irAeroProfile:{ir_id}");
+        assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must be hidden by default behind legacy toggle");
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irAeroLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
         assert!(widget(&h, &chrome_widget).is_some(), "missing Chrome DCP");
         assert!(widget(&h, &eighty_a_widget).is_some(), "missing 80A DCP");
         assert!(widget(&h, &non_chrome_widget).is_none(), "non-Chrome DCP must not appear in AEROCHROME");
@@ -725,6 +821,8 @@ mod tests {
         assert!(widget(&h, "slider:wb.tempRel").is_none());
         assert!(widget(&h, "slider:wb.temp").is_none());
 
+        h.app.run("view.legacyDcpSelection", json!({"on": true})).unwrap();
+        h.settle(SETTLE);
         let ir_widget = format!("irFcProfile:{ir_id}");
         assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
         h.settle(SETTLE);
@@ -778,6 +876,33 @@ mod tests {
         assert!(widget(&h, "slider:wb.irTemp").is_some(), "Nikon RAW on lc.color must expose IR Temp slider");
         assert!(widget(&h, "slider:wb.irTint").is_some(), "Nikon RAW on lc.color must expose IR Tint slider");
         assert!(widget(&h, "slider:wb.temp").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_infrared_temp_dcp_matcher_distinguishes_legacy_temp_dcps_from_other_profiles() {
+        use super::is_legacy_infrared_temp_dcp;
+        assert!(is_legacy_infrared_temp_dcp("dcp:zf-ir50", "Z f - Infrared Temp -50"));
+        assert!(is_legacy_infrared_temp_dcp("dcp:ep5-ir100", "Infrrared Temp -100"));
+        assert!(is_legacy_infrared_temp_dcp("dcp:em1ii-ir", "E-M1 II Infrared -100"));
+        assert!(!is_legacy_infrared_temp_dcp("lc.color", "Infrared Temp -50"));
+        assert!(!is_legacy_infrared_temp_dcp("dcp:zf-chrome", "Nikon Z f Chrome"));
+        assert!(!is_legacy_infrared_temp_dcp("dcp:studio", "Nikon Z f ColorChecker"));
+    }
+
+    #[test]
+    fn profiles_browser_hides_legacy_infrared_temp_dcps_until_toggle_enabled() {
+        let (mut h, ir_id, chrome_id, _, dir) = app_with_nikon_raw_and_dcps("profiles-browser");
+        h.app.run("panel.profiles", json!({})).unwrap();
+        h.settle(SETTLE);
+        let ir_cell = format!("profileCell:{ir_id}");
+        let chrome_cell = format!("profileCell:{chrome_id}");
+        assert!(widget(&h, &ir_cell).is_none(), "legacy Infrared Temp DCP must be hidden in Profiles browser by default");
+        assert!(widget(&h, &chrome_cell).is_some(), "non-Infrared-Temp DCP remains reachable in Profiles browser");
+
+        h.app.run("view.legacyDcpSelection", json!({"on": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, &ir_cell).is_some(), "legacy Infrared Temp DCP must appear once Enable DCP selection (legacy) is on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

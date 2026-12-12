@@ -99,6 +99,10 @@ pub struct UiState {
     pub open_flyouts: Vec<String>,
     /// Solo Mode (`view.soloSections`): opening one Edit section closes the others.
     pub single_panel: bool,
+    /// Fork (infrared): reveal legacy `.dcp` profile selection (e.g. `Infrared Temp -50 / -100`)
+    /// in IR Edit sections and Profile menus (`view.legacyDcpSelection`). Off by default because
+    /// built-in `Color` provides native wide-range DCP-free IR white balance (`wb.irTemp`/`wb.irTint`).
+    pub legacy_dcp_selection: bool,
     pub show_clipping: bool,
     pub histogram: bool,
     /// Soft proofing (S in the loupe): render as `proof` would hold the photo.
@@ -698,6 +702,7 @@ impl Default for UiState {
             status: String::new(),
             dialog: None,
             print: Default::default(),
+            legacy_dcp_selection: false,
         }
     }
 }

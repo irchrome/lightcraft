@@ -1089,6 +1089,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.set_single_panel(on.unwrap_or(!app.ui.single_panel));
             json!({"soloSections": app.ui.single_panel})
         }),
+        "view.legacyDcpSelection" => bool_param(id, p, "on").map(|on| {
+            app.ui.legacy_dcp_selection = on.unwrap_or(!app.ui.legacy_dcp_selection);
+            json!({"legacyDcpSelection": app.ui.legacy_dcp_selection})
+        }),
         "view.filterBar" => {
             app.ui.filter_bar = !app.ui.filter_bar;
             if app.ui.filter_bar && !matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid) {
