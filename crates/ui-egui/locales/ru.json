@@ -2856,5 +2856,8 @@
   "Warm Silver": "Тёплое серебро",
   "Selenium": "Селен",
   "Platinum": "Платина",
-  "Cyanotype": "Цианотипия"
+  "Cyanotype": "Цианотипия",
+  "Classic E-6 — Deep Crimson": "Classic E-6 — Глубокий кармин",
+  "High-separation dual-band E-6 linear matrix for DCP-free Color + IR WB: deepens sunlit orange foliage into rich crimson with crisp blue sky while keeping neutrals exact (click again to turn off)": "Линейная двухдиапазонная матрица E-6 с усиленным разделением для Color + ИК-ББ без DCP: переводит оранжевую листву в глубокий кармин при чистом синем небе и точных нейтралях (повторный клик выключает)",
+  "Set wide DCP-free IR white balance from measured camera-filter anchor (reaches beyond 2000 K on Color; uses Kelvin + residual mixer on legacy DCPs)": "Выставить широкий ИК-ББ без DCP по замеренному якорю камеры и фильтра (работает за пределами 2000 K на Color; на legacy DCP использует Кельвины и остаточный микшер)"
 }

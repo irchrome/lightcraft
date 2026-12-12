@@ -11,8 +11,9 @@
 //! `d = (max − c) / max` (0 neutral, 1 on the boundary, >1 outside) is kept below [`THRESHOLD`] and
 //! compressed smoothly above it so that [`LIMIT`] lands on the boundary. More saturated stays more
 //! saturated, so the gradient survives; the hard clip after it only catches what is still beyond.
-//! Applied only to infrared edits ([`active`]): a user DCP camera profile or a channel mixer that
-//! isn't neutral. Mirrored in `lightcraft-gpu`'s `finish.wgsl` (`ir_compress`).
+//! Applied only to infrared edits ([`active`]): a user DCP camera profile, a non-neutral channel
+//! mixer, or wide DCP-free IR white balance (`wb.ir_temp` / `wb.ir_tint`). Mirrored in
+//! `lightcraft-gpu`'s `finish.wgsl` (`ir_compress`).
 
 use lightcraft_develop::DevelopSettings;
 
@@ -24,9 +25,11 @@ pub const LIMIT: f32 = 2.2;
 pub const POWER: f32 = 1.2;
 
 /// Whether a photo's edit is an infrared one: a user camera profile (`dcp:` ids, the imported .dcp
-/// profiles) or a channel mixer that is on and not neutral.
+/// profiles), a channel mixer that is on and not neutral, or active wide DCP-free IR white balance.
 pub fn active(s: &DevelopSettings) -> bool {
-    s.profile.id.starts_with("dcp:") || (s.section_enabled("channelMixer") && !s.channel_mixer.is_identity())
+    s.profile.id.starts_with("dcp:")
+        || (s.section_enabled("channelMixer") && !s.channel_mixer.is_identity())
+        || (s.wb.mode != lightcraft_develop::WbMode::AsShot && (s.wb.ir_temp != 0.0 || s.wb.ir_tint != 0.0))
 }
 
 /// The scale `s` of the ACES compression curve for [`THRESHOLD`], [`LIMIT`], [`POWER`].
@@ -117,6 +120,16 @@ mod tests {
         assert!(active(&s));
         s.disabled_sections.push("channelMixer".into());
         assert!(!active(&s));
+        // Wide DCP-free IR WB activates gamut compression only when WB is not AsShot
+        s.wb.ir_temp = -85.0;
+        assert!(!active(&s), "AsShot must ignore stale ir_temp");
+        s.wb.mode = lightcraft_develop::WbMode::Custom;
+        assert!(active(&s), "active wide IR WB on lc.color must enable ir_gamut");
+        s.wb.ir_temp = 0.0;
+        s.wb.ir_tint = 42.0;
+        assert!(active(&s), "active wide IR tint on lc.color must enable ir_gamut");
+        s.wb.ir_tint = 0.0;
+        assert!(!active(&s), "ordinary Custom Kelvin WB must not enable ir_gamut");
     }
 
     #[test]

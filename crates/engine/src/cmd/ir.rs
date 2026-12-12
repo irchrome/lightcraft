@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "IR Chrome / 80A Look",
             [],
             None,
-            "{base: own-aerochrome-e6-standard | own-aerochrome-e6-lite | own-aerochrome-e6-compat | own-aerochrome-e6-portrait | own-aerochrome-e6-soviet | own-aerochrome-e6-aerored | own-80a-aerochrome-match | own-80a-native, finish?: base | e6 | portrait | coral, rolloff?: bool} → {mixer, darker, irMix, base, finish, rolloff} — applies a clean-room IR Chrome (Classic E-6) or 80A 3x3 sRGB matrix (no R<->B swap), optional OkLCh finish, and highlight roll-off curve in one undo step without modifying HSL sliders",
+            "{base: own-aerochrome-e6-standard | own-aerochrome-e6-deep | own-aerochrome-e6-lite | own-aerochrome-e6-compat | own-aerochrome-e6-portrait | own-aerochrome-e6-soviet | own-aerochrome-e6-aerored | own-80a-aerochrome-match | own-80a-native, finish?: base | e6 | portrait | coral, rolloff?: bool} → {mixer, darker, irMix, base, finish, rolloff} — applies a clean-room IR Chrome (Classic E-6) or 80A 3x3 sRGB matrix (no R<->B swap), optional OkLCh finish, and highlight roll-off curve in one undo step without modifying HSL sliders",
             has_active,
             |s, p| {
                 const C: &str = "develop.irChromeLook";

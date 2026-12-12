@@ -26,6 +26,9 @@ use crate::{HoverPreview, LightcraftApp};
 fn chrome_base_tip(base: IrChromeBase) -> &'static str {
     match base {
         IrChromeBase::Standard => "Balanced dual-band E-6 slide matrix with crimson foliage and crisp blue sky (click again to turn off)",
+        IrChromeBase::DeepCrimson => {
+            "High-separation dual-band E-6 linear matrix for DCP-free Color + IR WB: deepens sunlit orange foliage into rich crimson with crisp blue sky while keeping neutrals exact (click again to turn off)"
+        }
         IrChromeBase::Lite => "Gentle dual-band E-6 matrix for high-attenuation red-IR filters (click again to turn off)",
         IrChromeBase::Compat => "Stronger red-green separation for wide-pass dual-band IR filters (click again to turn off)",
         IrChromeBase::Portrait => "Portrait-friendly dual-band matrix protecting warm skin tones from magenta foliage (click again to turn off)",
@@ -159,7 +162,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 4 }).show(ui, |ui| {
         ui.add_enabled_ui(is_raw, |ui| {
             if text_button(ui, "irAeroNeutralWb", "Filter Neutral WB", false)
-                .on_hover_text(crate::i18n::tr("Set neutral WB from measured camera-filter anchor (with residual mixer if clamped)"))
+                .on_hover_text(crate::i18n::tr(
+                    "Set wide DCP-free IR white balance from measured camera-filter anchor (reaches beyond 2000 K on Color; uses Kelvin + residual mixer on legacy DCPs)",
+                ))
                 .clicked()
             {
                 run(app, ui, "develop.irChromeNeutral", json!({"base": target_base.id()}));
@@ -351,6 +356,7 @@ mod tests {
                 "button:irAeroNeutralWb",
                 "slider:light.exposure",
                 "irChromeBase:own-aerochrome-e6-standard",
+                "irChromeBase:own-aerochrome-e6-deep",
                 "irChromeBase:own-aerochrome-e6-lite",
                 "irChromeBase:own-aerochrome-e6-compat",
                 "irChromeBase:own-aerochrome-e6-portrait",
