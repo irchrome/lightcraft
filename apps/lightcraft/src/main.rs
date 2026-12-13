@@ -37,6 +37,7 @@ mod control_server;
 mod dialog_filter;
 mod editors;
 mod hdr_display;
+mod ir_controller;
 mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
@@ -107,7 +108,14 @@ fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
-struct App(LightcraftApp, PrefsWriter, Option<WindowTextures>, NightlyExit, #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>);
+struct App(
+    LightcraftApp,
+    PrefsWriter,
+    Option<WindowTextures>,
+    NightlyExit,
+    Option<ir_controller::IrControllerHost>,
+    #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>,
+);
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
 /// the window ever showed its owner the interruption notice.
@@ -200,7 +208,7 @@ impl eframe::App for App {
     }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        if let Some(m) = self.4.as_mut()
+        if let Some(m) = self.5.as_mut()
             && m.update(&mut self.0, ctx)
             && lightcraft_ui_egui::panels::notices::may_close(&mut self.0)
         {
@@ -211,6 +219,9 @@ impl eframe::App for App {
             std::process::exit(0);
         }
         self.0.logic(ctx);
+        if let Some(ctrl) = self.4.as_mut() {
+            ctrl.tick(&mut self.0, ctx);
+        }
         self.1.tick(&mut self.0, ctx);
     }
     /// Forwards the host's raw-input pass to the app's hook before egui processes it, keeping
@@ -230,6 +241,9 @@ impl eframe::App for App {
         self.0.ui(ui);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(ctrl) = self.4.as_mut() {
+            ctrl.shutdown(&mut self.0);
+        }
         // (a size the window was just given is remembered too)
         self.0.ui.window = self.1.window_at_exit(self.0.ui.window);
         if let Err(e) = self.1.save(&self.0) {
@@ -702,11 +716,13 @@ fn main() -> eframe::Result {
                 let window_device = std::env::var_os("LIGHTCRAFT_GPU_WINDOW").is_none_or(|v| v != "0");
                 let window_textures =
                     cc.wgpu_render_state.as_ref().filter(|_| gpu_on && window_device).map(|rs| adopt_window_device(rs, &cc.egui_ctx));
+                let controller = ir_controller::IrControllerHost::start(&cc.egui_ctx);
                 Ok(Box::new(App(
                     app,
                     writer,
                     window_textures,
                     NightlyExit { session: session_state_in_callback, notice_shown: notice_shown_in_callback },
+                    controller,
                     #[cfg(target_os = "macos")]
                     menu,
                 )))

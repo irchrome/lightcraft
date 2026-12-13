@@ -1,0 +1,495 @@
+//! Desktop host integration for hardware MIDI controllers (`lightcraft-ir-controller`).
+//!
+//! Bridges the Behringer X-Touch Mini (MC mode) directly into [`LightcraftApp`]:
+//! - Drives every edit and view toggle through registered commands (`app.run`).
+//! - Coalesces rapid encoder ticks per frame and groups continuous turns into a single
+//!   Undo step via `develop.beginInteraction` / `develop.endInteraction`.
+//! - Syncs all 8 LED rings (using `ControlSpec::position`) and 18 button LEDs to the
+//!   active photo's live develop settings and UI toggle states.
+//! - Loads optional user overrides from `<settings_dir>/xtouch-mini.json`.
+
+#[cfg(any(target_os = "macos", windows))]
+mod native {
+    use std::time::{Duration, Instant};
+
+    use lightcraft_engine::catalog::Flag;
+    use lightcraft_engine::develop::controls;
+    use lightcraft_ir_controller::midi::{MidiEvent, XTouchMidiHandle};
+    use lightcraft_ir_controller::{
+        ButtonAction, ButtonId, ControllerProfile, FaderAction, LedState, RingStyle, XTouchEvent, XTouchLedFrame, ring_for_control,
+    };
+    use lightcraft_ui_egui::LightcraftApp;
+    use lightcraft_ui_egui::state::{BeforeAfter, ViewMode, Zoom};
+    use serde_json::json;
+
+    /// End an active knob-turn interaction after this much quiet time so it commits as one Undo step.
+    const INTERACTION_IDLE: Duration = Duration::from_millis(600);
+    /// Minimum normalized fader delta required to act (suppresses analog potentiometer jitter).
+    const FADER_DEADBAND: f32 = 0.008;
+
+    /// Live controller host owned by the desktop `App`.
+    pub struct IrControllerHost {
+        handle: XTouchMidiHandle,
+        state: ControllerState,
+    }
+
+    pub(super) struct ControllerState {
+        profile: ControllerProfile,
+        connected: bool,
+        active_bank: usize,
+        fine_mode: bool,
+        active_interaction: Option<ActiveInteraction>,
+        last_fader: Option<f32>,
+        fader_picked_up: bool,
+    }
+
+    struct ActiveInteraction {
+        control: String,
+        last_tick: Instant,
+    }
+
+    impl IrControllerHost {
+        /// Start the MIDI auto-connect worker unless `LIGHTCRAFT_NO_CONTROLLER=1` is set.
+        pub fn start(ctx: &egui::Context) -> Option<Self> {
+            if std::env::var_os("LIGHTCRAFT_NO_CONTROLLER").is_some_and(|v| v == "1") {
+                return None;
+            }
+            let profile_path = lightcraft_engine::config::config_dir().map(|d| d.join("xtouch-mini.json"));
+            let (profile, source) = ControllerProfile::load_or_default(profile_path.as_deref());
+            log::info!("ir-controller: loaded profile ({source:?}, {} banks)", profile.banks.len());
+
+            let ctx_wake = ctx.clone();
+            let handle = XTouchMidiHandle::spawn(move || ctx_wake.request_repaint())?;
+            Some(Self { handle, state: ControllerState::new(profile) })
+        }
+
+        /// Process pending MIDI events and sync LED feedback to the current app state.
+        pub fn tick(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) {
+            let events = self.handle.drain_events();
+            if !events.is_empty() {
+                self.state.handle_events(app, ctx, events);
+            }
+            self.state.tick_interaction_timeout(app, ctx);
+            if self.state.connected {
+                let frame = self.state.build_led_frame(app);
+                self.handle.send_leds(frame);
+            }
+        }
+
+        /// Cleanly end any open interaction and blank hardware LEDs on app quit.
+        pub fn shutdown(&mut self, app: &mut LightcraftApp) {
+            self.state.finish_interaction(app);
+            self.handle.shutdown();
+        }
+    }
+
+    impl ControllerState {
+        pub(super) fn new(profile: ControllerProfile) -> Self {
+            Self { profile, connected: false, active_bank: 0, fine_mode: false, active_interaction: None, last_fader: None, fader_picked_up: false }
+        }
+
+        pub(super) fn tick_interaction_timeout(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) {
+            if let Some(inter) = self.active_interaction.as_ref() {
+                if inter.last_tick.elapsed() >= INTERACTION_IDLE {
+                    self.finish_interaction(app);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+            }
+        }
+
+        pub(super) fn handle_events(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, events: Vec<MidiEvent>) {
+            // Coalesce multiple ticks of the same encoder within a single frame.
+            let mut encoder_deltas = [0i16; 8];
+            let mut pending_fader: Option<f32> = None;
+
+            for ev in events {
+                match ev {
+                    MidiEvent::Connected { port_name } => {
+                        self.connected = true;
+                        self.last_fader = None;
+                        self.fader_picked_up = false;
+                        let bank_name = self.current_bank_name();
+                        app.toast(ctx, format!("{port_name} connected — {bank_name}"));
+                    }
+                    MidiEvent::Disconnected => {
+                        self.connected = false;
+                        self.finish_interaction(app);
+                        app.toast(ctx, "X-Touch Mini disconnected");
+                    }
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index, delta }) => {
+                        if let Some(acc) = encoder_deltas.get_mut(usize::from(index)) {
+                            *acc = acc.saturating_add(i16::from(delta));
+                        }
+                    }
+                    MidiEvent::Input(XTouchEvent::EncoderPress { index, pressed: true }) => {
+                        self.flush_encoder_deltas(app, ctx, &mut encoder_deltas);
+                        self.reset_encoder(app, ctx, usize::from(index));
+                    }
+                    MidiEvent::Input(XTouchEvent::EncoderPress { pressed: false, .. }) => {}
+                    MidiEvent::Input(XTouchEvent::Button { button, pressed: true }) => {
+                        self.flush_encoder_deltas(app, ctx, &mut encoder_deltas);
+                        self.handle_button(app, ctx, button);
+                    }
+                    MidiEvent::Input(XTouchEvent::Button { pressed: false, .. }) => {}
+                    MidiEvent::Input(XTouchEvent::Fader { normalized }) => {
+                        pending_fader = Some(normalized);
+                    }
+                }
+            }
+
+            self.flush_encoder_deltas(app, ctx, &mut encoder_deltas);
+            if let Some(norm) = pending_fader {
+                self.handle_fader(app, norm);
+            }
+        }
+
+        fn flush_encoder_deltas(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, deltas: &mut [i16; 8]) {
+            for (idx, acc) in deltas.iter_mut().enumerate() {
+                let ticks = *acc;
+                *acc = 0;
+                if ticks != 0 {
+                    let clamped = ticks.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8;
+                    self.apply_encoder_turn(app, ctx, idx, clamped);
+                }
+            }
+        }
+
+        fn apply_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
+            let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
+                return;
+            };
+            let Some(spec) = controls::find(&slot.control) else {
+                return;
+            };
+            if app.session.active().is_none() {
+                return;
+            }
+
+            let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.control != slot.control);
+            if need_begin {
+                self.finish_interaction(app);
+                let _ = app.run("develop.beginInteraction", json!({"label": slot.display_label(Some(spec))}));
+            }
+
+            let delta = slot.compute_delta(ticks, self.fine_mode, spec);
+            if app.run("develop.adjust", json!({"control": slot.control, "delta": delta})).is_ok() {
+                self.active_interaction = Some(ActiveInteraction { control: slot.control.clone(), last_tick: Instant::now() });
+                if let Some(val) = active_control_value(app, &slot.control) {
+                    let label = slot.display_label(Some(spec));
+                    let suffix = if self.fine_mode { " [Fine]" } else { "" };
+                    app.toast_for(ctx, format!("{label}: {}{suffix}", spec.format(val)), 0.9);
+                }
+            }
+        }
+
+        fn reset_encoder(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
+            let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
+                return;
+            };
+            let Some(spec) = controls::find(&slot.control) else {
+                return;
+            };
+            if app.session.active().is_none() {
+                return;
+            }
+            self.finish_interaction(app);
+            if app.run("develop.set", json!({"control": slot.control, "value": spec.default})).is_ok() {
+                let label = slot.display_label(Some(spec));
+                app.toast_for(ctx, format!("Reset {label}: {}", spec.format(spec.default)), 1.0);
+            }
+        }
+
+        fn handle_button(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, button: ButtonId) {
+            let Some(action) = self.profile.button_action(button).cloned() else {
+                return;
+            };
+            self.finish_interaction(app);
+
+            match action {
+                ButtonAction::SelectBank { index } => {
+                    if index < self.profile.banks.len() {
+                        self.active_bank = index;
+                        self.fader_picked_up = false;
+                        let name = self.current_bank_name();
+                        app.toast_for(ctx, format!("Bank {}: {name}", index + 1), 1.1);
+                    }
+                }
+                ButtonAction::ToggleFine => {
+                    self.fine_mode = !self.fine_mode;
+                    let msg = if self.fine_mode { "X-Touch: Fine mode ON" } else { "X-Touch: Normal mode" };
+                    app.toast_for(ctx, msg, 1.0);
+                }
+                ButtonAction::ToggleDetailGrid => {
+                    let cmd = if app.ui.view == ViewMode::Detail { "view.gridToggle" } else { "view.detail" };
+                    let _ = app.run(cmd, json!({}));
+                }
+                ButtonAction::Command { id, params } => {
+                    if let Err(e) = app.run(&id, params) {
+                        log::debug!("ir-controller: command `{id}` refused: {e}");
+                    }
+                }
+                ButtonAction::TogglePick => {
+                    let current = active_flag(app);
+                    let next = if current == Flag::Pick { "none" } else { "pick" };
+                    let _ = app.run("photo.flag", json!({"flag": next}));
+                }
+                ButtonAction::ToggleReject => {
+                    let current = active_flag(app);
+                    let next = if current == Flag::Reject { "none" } else { "reject" };
+                    let _ = app.run("photo.flag", json!({"flag": next}));
+                }
+                ButtonAction::CycleRating => {
+                    let next = (active_rating(app) + 1) % 6;
+                    let _ = app.run("photo.rate", json!({"rating": next}));
+                }
+            }
+        }
+
+        fn handle_fader(&mut self, app: &mut LightcraftApp, normalized: f32) {
+            if let Some(prev) = self.last_fader
+                && (normalized - prev).abs() < FADER_DEADBAND
+            {
+                return;
+            }
+            self.last_fader = Some(normalized);
+
+            match &self.profile.fader {
+                FaderAction::Disabled => {}
+                FaderAction::Zoom => {
+                    if app.session.active().is_none() || app.ui.view != ViewMode::Detail {
+                        return;
+                    }
+                    let zoom = if normalized <= 0.03 {
+                        json!("fit")
+                    } else {
+                        // Exponential curve: 50% at bottom-above-fit up to 400% at top.
+                        let t = f64::from(((normalized - 0.03) / 0.97).clamp(0.0, 1.0));
+                        let pct = (50.0 * (8.0_f64).powf(t)).round();
+                        json!({"percent": pct})
+                    };
+                    let _ = app.run("view.navigate", json!({"zoom": zoom}));
+                }
+                FaderAction::Control { control } => {
+                    let control = control.clone();
+                    let Some(spec) = controls::find(&control) else { return };
+                    let Some(current) = active_control_value(app, &control) else { return };
+                    let current_pos = spec.position(current) as f32;
+                    if !self.fader_picked_up {
+                        if (normalized - current_pos).abs() > 0.06 {
+                            return;
+                        }
+                        self.fader_picked_up = true;
+                    }
+                    let target = spec.min + (spec.max - spec.min) * f64::from(normalized);
+                    let _ = app.run("develop.set", json!({"control": control, "value": target}));
+                }
+            }
+        }
+
+        pub(super) fn finish_interaction(&mut self, app: &mut LightcraftApp) {
+            if self.active_interaction.take().is_some() {
+                let _ = app.run("develop.endInteraction", json!({}));
+            }
+        }
+
+        fn current_bank_name(&self) -> String {
+            self.profile.banks.get(self.active_bank).map_or_else(|| "Bank".into(), |b| b.name.clone())
+        }
+
+        pub(super) fn build_led_frame(&self, app: &LightcraftApp) -> XTouchLedFrame {
+            let mut frame = XTouchLedFrame::default();
+            let active_dev = app.session.active().and_then(|id| app.session.develop_of(id));
+
+            if let (Some(dev), Some(bank)) = (active_dev.as_deref(), self.profile.banks.get(self.active_bank)) {
+                for (idx, slot) in bank.encoders.iter().enumerate() {
+                    if let Some(spec) = controls::find(&slot.control) {
+                        let val = controls::get(dev, &slot.control).unwrap_or(spec.default);
+                        let (style, pos) = ring_for_control(spec, val);
+                        frame.set_ring(idx, style, pos);
+                    }
+                }
+            }
+
+            for &(button, ref action) in &self.profile.buttons {
+                let state = match action {
+                    ButtonAction::SelectBank { index } => bool_led(*index == self.active_bank),
+                    ButtonAction::ToggleFine => bool_led(self.fine_mode),
+                    ButtonAction::ToggleDetailGrid => bool_led(app.ui.view == ViewMode::Detail),
+                    ButtonAction::TogglePick => bool_led(active_flag(app) == Flag::Pick),
+                    ButtonAction::ToggleReject => bool_led(active_flag(app) == Flag::Reject),
+                    ButtonAction::CycleRating => bool_led(active_rating(app) > 0),
+                    ButtonAction::Command { id, .. } => command_led(app, active_dev.as_deref(), id),
+                };
+                frame.set_button(button, state);
+            }
+
+            // Blink bank indicator subtly if no photo is active.
+            if active_dev.is_none()
+                && let Some((btn, _)) =
+                    self.profile.buttons.iter().find(|(_, a)| matches!(a, ButtonAction::SelectBank { index } if *index == self.active_bank))
+            {
+                frame.set_button(*btn, LedState::Blink);
+            }
+
+            // Keep rings off when no active photo exists.
+            if active_dev.is_none() {
+                for idx in 0..8 {
+                    frame.set_ring(idx, RingStyle::Off, 0.0);
+                }
+            }
+
+            frame
+        }
+    }
+
+    fn bool_led(on: bool) -> LedState {
+        if on { LedState::On } else { LedState::Off }
+    }
+
+    fn command_led(app: &LightcraftApp, dev: Option<&lightcraft_engine::develop::DevelopSettings>, id: &str) -> LedState {
+        match id {
+            "develop.mixerSwapRBsRGB" => {
+                let active = dev.is_some_and(|d| d.ir_mix.is_some() || !d.channel_mixer.is_identity());
+                bool_led(active)
+            }
+            "view.showOriginal" => bool_led(app.ui.before_after == BeforeAfter::Original),
+            "view.beforeAfter" => bool_led(app.ui.before_after == BeforeAfter::SideBySide),
+            "view.beforeAfterSplit" => bool_led(app.ui.before_after == BeforeAfter::Split),
+            "view.clipping" => bool_led(app.ui.show_clipping),
+            "view.zoomToggle" => bool_led(!matches!(app.ui.zoom, Zoom::Fit)),
+            "tool.wbPicker" => bool_led(app.ui.tool == "wbPicker"),
+            _ => LedState::Off,
+        }
+    }
+
+    fn active_control_value(app: &LightcraftApp, control: &str) -> Option<f64> {
+        let id = app.session.active()?;
+        let dev = app.session.develop_of(id)?;
+        controls::get(&dev, control)
+    }
+
+    fn active_flag(app: &LightcraftApp) -> Flag {
+        app.session.active().and_then(|id| app.session.catalog.photo(id)).map_or(Flag::None, |p| p.flag)
+    }
+
+    fn active_rating(app: &LightcraftApp) -> u8 {
+        app.session.active().and_then(|id| app.session.catalog.photo(id)).map_or(0, |p| p.rating)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use lightcraft_engine::Session;
+        use lightcraft_ui_egui::Services;
+
+        fn app_with_demo() -> (LightcraftApp, egui::Context) {
+            let app = LightcraftApp::new(Session::with_demo(), Services::default());
+            (app, egui::Context::default())
+        }
+
+        #[test]
+        fn encoder_turn_adjusts_exposure_and_press_resets_it() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+
+            let initial = active_control_value(&app, "light.exposure").unwrap_or(0.0);
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 4 }),
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 4 }),
+                ],
+            );
+            state.finish_interaction(&mut app);
+
+            let raised = active_control_value(&app, "light.exposure").unwrap_or(0.0);
+            assert!(raised > initial + 0.5, "exposure should rise noticeably after clockwise ticks: {initial} -> {raised}");
+
+            let frame = state.build_led_frame(&app);
+            assert!(frame.rings[0] > 22, "Trim ring should move right of center (22), got {}", frame.rings[0]);
+
+            // Push encoder 0 resets Exposure back to 0.0.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 0, pressed: true })]);
+            let reset = active_control_value(&app, "light.exposure").unwrap_or(99.0);
+            assert!(reset.abs() < 1e-6, "encoder push should reset exposure to 0, got {reset}");
+
+            // Two Undos: first undoes reset, second undoes the coalesced turn in one step.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom3, pressed: true })]);
+            let after_first_undo = active_control_value(&app, "light.exposure").unwrap_or(0.0);
+            assert!((after_first_undo - raised).abs() < 1e-6, "first undo restores raised value: {after_first_undo} vs {raised}");
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom3, pressed: true })]);
+            let after_second_undo = active_control_value(&app, "light.exposure").unwrap_or(99.0);
+            assert!((after_second_undo - initial).abs() < 1e-6, "second undo restores initial value in one step");
+        }
+
+        #[test]
+        fn ir_swap_and_bank_buttons_update_state_and_led_feedback() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+
+            // Initially Bank 1 is active, R<->B swap is off.
+            let initial_leds = state.build_led_frame(&app);
+            assert_eq!(initial_leds.buttons[ButtonId::Top1.index()], LedState::On);
+            assert_eq!(initial_leds.buttons[ButtonId::Top2.index()], LedState::Off);
+            assert_eq!(initial_leds.buttons[ButtonId::Top5.index()], LedState::Off);
+
+            // Press Top5 (Swap Red/Blue sRGB) and Top2 (Bank 2).
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top2, pressed: true }),
+                ],
+            );
+            let after_leds = state.build_led_frame(&app);
+            assert_eq!(after_leds.buttons[ButtonId::Top1.index()], LedState::Off);
+            assert_eq!(after_leds.buttons[ButtonId::Top2.index()], LedState::On);
+            assert_eq!(after_leds.buttons[ButtonId::Top5.index()], LedState::On);
+        }
+
+        #[test]
+        fn culling_buttons_toggle_pick_and_cycle_rating_with_led_sync() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom7, pressed: true }),
+                ],
+            );
+            assert_eq!(active_flag(&app), Flag::Pick);
+            assert_eq!(active_rating(&app), 1);
+            let leds = state.build_led_frame(&app);
+            assert_eq!(leds.buttons[ButtonId::Bottom5.index()], LedState::On);
+            assert_eq!(leds.buttons[ButtonId::Bottom7.index()], LedState::On);
+
+            // Pressing Pick again clears the flag.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: true })]);
+            assert_eq!(active_flag(&app), Flag::None);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Bottom5.index()], LedState::Off);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub use native::IrControllerHost;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub struct IrControllerHost;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+impl IrControllerHost {
+    pub fn start(_ctx: &egui::Context) -> Option<Self> {
+        None
+    }
+
+    pub fn tick(&mut self, _app: &mut lightcraft_ui_egui::LightcraftApp, _ctx: &egui::Context) {}
+
+    pub fn shutdown(&mut self, _app: &mut lightcraft_ui_egui::LightcraftApp) {}
+}
