@@ -41,7 +41,7 @@ pub const DEEP_CRIMSON_SPEC: HubIrMixSpec = HubIrMixSpec {
     name: "IR Chrome Classic E-6 — Deep Crimson",
     family: "chrome",
     filters: &["irchrome"],
-    rows_unit: [[1.20, -0.35, 0.15], [-0.35, 1.08, 0.27], [0.08, -0.28, 1.20]],
+    rows_unit: [[1.20, -0.18, -0.02], [-0.18, 1.14, 0.04], [0.10, -0.18, 1.08]],
 };
 
 /// Looks up fork-defined IR Chrome specs not emitted into `HUB_IR_MIXES`.
@@ -762,7 +762,7 @@ mod tests {
         assert!(fol_coral[0] > 0.55 && fol_coral[1] > fol_coral[2] + 0.12, "80A Native Coral foliage must be warm coral: {fol_coral:?}");
         // Highlight roll-off compresses upper highlights (`x >= 0.50`) on both master and red curves
         for &(x, y) in E6_ROLLOFF_CURVE.iter().chain(E6_RED_ROLLOFF_CURVE.iter()) {
-            if x >= 0.50 && x < 1.0 {
+            if (0.50..1.0).contains(&x) {
                 assert!(y < x, "roll-off curve must compress highlights at x={x}, got y={y}");
             }
         }
@@ -871,17 +871,25 @@ mod tests {
         let neutral = deep_m.apply([0.5, 0.5, 0.5]);
         assert!((neutral[0] - 0.5).abs() < 1e-6 && (neutral[1] - 0.5).abs() < 1e-6 && (neutral[2] - 0.5).abs() < 1e-6);
 
-        // Sunlit orange-yellow IR Chrome foliage shifts strongly toward red-crimson (lower G/R ratio) vs Standard
+        // Sunlit orange-yellow IR Chrome foliage shifts strongly toward red-crimson (lower G/R and higher B/G) vs Standard
         let fol_std = std_m.apply([0.75, 0.35, 0.12]);
         let fol_deep = deep_m.apply([0.75, 0.35, 0.12]);
         assert!(fol_deep[0] > 0.70 && fol_deep[1] > 0.0 && fol_deep[2] > 0.0, "deep foliage channels stay positive: {fol_deep:?}");
         assert!(
-            fol_deep[1] / fol_deep[0] < fol_std[1] / fol_std[0] - 0.15,
+            fol_deep[1] / fol_deep[0] < fol_std[1] / fol_std[0] - 0.07,
             "Deep Crimson must suppress green crosstalk in foliage: {fol_deep:?} vs {fol_std:?}"
         );
+        assert!(
+            fol_deep[2] / fol_deep[1] > fol_std[2] / fol_std[1] + 0.08,
+            "Deep Crimson must rotate foliage toward crimson rather than flat red: {fol_deep:?} vs {fol_std:?}"
+        );
 
-        // Blue sky stays cleanly blue (`B > G > R`) with all channels positive
+        // Blue sky stays cleanly blue (`B > G > R`) without green-cyan sky washout
         let sky = deep_m.apply([0.10, 0.28, 0.70]);
-        assert!(sky[2] > sky[1] && sky[1] > sky[0] && sky[0] > 0.0, "Deep Crimson sky must remain clean blue: {sky:?}");
+        assert!(sky[2] > sky[1] + 0.30 && sky[1] > sky[0] && sky[0] > 0.0, "Deep Crimson sky must remain clean blue: {sky:?}");
+
+        // Overcast cool-grey / near-neutral surfaces must not turn greenish (`B >= G`)
+        let overcast = deep_m.apply([0.30, 0.40, 0.45]);
+        assert!(overcast[2] >= overcast[1], "Deep Crimson must keep cool overcast neutral without green cast: {overcast:?}");
     }
 }

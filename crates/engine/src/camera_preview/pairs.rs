@@ -202,7 +202,24 @@ pub(super) fn fit_matrix(pairs: &[([f64; 3], [f64; 3])]) -> Option<Mat3> {
         cross[i][i] += regularization;
     }
     let matrix = Mat3(cross).mul(&Mat3(gram).inverse()?);
-    matrix.0.iter().flatten().all(|v| v.is_finite() && v.abs() < 8.0).then_some(matrix)
+    if !matrix.0.iter().flatten().all(|v| v.is_finite() && v.abs() < 8.0) {
+        return None;
+    }
+    // Fork (irchrome/lightcraft): reject degenerate / strongly non-neutral per-photo matrices
+    // (e.g. narrowband 590/720 nm IR raws shot with daylight WB whose JPEG collapses one channel
+    // and explodes row sums / condition number) so `starting_colour` falls back to clean spectral
+    // or neutral matrices instead of baking a broken colour transform before WB.
+    let row_sums = matrix.apply([1.0, 1.0, 1.0]);
+    let min_rs = row_sums.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_rs = row_sums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if !(min_rs > 0.45 && max_rs < 2.2 && max_rs / min_rs <= 2.2) {
+        return None;
+    }
+    let det = matrix.determinant();
+    let inv = matrix.inverse()?;
+    let norm = |m: &Mat3| m.0.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max);
+    let cond = norm(&matrix) * norm(&inv);
+    (det.is_finite() && det > 0.05 && cond.is_finite() && cond <= 12.0).then_some(matrix)
 }
 
 /// Neighbourhood luminance ratio above which a pixel counts as an edge for the second attempt
