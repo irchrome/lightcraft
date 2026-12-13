@@ -8,14 +8,14 @@
 //! - Turns off all LEDs cleanly on shutdown.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
-use crate::xtouch::{LedDiffCache, XTouchEvent, XTouchLedFrame, decode_mc_message, is_xtouch_mini_port, mc_mode_message};
+use crate::xtouch::{LedDiffCache, XTouchEvent, XTouchLedFrame, decode_mc_message, is_xtouch_mini_port, mc_mode_broadcast_messages};
 
 /// How often to scan for a newly plugged-in (or unplugged) X-Touch Mini.
 const SCAN_INTERVAL: Duration = Duration::from_millis(1200);
@@ -29,6 +29,8 @@ pub enum MidiEvent {
     Connected { port_name: String },
     /// Previously connected device disappeared or failed I/O.
     Disconnected,
+    /// Received repeated non-MC MIDI packets (likely Standard mode with Global Channel off).
+    StandardModeDetected,
     /// Decoded X-Touch Mini hardware input.
     Input(XTouchEvent),
 }
@@ -132,23 +134,39 @@ fn try_connect(event_tx: &Sender<MidiEvent>, wake: &Arc<dyn Fn() + Send + Sync>)
     let out_port = out_ports.iter().find(|p| midi_out.port_name(p).ok().is_some_and(|n| is_xtouch_mini_port(&n)))?.clone();
 
     let mut out_conn = midi_out.connect(&out_port, "lc-xtouch-out").ok()?;
-    // Switch the X-Touch Mini into Mackie Control mode automatically (no external editor required).
-    if let Err(e) = out_conn.send(&mc_mode_message(true)) {
-        log::warn!("ir-controller: failed to switch X-Touch Mini to MC mode: {e}");
+    // Switch the X-Touch Mini into Mackie Control mode across all Global Channels (starting with Ch 11).
+    for msg in mc_mode_broadcast_messages(true) {
+        if let Err(e) = out_conn.send(&msg) {
+            log::warn!("ir-controller: failed to send MC mode switch {msg:02X?}: {e}");
+            break;
+        }
     }
-    thread::sleep(Duration::from_millis(25));
+    thread::sleep(Duration::from_millis(30));
 
     let tx_cb = event_tx.clone();
     let wake_cb = Arc::clone(wake);
+    let non_mc_streak = AtomicU8::new(0);
+    let warned_standard = AtomicBool::new(false);
     let in_conn = midi_in
         .connect(
             &in_port,
             "lc-xtouch-in",
             move |_ts, msg, ()| {
-                if let Some(ev) = decode_mc_message(msg)
-                    && tx_cb.send(MidiEvent::Input(ev)).is_ok()
-                {
-                    wake_cb();
+                if let Some(ev) = decode_mc_message(msg) {
+                    non_mc_streak.store(0, Ordering::Relaxed);
+                    if tx_cb.send(MidiEvent::Input(ev)).is_ok() {
+                        wake_cb();
+                    }
+                } else if msg.first().is_some_and(|&s| (0x80..0xF0).contains(&s)) {
+                    let count = non_mc_streak.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                    if count >= 3 && !warned_standard.swap(true, Ordering::Relaxed) {
+                        log::warn!(
+                            "ir-controller: received non-MC MIDI message {msg:02X?}; unit may be in Standard mode (hold MC while reconnecting USB)"
+                        );
+                        if tx_cb.send(MidiEvent::StandardModeDetected).is_ok() {
+                            wake_cb();
+                        }
+                    }
                 }
             },
             (),

@@ -141,16 +141,16 @@ impl ControllerProfile {
                 ],
             },
             BankSpec {
-                name: "Color & Kelvin WB".into(),
+                name: "Effects, Color & Detail".into(),
                 encoders: [
-                    EncoderSlot::new("wb.temp", 100.0, 25.0),
-                    EncoderSlot::new("wb.tint", 2.0, 1.0),
-                    EncoderSlot::new("color.vibrance", 2.0, 1.0),
-                    EncoderSlot::new("color.saturation", 2.0, 1.0),
                     EncoderSlot::new("effects.texture", 2.0, 1.0),
                     EncoderSlot::new("effects.clarity", 2.0, 1.0),
                     EncoderSlot::new("effects.dehaze", 2.0, 1.0),
+                    EncoderSlot::new("color.vibrance", 2.0, 1.0),
+                    EncoderSlot::new("color.saturation", 2.0, 1.0),
                     EncoderSlot::new("vignette.amount", 2.0, 1.0),
+                    EncoderSlot::new("detail.sharpenAmount", 2.0, 1.0),
+                    EncoderSlot::new("detail.nrLuminance", 2.0, 1.0),
                 ],
             },
             BankSpec {
@@ -167,14 +167,14 @@ impl ControllerProfile {
                 ],
             },
             BankSpec {
-                name: "Tone, Detail & Mono".into(),
+                name: "Tone, Mono & Kelvin WB".into(),
                 encoders: [
                     EncoderSlot::new("curve.highlights", 2.0, 1.0),
                     EncoderSlot::new("curve.lights", 2.0, 1.0),
                     EncoderSlot::new("curve.darks", 2.0, 1.0),
                     EncoderSlot::new("curve.shadows", 2.0, 1.0),
-                    EncoderSlot::new("detail.sharpenAmount", 2.0, 1.0),
-                    EncoderSlot::new("detail.nrLuminance", 2.0, 1.0),
+                    EncoderSlot::new("wb.temp", 100.0, 25.0),
+                    EncoderSlot::new("wb.tint", 2.0, 1.0),
                     EncoderSlot::new("mono.hdCurve", 0.1, 0.05),
                     EncoderSlot::new("mono.halationAmount", 2.0, 1.0),
                 ],
@@ -278,6 +278,10 @@ mod tests {
         let profile = ControllerProfile::default_xtouch_mini();
         assert_eq!(unknown_controls(&profile), Vec::<String>::new());
         assert_eq!(profile.banks.len(), 4);
+        let bank2_controls: Vec<&str> = profile.banks[1].encoders.iter().map(|s| s.control.as_str()).collect();
+        assert_eq!(&bank2_controls[..3], &["effects.texture", "effects.clarity", "effects.dehaze"]);
+        assert!(!bank2_controls.contains(&"wb.temp"));
+        assert!(!bank2_controls.contains(&"wb.tint"));
     }
 
     #[test]

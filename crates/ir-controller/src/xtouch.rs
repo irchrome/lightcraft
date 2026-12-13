@@ -237,6 +237,28 @@ pub const fn mc_mode_message(enable: bool) -> [u8; 3] {
     [0xBA, 0x7F, if enable { 1 } else { 0 }]
 }
 
+/// MIDI messages switching the X-Touch Mini into (`true`) or out of (`false`) MC mode
+/// across all 16 MIDI channels (starting with factory default Global Channel 11).
+///
+/// Units configured to a non-default Global Channel (e.g. Ch 1 instead of Ch 11) ignore
+/// a single-channel `0xBA` message; CC 127 is unused by MCU LED rings/buttons, so
+/// broadcasting across `0xB0..=0xBF` safely reaches any enabled Global Channel.
+pub fn mc_mode_broadcast_messages(enable: bool) -> [[u8; 3]; 16] {
+    let val = if enable { 1 } else { 0 };
+    let mut out = [[0u8; 3]; 16];
+    // Start with factory default Global Channel 11 (index 10), then channels 0..16 skipping 10.
+    out[0] = [0xBA, 0x7F, val];
+    let mut slot = 1usize;
+    for ch in 0..16u8 {
+        if ch == 10 {
+            continue;
+        }
+        out[slot] = [0xB0 | ch, 0x7F, val];
+        slot += 1;
+    }
+    out
+}
+
 /// Encode an encoder LED ring style + normalized `0.0..=1.0` position into the MC-mode CC byte.
 pub fn encode_ring_value(style: RingStyle, normalized: f64) -> u8 {
     if !normalized.is_finite() {
@@ -413,6 +435,20 @@ mod tests {
         frame.set_button(ButtonId::Top5, LedState::On);
         let delta = cache.diff(&frame);
         assert_eq!(delta, vec![button_led_message(ButtonId::Top5, LedState::On)]);
+    }
+
+    #[test]
+    fn mc_mode_broadcast_covers_all_channels_starting_with_default_ch11() {
+        let msgs = mc_mode_broadcast_messages(true);
+        assert_eq!(msgs[0], [0xBA, 0x7F, 0x01]);
+        let mut seen = [false; 16];
+        for [status, cc, val] in msgs {
+            assert_eq!(status & 0xF0, 0xB0);
+            assert_eq!(cc, 0x7F);
+            assert_eq!(val, 0x01);
+            seen[usize::from(status & 0x0F)] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
     }
 
     #[test]

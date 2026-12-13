@@ -13,7 +13,8 @@ mod native {
     use std::time::{Duration, Instant};
 
     use lightcraft_engine::catalog::Flag;
-    use lightcraft_engine::develop::controls;
+    use lightcraft_engine::develop::{DevelopSettings, controls};
+    use lightcraft_engine::pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
     use lightcraft_ir_controller::midi::{MidiEvent, XTouchMidiHandle};
     use lightcraft_ir_controller::{
         ButtonAction, ButtonId, ControllerProfile, FaderAction, LedState, RingStyle, XTouchEvent, XTouchLedFrame, ring_for_control,
@@ -117,6 +118,9 @@ mod native {
                         self.finish_interaction(app);
                         app.toast(ctx, "X-Touch Mini disconnected");
                     }
+                    MidiEvent::StandardModeDetected => {
+                        app.toast_for(ctx, "X-Touch Mini is in Standard mode — hold MC while reconnecting USB", 6.0);
+                    }
                     MidiEvent::Input(XTouchEvent::EncoderTurn { index, delta }) => {
                         if let Some(acc) = encoder_deltas.get_mut(usize::from(index)) {
                             *acc = acc.saturating_add(i16::from(delta));
@@ -173,7 +177,9 @@ mod native {
             }
 
             let delta = slot.compute_delta(ticks, self.fine_mode, spec);
-            if app.run("develop.adjust", json!({"control": slot.control, "delta": delta})).is_ok() {
+            let res = apply_projected_ir_wb_delta(app, &slot.control, spec, delta)
+                .unwrap_or_else(|| app.run("develop.adjust", json!({"control": slot.control, "delta": delta})));
+            if res.is_ok() {
                 self.active_interaction = Some(ActiveInteraction { control: slot.control.clone(), last_tick: Instant::now() });
                 if let Some(val) = active_control_value(app, &slot.control) {
                     let label = slot.display_label(Some(spec));
@@ -194,7 +200,9 @@ mod native {
                 return;
             }
             self.finish_interaction(app);
-            if app.run("develop.set", json!({"control": slot.control, "value": spec.default})).is_ok() {
+            let res = reset_projected_ir_wb(app, &slot.control, spec.default)
+                .unwrap_or_else(|| app.run("develop.set", json!({"control": slot.control, "value": spec.default})));
+            if res.is_ok() {
                 let label = slot.display_label(Some(spec));
                 app.toast_for(ctx, format!("Reset {label}: {}", spec.format(spec.default)), 1.0);
             }
@@ -304,7 +312,7 @@ mod native {
             if let (Some(dev), Some(bank)) = (active_dev.as_deref(), self.profile.banks.get(self.active_bank)) {
                 for (idx, slot) in bank.encoders.iter().enumerate() {
                     if let Some(spec) = controls::find(&slot.control) {
-                        let val = controls::get(dev, &slot.control).unwrap_or(spec.default);
+                        let val = display_control_value(dev, &slot.control).unwrap_or(spec.default);
                         let (style, pos) = ring_for_control(spec, val);
                         frame.set_ring(idx, style, pos);
                     }
@@ -363,10 +371,62 @@ mod native {
         }
     }
 
+    fn display_control_value(dev: &DevelopSettings, control: &str) -> Option<f64> {
+        if control == "wb.irTemp" || control == "wb.irTint" {
+            let perm = active_channel_permutation(dev);
+            if perm != [0, 1, 2] {
+                let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
+                return Some(if control == "wb.irTemp" { disp_t } else { disp_ti });
+            }
+        }
+        controls::get(dev, control)
+    }
+
+    fn apply_projected_ir_wb_delta(
+        app: &mut LightcraftApp,
+        control: &str,
+        spec: &controls::ControlSpec,
+        delta: f64,
+    ) -> Option<Result<serde_json::Value, String>> {
+        if control != "wb.irTemp" && control != "wb.irTint" {
+            return None;
+        }
+        let id = app.session.active()?;
+        let dev = app.session.develop_of(id)?;
+        let perm = active_channel_permutation(&dev);
+        if perm == [0, 1, 2] {
+            return None;
+        }
+        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
+        let (next_t, next_ti) = if control == "wb.irTemp" {
+            ((disp_t + delta).clamp(spec.min, spec.max), disp_ti)
+        } else {
+            (disp_t, (disp_ti + delta).clamp(spec.min, spec.max))
+        };
+        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
+        Some(app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})))
+    }
+
+    fn reset_projected_ir_wb(app: &mut LightcraftApp, control: &str, default_val: f64) -> Option<Result<serde_json::Value, String>> {
+        if control != "wb.irTemp" && control != "wb.irTint" {
+            return None;
+        }
+        let id = app.session.active()?;
+        let dev = app.session.develop_of(id)?;
+        let perm = active_channel_permutation(&dev);
+        if perm == [0, 1, 2] {
+            return None;
+        }
+        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
+        let (next_t, next_ti) = if control == "wb.irTemp" { (default_val, disp_ti) } else { (disp_t, default_val) };
+        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
+        Some(app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})))
+    }
+
     fn active_control_value(app: &LightcraftApp, control: &str) -> Option<f64> {
         let id = app.session.active()?;
         let dev = app.session.develop_of(id)?;
-        controls::get(&dev, control)
+        display_control_value(&dev, control)
     }
 
     fn active_flag(app: &LightcraftApp) -> Flag {
@@ -473,6 +533,36 @@ mod native {
             state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: true })]);
             assert_eq!(active_flag(&app), Flag::None);
             assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Bottom5.index()], LedState::Off);
+        }
+
+        #[test]
+        fn ir_temp_encoder_stays_perceptually_aligned_after_rb_swap() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+
+            // Enable R<->B swap (Top 5), then turn Bank 1 encoder 7 (wb.irTemp) clockwise enough
+            // to cross an LED-ring step on the -200..+200 range.
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 6, delta: 8 }),
+                ],
+            );
+            state.finish_interaction(&mut app);
+
+            let disp = active_control_value(&app, "wb.irTemp").unwrap_or(0.0);
+            let raw = app.session.active().and_then(|id| app.session.develop_of(id)).map_or(0.0, |d| d.wb.ir_temp);
+            assert!(disp > 25.0, "clockwise turn on swapped IR Temp should move display Temp positively, got {disp}");
+            assert!(raw < -25.0, "under R<->B swap, positive display Temp should unproject to negative sensor ir_temp, got {raw}");
+            let frame = state.build_led_frame(&app);
+            assert!(frame.rings[6] > 22, "swapped IR Temp LED ring should move right of center (22), got {}", frame.rings[6]);
+
+            // Pushing encoder 7 resets display IR Temp back to 0.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 6, pressed: true })]);
+            let reset = active_control_value(&app, "wb.irTemp").unwrap_or(99.0);
+            assert!(reset.abs() < 1e-4, "push-to-reset should return display IR Temp to 0, got {reset}");
         }
     }
 }
