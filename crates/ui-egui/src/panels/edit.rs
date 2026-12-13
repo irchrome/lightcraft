@@ -252,7 +252,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
         let use_ir_wb = develops_raw
             && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&d.profile.id)
-            && (!raw_kelvin || d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0);
+            && (!raw_kelvin || d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0 || d.ir_mix.is_some());
         if use_ir_wb {
             super::ir_edit::ir_wb_sliders(app, ui, d);
         } else if raw_kelvin {

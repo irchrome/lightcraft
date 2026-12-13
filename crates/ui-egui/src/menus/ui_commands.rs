@@ -178,6 +178,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("section.irMono", "IR-MONO", None, ""),
     ("section.irAerochrome", "AEROCHROME", None, ""),
     ("section.irSuperBlue", "IR-SUPERBLUE", None, ""),
+    // {on?}; no params toggles. Show legacy camera DCP selection in IR sections and Profile menus.
+    ("view.legacyDcpSelection", "Enable DCP selection (legacy)", None, ""),
     // {on?}; no params toggles. Opening one Edit section closes the others.
     ("view.soloSections", "Solo Mode", None, "Window>Edit Sections"),
     ("tool.brush", "Brush", Some("B"), "Window>Tools"),

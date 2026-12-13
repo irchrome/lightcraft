@@ -15,7 +15,7 @@ use lightcraft_pipeline::ir_swap::catalog::{HUB_IR_MIXES, HubIrMixSpec};
 use serde_json::json;
 
 use super::edit::{control, sub_title};
-use super::ir_edit::{is_chrome_profile, picker_bar_with_wb_tip, profile_row, wb_controls};
+use super::ir_edit::{is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
 use super::ir_mix::{render_group, run};
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -90,7 +90,6 @@ fn base_row(
 
 /// Body of the `IR-SUPERBLUE` section in `Edit`.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
-    let t = Tokens::get(ui.ctx());
     let ir_dcps: Vec<(String, String)> = app
         .session
         .imported_profiles_for(Some(id))
@@ -100,38 +99,19 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         .collect();
     let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
 
-    sub_title(ui, "Camera Profile");
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let color_label = crate::i18n::tr("Color").to_string();
-        profile_row(app, ui, d, "irSbProfile", "lc.color", &color_label);
-        for (pid, name) in &ir_dcps {
-            profile_row(app, ui, d, "irSbProfile", pid, name);
-        }
-        if is_raw && ir_dcps.is_empty() {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(crate::i18n::tr("No IR camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
-        }
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irSbImportDcp", "Import DCP…", false)
-                .on_hover_text(crate::i18n::tr("Import custom camera colour profiles (.dcp) or 3D LUTs from disk"))
-                .clicked()
-            {
-                let _ = app.run("file.importPresets", json!({}));
-            }
-            if text_button(ui, "irSbBrowseProfiles", "Browse Profiles", false)
-                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
-                .clicked()
-            {
-                let _ = app.run("panel.profiles", json!({}));
-            }
-        });
-    });
-    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
-        control(app, ui, d, "profile.amount", true);
-        ui.add_space(4.0);
-    }
+    legacy_dcp_profile_block(
+        app,
+        ui,
+        d,
+        id,
+        is_raw,
+        "Camera Profile",
+        "irSb",
+        &ir_dcps,
+        "No IR camera profiles for this camera yet.",
+        "Import custom camera colour profiles (.dcp) or 3D LUTs from disk",
+        false,
+    );
 
     sub_title(ui, "White Balance");
     picker_bar_with_wb_tip(
@@ -297,13 +277,12 @@ mod tests {
         h.app.run("section.irSuperBlue", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, "button:irFcSwapRB").is_none(), "Swap R<->B must not appear in IR-SUPERBLUE");
+        assert!(widget(&h, "button:irSbImportDcp").is_none(), "legacy DCP controls must stay hidden by default");
         assert_fits(
             &h,
             panel,
             &[
-                "irSbProfile:lc.color",
-                "button:irSbImportDcp",
-                "button:irSbBrowseProfiles",
+                "check:irSbLegacyDcp",
                 "icon:irSbWbPicker",
                 "icon:irSbMixerPicker",
                 "button:irSbResetMixer",
@@ -321,6 +300,10 @@ mod tests {
                 "flyout:irSbHsl",
             ],
         );
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irSbLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_fits(&h, panel, &["irSbProfile:lc.color", "button:irSbImportDcp", "button:irSbBrowseProfiles"]);
 
         // Expand More Sky Bases & HSL flyout and check fit
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irSbMoreBases"}), T)["ok"], true);

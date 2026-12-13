@@ -50,6 +50,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         .profile_favorites
         .iter()
         .filter_map(|f| app.session.profile_info_for(f, Some(id)).map(|(name, group)| (f.clone(), name.to_string(), group.to_string())))
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
         .collect();
     if !favs.is_empty() {
         sections.push(("Favorites", "fav", false, favs));
@@ -63,7 +64,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ));
     }
     // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles_for(Some(id));
+    let imported: Vec<_> = app
+        .session
+        .imported_profiles_for(Some(id))
+        .into_iter()
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
+        .collect();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {

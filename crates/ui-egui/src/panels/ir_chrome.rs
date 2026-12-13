@@ -16,7 +16,7 @@ use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome
 use serde_json::json;
 
 use super::edit::{control, sub_title};
-use super::ir_edit::{is_chrome_profile, picker_bar_with_wb_tip, preview_only_dcp_notice, profile_row, wb_controls};
+use super::ir_edit::{is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
 use super::ir_mix::run;
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -26,6 +26,9 @@ use crate::{HoverPreview, LightcraftApp};
 fn chrome_base_tip(base: IrChromeBase) -> &'static str {
     match base {
         IrChromeBase::Standard => "Balanced dual-band E-6 slide matrix with crimson foliage and crisp blue sky (click again to turn off)",
+        IrChromeBase::DeepCrimson => {
+            "High-separation dual-band E-6 linear matrix for DCP-free Color + IR WB: deepens sunlit orange foliage into rich crimson with crisp blue sky while keeping neutrals exact (click again to turn off)"
+        }
         IrChromeBase::Lite => "Gentle dual-band E-6 matrix for high-attenuation red-IR filters (click again to turn off)",
         IrChromeBase::Compat => "Stronger red-green separation for wide-pass dual-band IR filters (click again to turn off)",
         IrChromeBase::Portrait => "Portrait-friendly dual-band matrix protecting warm skin tones from magenta foliage (click again to turn off)",
@@ -96,7 +99,6 @@ fn chrome_base_row(
 
 /// Body of the `AEROCHROME` section in `Edit`.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
-    let t = Tokens::get(ui.ctx());
     let chrome_dcps: Vec<(String, String)> = app
         .session
         .imported_profiles_for(Some(id))
@@ -106,39 +108,19 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         .collect();
     let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
 
-    sub_title(ui, "Chrome Profiles");
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let color_label = crate::i18n::tr("Color").to_string();
-        profile_row(app, ui, d, "irAeroProfile", "lc.color", &color_label);
-        for (pid, name) in &chrome_dcps {
-            profile_row(app, ui, d, "irAeroProfile", pid, name);
-        }
-        if is_raw && chrome_dcps.is_empty() {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(crate::i18n::tr("No Chrome camera profiles for this camera yet.")).size(11.5).color(t.text_dim));
-        }
-        preview_only_dcp_notice(app, ui, id, is_raw, "irAeroPreviewOnly", &t);
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "irAeroImportDcp", "Import DCP…", false)
-                .on_hover_text(crate::i18n::tr("Import custom Chrome or 80A camera colour profiles (.dcp) from disk"))
-                .clicked()
-            {
-                let _ = app.run("file.importPresets", json!({}));
-            }
-            if text_button(ui, "irAeroBrowseProfiles", "Browse Profiles", false)
-                .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
-                .clicked()
-            {
-                let _ = app.run("panel.profiles", json!({}));
-            }
-        });
-    });
-    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
-        control(app, ui, d, "profile.amount", true);
-        ui.add_space(4.0);
-    }
+    legacy_dcp_profile_block(
+        app,
+        ui,
+        d,
+        id,
+        is_raw,
+        "Chrome Profiles",
+        "irAero",
+        &chrome_dcps,
+        "No Chrome camera profiles for this camera yet.",
+        "Import custom Chrome or 80A camera colour profiles (.dcp) from disk",
+        true,
+    );
 
     sub_title(ui, "White Balance");
     picker_bar_with_wb_tip(
@@ -159,7 +141,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 4 }).show(ui, |ui| {
         ui.add_enabled_ui(is_raw, |ui| {
             if text_button(ui, "irAeroNeutralWb", "Filter Neutral WB", false)
-                .on_hover_text(crate::i18n::tr("Set neutral WB from measured camera-filter anchor (with residual mixer if clamped)"))
+                .on_hover_text(crate::i18n::tr(
+                    "Set wide DCP-free IR white balance from measured camera-filter anchor (reaches beyond 2000 K on Color; uses Kelvin + residual mixer on legacy DCPs)",
+                ))
                 .clicked()
             {
                 run(app, ui, "develop.irChromeNeutral", json!({"base": target_base.id()}));
@@ -338,19 +322,19 @@ mod tests {
         h.app.run("section.irAerochrome", json!({"solo": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, "button:irFcSwapRB").is_none(), "Swap R<->B must not appear in AEROCHROME");
+        assert!(widget(&h, "button:irAeroImportDcp").is_none(), "legacy DCP controls must stay hidden by default");
         assert_fits(
             &h,
             panel,
             &[
-                "irAeroProfile:lc.color",
-                "button:irAeroImportDcp",
-                "button:irAeroBrowseProfiles",
+                "check:irAeroLegacyDcp",
                 "icon:irAeroWbPicker",
                 "icon:irAeroMixerPicker",
                 "button:irAeroResetMixer",
                 "button:irAeroNeutralWb",
                 "slider:light.exposure",
                 "irChromeBase:own-aerochrome-e6-standard",
+                "irChromeBase:own-aerochrome-e6-deep",
                 "irChromeBase:own-aerochrome-e6-lite",
                 "irChromeBase:own-aerochrome-e6-compat",
                 "irChromeBase:own-aerochrome-e6-portrait",
@@ -366,6 +350,10 @@ mod tests {
                 "flyout:irAeroCalib",
             ],
         );
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irAeroLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_fits(&h, panel, &["irAeroProfile:lc.color", "button:irAeroImportDcp", "button:irAeroBrowseProfiles"]);
 
         // Expand More Filter Bands, HSL, and Calibration flyouts and check fit
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irChromeMoreBands"}), T)["ok"], true);

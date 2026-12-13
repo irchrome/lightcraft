@@ -31,9 +31,28 @@ pub const EIGHTY_A_NATIVE_SPEC: HubIrMixSpec = HubIrMixSpec {
     rows_unit: [[0.96, 0.08, -0.04], [0.14, 0.84, 0.02], [-0.10, 0.04, 1.06]],
 };
 
-/// Looks up fork-defined IR Chrome specs not emitted into `HUB_IR_MIXES` (currently `own-80a-native`).
+/// Clean-room Deep Crimson E-6 primary-separation 3x3 sRGB matrix for dual-band IR Chrome on
+/// built-in `Color` + wide `wb.irTemp`/`wb.irTint` (DCP-free): suppresses green crosstalk from
+/// near-infrared foliage to produce deep slide-film crimson straight from linear light while
+/// lifting blue-sky separation and keeping neutral clouds/stone exact (`row_sum == 1.0`).
+pub const DEEP_CRIMSON_SPEC: HubIrMixSpec = HubIrMixSpec {
+    id: "own-aerochrome-e6-deep",
+    ir_mix_id: None,
+    name: "IR Chrome Classic E-6 — Deep Crimson",
+    family: "chrome",
+    filters: &["irchrome"],
+    rows_unit: [[1.20, -0.18, -0.02], [-0.18, 1.14, 0.04], [0.10, -0.18, 1.08]],
+};
+
+/// Looks up fork-defined IR Chrome specs not emitted into `HUB_IR_MIXES`.
 pub fn find_extra_chrome_spec(id: &str) -> Option<&'static HubIrMixSpec> {
-    (id == EIGHTY_A_NATIVE_SPEC.id).then_some(&EIGHTY_A_NATIVE_SPEC)
+    if id == EIGHTY_A_NATIVE_SPEC.id {
+        Some(&EIGHTY_A_NATIVE_SPEC)
+    } else if id == DEEP_CRIMSON_SPEC.id {
+        Some(&DEEP_CRIMSON_SPEC)
+    } else {
+        None
+    }
 }
 
 /// Smooth filmic highlight shoulder curve compressing hot highlights on sunlit IR foliage.
@@ -47,6 +66,7 @@ pub const E6_RED_ROLLOFF_CURVE: [(f64, f64); 5] = [(0.0, 0.0), (0.45, 0.450), (0
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrChromeBase {
     Standard,
+    DeepCrimson,
     Lite,
     Compat,
     Portrait,
@@ -58,7 +78,8 @@ pub enum IrChromeBase {
 
 impl IrChromeBase {
     /// Primary Classic E-6 filter bases shown prominently in `AEROCHROME`.
-    pub const PRIMARY: [IrChromeBase; 4] = [IrChromeBase::Standard, IrChromeBase::Lite, IrChromeBase::Compat, IrChromeBase::Portrait];
+    pub const PRIMARY: [IrChromeBase; 5] =
+        [IrChromeBase::Standard, IrChromeBase::DeepCrimson, IrChromeBase::Lite, IrChromeBase::Compat, IrChromeBase::Portrait];
 
     /// Additional dual-band red/IR filter bases under `More Filter Bands`.
     pub const EXTRA_BANDS: [IrChromeBase; 2] = [IrChromeBase::BalancedRedIr, IrChromeBase::HighRedLowBlue];
@@ -66,9 +87,10 @@ impl IrChromeBase {
     /// Dedicated 80A cooling filter sub-track.
     pub const COOLING_80A: [IrChromeBase; 2] = [IrChromeBase::Cooling80AE6, IrChromeBase::Cooling80ANative];
 
-    /// All 8 IR Chrome and 80A base matrices.
-    pub const ALL: [IrChromeBase; 8] = [
+    /// All 9 IR Chrome and 80A base matrices.
+    pub const ALL: [IrChromeBase; 9] = [
         IrChromeBase::Standard,
+        IrChromeBase::DeepCrimson,
         IrChromeBase::Lite,
         IrChromeBase::Compat,
         IrChromeBase::Portrait,
@@ -81,6 +103,7 @@ impl IrChromeBase {
     pub const fn id(self) -> &'static str {
         match self {
             IrChromeBase::Standard => "own-aerochrome-e6-standard",
+            IrChromeBase::DeepCrimson => "own-aerochrome-e6-deep",
             IrChromeBase::Lite => "own-aerochrome-e6-lite",
             IrChromeBase::Compat => "own-aerochrome-e6-compat",
             IrChromeBase::Portrait => "own-aerochrome-e6-portrait",
@@ -94,6 +117,7 @@ impl IrChromeBase {
     pub const fn label(self) -> &'static str {
         match self {
             IrChromeBase::Standard => "Classic E-6 — Standard",
+            IrChromeBase::DeepCrimson => "Classic E-6 — Deep Crimson",
             IrChromeBase::Lite => "Classic E-6 — Lite",
             IrChromeBase::Compat => "Classic E-6 — Compatible",
             IrChromeBase::Portrait => "Classic E-6 — Portrait",
@@ -395,7 +419,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
 
     if is_zf {
         return match base {
-            IrChromeBase::Standard | IrChromeBase::Portrait => ([0.420, 1.0, 1.480], true),
+            IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.420, 1.0, 1.480], true),
             IrChromeBase::Cooling80AE6 | IrChromeBase::Cooling80ANative => ([0.580, 1.0, 1.180], true),
             IrChromeBase::Compat => ([0.500, 1.0, 1.520], false),
             IrChromeBase::Lite => ([0.200, 1.0, 1.050], false),
@@ -405,7 +429,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
     }
     if is_gfx50sii {
         return match base {
-            IrChromeBase::Standard | IrChromeBase::Portrait => ([0.330, 1.0, 1.050], true),
+            IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.330, 1.0, 1.050], true),
             IrChromeBase::Lite => ([0.200, 1.0, 1.050], true),
             IrChromeBase::BalancedRedIr => ([0.630, 1.0, 1.090], true),
             IrChromeBase::HighRedLowBlue => ([0.770, 1.0, 0.480], true),
@@ -416,7 +440,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
     if is_z5ii {
         return match base {
             IrChromeBase::Compat => ([0.500, 1.0, 1.520], true),
-            IrChromeBase::Standard | IrChromeBase::Portrait => ([0.420, 1.0, 1.480], false),
+            IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.420, 1.0, 1.480], false),
             IrChromeBase::Lite => ([0.200, 1.0, 1.050], false),
             IrChromeBase::BalancedRedIr => ([0.630, 1.0, 1.090], false),
             IrChromeBase::HighRedLowBlue => ([0.770, 1.0, 0.480], false),
@@ -425,7 +449,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
     }
 
     let default_anchor = match base {
-        IrChromeBase::Standard | IrChromeBase::Portrait => [0.420, 1.0, 1.480],
+        IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => [0.420, 1.0, 1.480],
         IrChromeBase::Lite => [0.200, 1.0, 1.050],
         IrChromeBase::Compat => [0.500, 1.0, 1.520],
         IrChromeBase::BalancedRedIr => [0.630, 1.0, 1.090],
@@ -563,7 +587,16 @@ pub fn compute_chrome_neutral_wb_with_image(
         && [wr, wg, wb].into_iter().all(|v| v.is_finite() && v > 0.0)
     {
         let wb_cam = [anchor[0] * f64::from(wr / wg), anchor[1], anchor[2] * f64::from(wb / wg)];
-        let dev_mat = info.develop_matrix.unwrap_or_else(|| lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020));
+        let spectral_mat = info.develop_matrix.or_else(|| {
+            let cam = lightcraft_raw::spectral::find((!camera_make.is_empty()).then_some(camera_make), camera_model)
+                .or_else(|| lightcraft_raw::spectral::find_camera(camera_model))?;
+            let mut tags = lightcraft_raw::ColorData::default();
+            cam.fill(&mut tags);
+            let shot = lightcraft_color::cct::temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint);
+            let xf = lightcraft_raw::color::camera_transform_of(&tags, shot);
+            (!xf.matrix_is_fallback).then_some(xf.matrix)
+        });
+        let dev_mat = spectral_mat.unwrap_or_else(|| lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020));
         dev_mat.apply(wb_cam)
     } else if !info.relative_wb
         && let Some(cam) = lightcraft_raw::spectral::find((!camera_make.is_empty()).then_some(camera_make), camera_model)
@@ -729,7 +762,7 @@ mod tests {
         assert!(fol_coral[0] > 0.55 && fol_coral[1] > fol_coral[2] + 0.12, "80A Native Coral foliage must be warm coral: {fol_coral:?}");
         // Highlight roll-off compresses upper highlights (`x >= 0.50`) on both master and red curves
         for &(x, y) in E6_ROLLOFF_CURVE.iter().chain(E6_RED_ROLLOFF_CURVE.iter()) {
-            if x >= 0.50 && x < 1.0 {
+            if (0.50..1.0).contains(&x) {
                 assert!(y < x, "roll-off curve must compress highlights at x={x}, got y={y}");
             }
         }
@@ -812,9 +845,51 @@ mod tests {
         assert!(res_gfx.calibrated);
         assert!(res_gfx.temp >= WB_MIN_TEMP && res_gfx.temp <= 50000.0);
 
-        // Extreme raw multipliers trigger clamping + residual_mixer
+        // Extreme raw multipliers trigger Kelvin clamping + residual_mixer while wide ir_temp/ir_tint
+        // stay cleanly inside ±200 without clamping on built-in Color.
         let res_extreme = compute_chrome_neutral_wb(&info_gfx, "FUJIFILM", "GFX 50S II", IrChromeBase::Lite, Some([0.30, 1.0, 4.0])).unwrap();
         assert!(res_extreme.clamped);
         assert!(res_extreme.residual_mixer.is_some());
+        assert!(res_extreme.ir_temp.abs() < lightcraft_develop::controls::IR_WB_MAX, "wide IR Temp must not clamp: {res_extreme:?}");
+        assert!(res_extreme.ir_tint.abs() < lightcraft_develop::controls::IR_WB_MAX, "wide IR Tint must not clamp: {res_extreme:?}");
+        assert!(res_extreme.ir_temp.abs() > 10.0 || res_extreme.ir_tint.abs() > 10.0, "expected strong IR WB shift: {res_extreme:?}");
+
+        // Extreme sub-2000 K IR Chrome anchor neutralizes cleanly through wide IR WB without clamping
+        let res_sub_2000k =
+            compute_chrome_neutral_wb(&info_gfx, "NIKON CORPORATION", "NIKON Z f", IrChromeBase::DeepCrimson, Some([8.5, 1.0, 0.25])).unwrap();
+        assert!(res_sub_2000k.calibrated);
+        assert!(res_sub_2000k.ir_temp < -30.0 && res_sub_2000k.ir_temp > -lightcraft_develop::controls::IR_WB_MAX, "{res_sub_2000k:?}");
+    }
+
+    #[test]
+    fn deep_crimson_separates_sunlit_foliage_beyond_standard_while_preserving_sky_and_neutrals() {
+        let std_m = lightcraft_color::Mat3(IrChromeBase::Standard.spec().unwrap().rows_unit);
+        let deep_m = lightcraft_color::Mat3(IrChromeBase::DeepCrimson.spec().unwrap().rows_unit);
+        let (_, darker) = apply_srgb_matrix(IrChromeBase::DeepCrimson.spec().unwrap().rows_unit, &ChannelMixer::default()).unwrap();
+        assert_eq!(darker, 0.0, "Deep Crimson must fit inside ±200% without darkening");
+
+        let neutral = deep_m.apply([0.5, 0.5, 0.5]);
+        assert!((neutral[0] - 0.5).abs() < 1e-6 && (neutral[1] - 0.5).abs() < 1e-6 && (neutral[2] - 0.5).abs() < 1e-6);
+
+        // Sunlit orange-yellow IR Chrome foliage shifts strongly toward red-crimson (lower G/R and higher B/G) vs Standard
+        let fol_std = std_m.apply([0.75, 0.35, 0.12]);
+        let fol_deep = deep_m.apply([0.75, 0.35, 0.12]);
+        assert!(fol_deep[0] > 0.70 && fol_deep[1] > 0.0 && fol_deep[2] > 0.0, "deep foliage channels stay positive: {fol_deep:?}");
+        assert!(
+            fol_deep[1] / fol_deep[0] < fol_std[1] / fol_std[0] - 0.07,
+            "Deep Crimson must suppress green crosstalk in foliage: {fol_deep:?} vs {fol_std:?}"
+        );
+        assert!(
+            fol_deep[2] / fol_deep[1] > fol_std[2] / fol_std[1] + 0.08,
+            "Deep Crimson must rotate foliage toward crimson rather than flat red: {fol_deep:?} vs {fol_std:?}"
+        );
+
+        // Blue sky stays cleanly blue (`B > G > R`) without green-cyan sky washout
+        let sky = deep_m.apply([0.10, 0.28, 0.70]);
+        assert!(sky[2] > sky[1] + 0.30 && sky[1] > sky[0] && sky[0] > 0.0, "Deep Crimson sky must remain clean blue: {sky:?}");
+
+        // Overcast cool-grey / near-neutral surfaces must not turn greenish (`B >= G`)
+        let overcast = deep_m.apply([0.30, 0.40, 0.45]);
+        assert!(overcast[2] >= overcast[1], "Deep Crimson must keep cool overcast neutral without green cast: {overcast:?}");
     }
 }

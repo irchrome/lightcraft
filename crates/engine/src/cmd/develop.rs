@@ -352,6 +352,10 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.wb.temp = info.as_shot_temp;
                             d.wb.tint = info.as_shot_tint;
                         }
+                        if has_kelvin_wb && !has_ir_wb {
+                            d.wb.ir_temp = 0.0;
+                            d.wb.ir_tint = 0.0;
+                        }
                     }
                     for (k, v) in &vals {
                         controls::set(d, k, *v);
@@ -398,6 +402,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.temp = info.as_shot_temp;
                         d.wb.tint = info.as_shot_tint;
                     }
+                    d.wb.ir_temp = 0.0;
+                    d.wb.ir_tint = 0.0;
                     d.wb.mode = WbMode::Custom;
                 } else if c == "wb.irTemp" || c == "wb.irTint" {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
