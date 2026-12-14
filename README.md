@@ -1,6 +1,6 @@
 # LightCraft IR
 
-An infrared photography fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) — the open-source, pure-Rust photo library and non-destructive raw developer, rebased on upstream `v0.22.0`.
+An infrared photography fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) — the open-source, pure-Rust photo library and non-destructive raw developer, rebased on upstream `v0.23.0`.
 
 - **Author:** [Alexandr Korolev](https://cv.irchrome.art/)
 - **Website:** [https://irchrome.art](https://irchrome.art)
@@ -9,22 +9,26 @@ An infrared photography fork of [storytold/lightcraft](https://github.com/storyt
 
 ![LightCraft IR — IR-FALSE-COLOR workflow](docs/images/ir-false-color-showcase.jpg)
 
-## Download (macOS & Windows)
+## Download (macOS, Windows & Linux)
 
-Prebuilt **0.22.0-ir.1-beta.6** binaries for macOS (Apple Silicon, `aarch64`) and Windows (`x64`) are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) ([latest release](https://github.com/irchrome/lightcraft/releases/latest)):
+Prebuilt **0.23.0-ir.1-alpha.1** binaries for macOS (Apple Silicon, `aarch64`), Windows (`x64`), and Linux (`x86_64` `.deb` and `.rpm`) are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) ([latest release](https://github.com/irchrome/lightcraft/releases/latest)):
 
 **macOS (Apple Silicon, `aarch64`):**
 1. Download `LightCraft-IR-*-macos-aarch64.dmg` (pure Rust, `MIT OR Apache-2.0`, without LibRaw).
-2. Open the DMG and drag **`LightCraft IR.app`** into `/Applications`.
+2. Open the DMG and drag **`LightCraft IR 0.23 Alpha.app`** (or **`LightCraft IR.app`** on stable builds) into `/Applications`. Alpha builds keep isolated settings and catalog folders under `~/Library/Application Support/LightCraft IR 0.23 Alpha/` so existing `0.22` Beta installs are untouched.
 3. Because community fork builds are ad-hoc signed, on first launch run:
    ```sh
-   xattr -dr com.apple.quarantine "/Applications/LightCraft IR.app"
+   xattr -dr com.apple.quarantine "/Applications/LightCraft IR 0.23 Alpha.app"
    ```
    *(or allow it in **System Settings → Privacy & Security → Open Anyway**).*
 
 **Windows (`x64`, portable):**
 1. Download `LightCraft-IR-*-windows-x64-portable.zip` (pure Rust, `MIT OR Apache-2.0`, static CRT — no VC++ redistributable required).
-2. Extract the archive and run **`LightCraft-IR.exe`** (CLI `lightcraft-cli.exe` is also included).
+2. Extract the archive and run **`LightCraft-IR-Alpha.exe`** (or **`LightCraft-IR.exe`**; CLI `lightcraft-cli.exe` is also included).
+
+**Linux (`x86_64`, `.deb` / `.rpm`):**
+1. Download `lightcraft-ir-alpha_*.deb` (Debian/Ubuntu) or `lightcraft-ir-alpha-*.rpm` (Fedora/RHEL/openSUSE) — pure Rust (`MIT OR Apache-2.0`).
+2. Alpha packages install side-by-side (`lightcraft-ir-alpha` / `lightcraft-ir-alpha-cli`) with isolated storage under `~/.local/share/lightcraft-ir-alpha/`, without conflicting with stable `lightcraft-ir`.
 
 > **Note:** Prebuilt releases are pure Rust (`MIT OR Apache-2.0`) and do **not** bundle LibRaw. If you need Nikon High Efficiency NEF (`HE` / `HE★`) decoding, build locally with `--features lightcraft/nikon-he,lightcraft-cli/nikon-he` against a local LibRaw build (see [`IR-FORK.md`](IR-FORK.md)).
 
@@ -42,7 +46,7 @@ Prebuilt **0.22.0-ir.1-beta.6** binaries for macOS (Apple Silicon, `aarch64`) an
 - **Soft gamut compression (`ir_gamut`):** ACES Reference Gamut Compression on CPU and GPU (active only with a user `.dcp` or non-neutral channel mixer) to prevent flat yellow/cyan fills in saturated IR skies while leaving normal photos untouched.
 - **Camera-bound `.dcp` profiles & Lightroom recovery:** `.dcp` profiles match strictly by `UniqueCameraModel` and recover missing camera/lens metadata from imported `.lrcat` catalogs and RAW EXIF headers.
 - **Extended RAW decoding:** compressed 12-bit Olympus `.ORF` support (`ir_olympus12`), optional local Nikon High Efficiency `.NEF` (`HE` / `HE★`), and automatic NEF capability re-probe.
-- **Standalone macOS app (`LightCraft IR.app`) & test flavors:** distinct infrared praying-mantis app icon, disabled upstream auto-update checks, and isolated side-by-side feature test bundles (`tools/install-macos-app.sh`).
+- **Standalone macOS app, Linux `.deb`/`.rpm`, & isolated Alpha/test flavors:** distinct infrared praying-mantis app icon, disabled upstream auto-update checks, isolated side-by-side `LightCraft IR 0.23 Alpha` / feature test macOS bundles (`tools/install-macos-app.sh`), and Linux `.deb` / `.rpm` packaging (`tools/package-linux-ir.sh`).
 
 ## Quick IR Workflow
 
@@ -52,15 +56,16 @@ Prebuilt **0.22.0-ir.1-beta.6** binaries for macOS (Apple Silicon, `aarch64`) an
 4. **Monochrome IR (`720 / 850 nm`):** Open **`Edit ▸ IR-MONO`**, balance foliage/neutral grey with **`W`**, pick **`Mono from Red (IR)`** or `IR Mono Swap BW`, and shape tonal contrast.
 5. **Native Monochrome RAW:** Open **`Edit ▸ MONO / DEBAYER`** (or the `Debayer` panel), pick `MonoEqualized` (`Adaptive` or `Global`) for Bayer phase equalization and apply one of the 29 film presets.
 
-## Building from source (macOS)
+## Building from source (macOS & Linux)
 
 See [`AGENTS.md`](AGENTS.md), [`IR-FORK.md`](IR-FORK.md), and [`docs/IR-FORK-INVENTORY.md`](docs/IR-FORK-INVENTORY.md).
 
 ```sh
-./tools/install-macos-app.sh --flavor ir --install
+./tools/install-macos-app.sh --flavor alpha --install   # macOS side-by-side 0.23 Alpha app
+./tools/package-linux-ir.sh --formats "deb rpm"         # Linux .deb and .rpm via nfpm
 ```
 
-Add `--nikon-he` if you have a local LibRaw build in `~/Documents/_vendor/LibRaw` (or `LIBRAW_DIR`), or `--dmg dist/release/LightCraft-IR.dmg` to build a pure-Rust DMG.
+On macOS, add `--nikon-he` if you have a local LibRaw build in `~/Documents/_vendor/LibRaw` (or `LIBRAW_DIR`), or `--dmg dist/release/LightCraft-IR.dmg` to build a pure-Rust DMG. Use `--flavor ir` when targeting master `LightCraft IR.app`.
 
 ## Compatibility & Licence
 

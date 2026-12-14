@@ -5,7 +5,7 @@
 #   tools/sync-upstream.sh [upstream-ref]
 #
 # Examples:
-#   tools/sync-upstream.sh v0.22.0        # recommended: sync to a stable upstream release tag
+#   tools/sync-upstream.sh v0.23.0        # recommended: sync to a stable upstream release tag
 #   tools/sync-upstream.sh upstream/main  # sync to tip of upstream/main
 set -euo pipefail
 
