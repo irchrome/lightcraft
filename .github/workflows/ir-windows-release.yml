@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Release tag to build from and attach to (empty: build current branch, artifacts only)"
         type: string
-        default: "v0.22.0-ir.1-beta.1"
+        default: "v0.23.0-ir.1-alpha.1"
       upload_to_release:
         description: "Upload Windows x64 portable zip to the GitHub release"
         type: boolean
@@ -52,6 +52,20 @@ jobs:
           $env:LIGHTCRAFT_REQUIRE_WINRES = '1'
           $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
           $env:LIGHTCRAFT_BUILD_SHA = (git rev-parse HEAD)
+
+          $Tag = '${{ inputs.release_tag }}'.Trim()
+          if ($Tag) {
+            $IrVersion = $Tag -replace '^v', ''
+          } else {
+            $forkLine = Select-String -Path (Join-Path $Root 'crates\ui-egui\src\ir_fork.rs') -Pattern 'pub const FORK_VERSION' | Select-Object -First 1
+            if ($forkLine -and $forkLine.Line -match '"([^"]+)"') {
+              $IrVersion = $Matches[1]
+            } else {
+              $IrVersion = '0.23.0-ir'
+            }
+          }
+          $env:LIGHTCRAFT_IR_VERSION = $IrVersion
+          $env:LIGHTCRAFT_IR_FLAVOR = if ($IrVersion -match '-alpha') { 'alpha' } else { 'ir' }
 
           cargo build --release --locked -p lightcraft -p lightcraft-cli --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
@@ -99,7 +113,8 @@ jobs:
           Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $Stage, $Dist | Out-Null
 
-          Copy-Item (Join-Path $Bin 'lightcraft.exe') (Join-Path $Stage 'LightCraft-IR.exe')
+          $ExeName = if ($Version -match '-alpha') { 'LightCraft-IR-Alpha.exe' } else { 'LightCraft-IR.exe' }
+          Copy-Item (Join-Path $Bin 'lightcraft.exe') (Join-Path $Stage $ExeName)
           Copy-Item (Join-Path $Bin 'lightcraft-cli.exe') (Join-Path $Stage 'lightcraft-cli.exe')
 
           foreach ($f in 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE') {

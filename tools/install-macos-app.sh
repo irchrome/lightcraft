@@ -3,18 +3,19 @@
 # standalone macOS .app bundle and optionally install it to /Applications or create a DMG.
 #
 # Usage:
-#   tools/install-macos-app.sh [--flavor <auto|ir|sam|super-blue|irchrome|mono|dev>]
+#   tools/install-macos-app.sh [--flavor <auto|alpha|ir|sam|super-blue|irchrome|mono|dev>]
 #                              [--install] [--dmg PATH] [--nikon-he | --no-nikon-he]
 #                              [--skip-build] [--binary PATH]
 #
-# Flavors (auto-detected from git branch / worktree folder so feature branches NEVER
+# Flavors (auto-detected from git branch / FORK_VERSION so alpha & feature branches NEVER
 # overwrite master `/Applications/LightCraft IR.app` unless `--flavor ir` is passed):
-#   ir          -> /Applications/LightCraft IR.app         (art.irchrome.lightcraft-ir)
-#   sam         -> /Applications/LightCraft SAM.app        (art.irchrome.lightcraft-sam)
-#   super-blue  -> /Applications/LightCraft SuperBlue.app  (art.irchrome.lightcraft-superblue)
-#   irchrome    -> /Applications/LightCraft IRChrome.app   (art.irchrome.lightcraft-irchrome)
-#   mono        -> /Applications/LightCraft Mono.app       (art.irchrome.lightcraft-mono)
-#   dev         -> /Applications/LightCraft Dev.app        (art.irchrome.lightcraft-dev)
+#   alpha       -> /Applications/LightCraft IR 0.23 Alpha.app (art.irchrome.lightcraft-ir-alpha)
+#   ir          -> /Applications/LightCraft IR.app            (art.irchrome.lightcraft-ir)
+#   sam         -> /Applications/LightCraft SAM.app           (art.irchrome.lightcraft-sam)
+#   super-blue  -> /Applications/LightCraft SuperBlue.app     (art.irchrome.lightcraft-superblue)
+#   irchrome    -> /Applications/LightCraft IRChrome.app      (art.irchrome.lightcraft-irchrome)
+#   mono        -> /Applications/LightCraft Mono.app          (art.irchrome.lightcraft-mono)
+#   dev         -> /Applications/LightCraft Dev.app           (art.irchrome.lightcraft-dev)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +58,7 @@ detect_flavor() {
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [[ "$raw" != "auto" && -n "$raw" ]]; then
     case "$raw" in
+      alpha | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
       ir | master | main) echo "ir" ;;
       sam | sam2 | sam3 | masks) echo "sam" ;;
       super-blue | superblue | super_blue | super-blue-ir | sb) echo "super-blue" ;;
@@ -67,13 +69,16 @@ detect_flavor() {
     return
   fi
 
-  local branch wt_name
+  local branch wt_name fork_ver
   branch="$(git -C "$ROOT" symbolic-ref --short HEAD 2>/dev/null || echo "")"
   wt_name="$(basename "$ROOT" | tr '[:upper:]' '[:lower:]')"
+  fork_ver="$(awk -F'"' '/pub const FORK_VERSION/{print $2; exit}' "$ROOT/crates/ui-egui/src/ir_fork.rs" 2>/dev/null || true)"
   local combined
   combined="$(printf '%s/%s' "$branch" "$wt_name" | tr '[:upper:]' '[:lower:]')"
 
-  if [[ "$branch" == "ir" || "$branch" == irchrome/0.* || "$branch" == sync/* || "$branch" == release* ]]; then
+  if [[ "$branch" == sync/* || "$fork_ver" == *-alpha* ]]; then
+    echo "alpha"
+  elif [[ "$branch" == "ir" || "$branch" == irchrome/0.* || "$branch" == release* ]]; then
     echo "ir"
   elif [[ "$combined" == *sam* ]]; then
     echo "sam"
@@ -90,6 +95,11 @@ detect_flavor() {
 
 FLAVOR="$(detect_flavor "$FLAVOR_ARG")"
 case "$FLAVOR" in
+  alpha)
+    APP_TITLE="LightCraft IR 0.23 Alpha"
+    BUNDLE_ID="art.irchrome.lightcraft-ir-alpha"
+    VER_SUFFIX="ir.1-alpha.1"
+    ;;
   ir)
     APP_TITLE="LightCraft IR"
     BUNDLE_ID="art.irchrome.lightcraft-ir"
@@ -146,7 +156,12 @@ SHORT_VERSION="$(awk '
   in_pkg && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }
 ' "$ROOT/Cargo.toml")"
 BUILD_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-FULL_VERSION="${LIGHTCRAFT_IR_VERSION:-${SHORT_VERSION}-${VER_SUFFIX}+${BUILD_SHA}}"
+FORK_VER="$(awk -F'"' '/pub const FORK_VERSION/{print $2; exit}' "$ROOT/crates/ui-egui/src/ir_fork.rs" 2>/dev/null || true)"
+if [[ "$FLAVOR" == "alpha" && -n "$FORK_VER" ]]; then
+  FULL_VERSION="${LIGHTCRAFT_IR_VERSION:-$FORK_VER}"
+else
+  FULL_VERSION="${LIGHTCRAFT_IR_VERSION:-${SHORT_VERSION}-${VER_SUFFIX}+${BUILD_SHA}}"
+fi
 export LIGHTCRAFT_IR_VERSION="$FULL_VERSION"
 export LIGHTCRAFT_IR_FLAVOR="$FLAVOR"
 

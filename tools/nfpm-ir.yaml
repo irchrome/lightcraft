@@ -1,0 +1,68 @@
+# .deb and .rpm packages for LightCraft IR (nfpm: https://nfpm.goreleaser.com).
+# Invoked by tools/package-linux-ir.sh, which stages the file tree, substitutes ${STAGE}
+# into a temp copy, and exports NFPM_NAME, NFPM_BIN, NFPM_CLI, VERSION, and NFPM_ARCH.
+name: ${NFPM_NAME}
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: graphics
+priority: optional
+maintainer: Alexandr Korolev <irchrome@users.noreply.github.com>
+vendor: LightCraft IR Contributors
+homepage: https://github.com/irchrome/lightcraft
+license: MIT OR Apache-2.0
+description: |-
+  LightCraft IR — infrared photography fork of LightCraft.
+  Adds dedicated IR-FALSE-COLOR, IR-MONO, AEROCHROME (Classic E-6 and 80A),
+  and IR-SUPERBLUE editing sections, a MONO / DEBAYER panel with 29 monochrome
+  film presets, wide DCP-free IR white balance, and open AI masking models
+  (SAM 2.1, BEN2, EoMT, OWLv2). Pure-Rust build without Nikon HE / LibRaw.
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libxkbcommon0
+      - libvulkan1 | libegl1
+    recommends:
+      - libwayland-client0
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+  rpm:
+    depends:
+      - libc.so.6()(64bit)
+      - libm.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - (libvulkan.so.1()(64bit) or libEGL.so.1()(64bit))
+    recommends:
+      - libwayland-client
+      - libX11
+      - libXcursor
+      - libXi
+      - libXrandr
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+
+contents:
+  - src: ${STAGE}/usr/bin/${NFPM_BIN}
+    dst: /usr/bin/${NFPM_BIN}
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/bin/${NFPM_CLI}
+    dst: /usr/bin/${NFPM_CLI}
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/share/
+    dst: /usr/share/
+    type: tree
+
+scripts:
+  postinstall: tools/linux-postinst-ir.sh
+  postremove: tools/linux-postinst-ir.sh
