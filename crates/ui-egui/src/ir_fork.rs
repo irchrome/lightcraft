@@ -16,7 +16,7 @@ pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
 /// The fork author's English CV.
 pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
 /// Default fork version shown when `LIGHTCRAFT_IR_VERSION` is not set at compile time.
-pub const FORK_VERSION: &str = "0.22.0-ir.1-beta.5";
+pub const FORK_VERSION: &str = "0.22.0-ir.1-beta.6";
 
 /// Isolated test-build flavors installed alongside master `LightCraft IR.app`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,7 +312,7 @@ pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     };
     ui.label(egui::RichText::new(version_line).font(t.semibold(13.0)).color(t.text));
     ui.label(crate::i18n::tr(
-        "Adds dedicated Infrared, SuperBlue, and Monochrome Debayer sections, clean-room IR Chrome (Classic E-6) and 80A looks, 29 monochrome film presets, open AI masking (SAM 2.1, BEN2, EoMT, OWLv2), wide DCP-free IR WB, camera-bound DCP profiles, and optional Nikon High Efficiency NEF support.",
+        "Adds dedicated Infrared, SuperBlue, and Monochrome Debayer sections, clean-room IR Chrome (Classic E-6) and 80A looks, 29 monochrome film presets, open AI masking (SAM 2.1, BEN2, EoMT, OWLv2), wide DCP-free IR WB, opt-in legacy DCP profiles, native MIDI controller support (Behringer X-Touch Mini), and optional Nikon High Efficiency NEF support.",
     ));
     ui.horizontal(|ui| {
         ui.label(crate::i18n::tr("Maintained by"));
