@@ -271,6 +271,10 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 /// Everything the per-pixel stage computes once per render: the CPU loop below and the GPU kernel
 /// (`lightcraft-gpu`) both read their parameters from here, so the two cannot drift apart.
 pub struct FinishParams {
+    /// IR fork: soft gamut compression for infrared edits ([`crate::ir_gamut`]).
+    pub ir_gamut: bool,
+    /// IR fork: native OkLab SuperBlue foliage recolouring ([`crate::ir_superblue`]).
+    pub ir_sb_foliage: Option<crate::ir_superblue::SuperBlueFoliageParams>,
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
     pub tone: ToneMap,
@@ -336,6 +340,8 @@ pub struct FinishParams {
     /// Peak linear output relative to SDR white: 1 for SDR renders; `2^max_ev` for an HDR render
     /// ([`OutputDepth::F32Hdr`] with HDR on), which keeps values above 1 instead of clipping them.
     pub peak: f32,
+    /// Monochrome film-look processing (H&D curve, halation, mono NR, base gamma, toner).
+    pub mono: Option<crate::mono_look::MonoFinish>,
 }
 
 pub struct FinishParamsInput<'a> {
@@ -378,6 +384,8 @@ impl FinishParams {
         let lr_hs = lr.and_then(|_| crate::proraw::LrHs::new(l.highlights, l.shadows));
         let proraw = lr.map(|t| crate::proraw::ProRawMap::new(t, l.exposure, l.contrast, l.whites, l.blacks, lr_hs.is_some(), peak));
         FinishParams {
+            ir_gamut: crate::ir_gamut::active(s),                         // IR fork
+            ir_sb_foliage: crate::ir_superblue::active_foliage_params(s), // IR fork
             peak,
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
             calib: crate::colorops::scene_colour_matrix(s),
@@ -423,6 +431,7 @@ impl FinishParams {
             h,
             px_per_long,
             view: frame.view.map_or([0.0, 0.0, w as f32, h as f32], |v| [v.x as f32, v.y as f32, v.full_w as f32, v.full_h as f32]),
+            mono: if s.section_enabled("monoFilm") { crate::mono_look::MonoFinish::new(&s.mono) } else { None },
         }
     }
 
@@ -630,7 +639,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
 ) -> Vec<T> {
     let (w, h) = (p.img.width, p.img.height);
     let p_lut = fp.lut.clone();
-    let FinishParams { light, curves, vig, to_out, out_luma, .. } = fp;
+    let FinishParams { light, curves, vig, to_out, out_luma, mono, .. } = fp;
     let terms: Vec<[f32; MASK_TERMS]> = p.masks.iter().map(|m| mask_terms(&m.adjust)).collect();
     let [vx, vy, vw, vh] = fp.view;
     let (vx_u, vy_u) = (vx.round() as usize, vy.round() as usize);
@@ -642,178 +651,234 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     let peak = fp.peak;
     let hdr = peak > 1.0;
     let to_pro = crate::light_v3::prophoto_matrices().0;
-    let mut out = vec![T::default(); w * h];
     // the vignette splits into a column term and a row term, so each is computed once
     let vig_fall = vig.as_ref().map(|v| VigFalloff::new(v, aspect));
     let vig_cols: Vec<f32> =
         vig_fall.as_ref().map_or_else(Vec::new, |f| (0..w).map(|x| f.axis((vx + x as f32 + 0.5) / vw * 2.0 - 1.0, true)).collect());
+
+    enum StageOut {
+        Early([f32; 3]),
+        Encoded([f32; 3], Option<[f32; 3]>),
+    }
+
+    let encode_stage = |x: usize, y: usize, vig_row: f32| -> StageOut {
+        let i = y * w + x;
+        let raw = p.img.data[i];
+        let local = pixel_local_terms(p, &terms, i);
+        let l_sat = local.values[11];
+        let l_hue = local.values[12];
+        let l_pre = p.log_l.data[i];
+        let l0 = l_pre + fp.ev;
+        let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, &local);
+
+        // --- local tone in log luminance
+        let shift = l1 - l0;
+        let base = p.base.data[i] + fp.ev + shift;
+        let delta = local_tone_delta(p, fp, i, base, l1, &local);
+        if delta != 0.0 {
+            let g = delta.exp2();
+            c = c.map(|v| v * g);
+        }
+
+        // --- calibration (scene linear, before the tone map)
+        if fp.calib.is_some() || fp.shadow_tint != 0.0 {
+            c = crate::ir_gamut::calibrate(c, fp.calib.as_ref(), fp.shadow_tint, fp.ir_gamut); // IR fork
+        }
+
+        // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
+        // Lightroom's chain (per channel, with its Highlights / Shadows)
+        let mut d = match &fp.proraw {
+            Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
+            None => luminance_tone(&fp.tone, c, peak),
+        };
+
+        // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
+        d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
+
+        // --- process V18: Whites and the tone curves, hue-preserving
+        d = fp.curve_stage.as_ref().map_or(d, |stage| stage.apply(d));
+        if stop == Stop::Curve && fp.sample_at_curve_stage {
+            let pro = mul3(&to_pro, d);
+            // (above SDR white stays above 1, beyond the curve's axes, as on the output path)
+            return StageOut::Early(pro.map(|v| linear_to_srgb(v.max(0.0))));
+        }
+
+        // --- colour
+        d = crate::ir_superblue::apply_foliage(d, fp.ir_sb_foliage); // IR fork
+        // A colour probe uses the same resolved ops, truncated at its target.
+        // Only the B&W mix follows the mask's saturation and hue.
+        if let Stop::Color(input) = stop {
+            let value = match input {
+                crate::colorops::ColorInput::Mixer => d,
+                crate::colorops::ColorInput::Point => fp.ops.apply(d, 0.0, 0.0),
+                // The B&W probe needs the band angle even at zero chroma.
+                crate::colorops::ColorInput::Bw => fp.ops.bw_input(d, l_sat, l_hue),
+            };
+            return StageOut::Early(value);
+        }
+        d = fp.ops.apply(d, l_sat, l_hue);
+        if let Some((dir, amt)) = local.tint {
+            let lab = lightcraft_color::perceptual::oklab_from_2020(d);
+            d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
+        }
+
+        // --- vignette (display linear, post-crop)
+        if let (Some(v), Some(f)) = (vig, &vig_fall) {
+            let t = f.falloff(vig_cols.get(x).copied().unwrap_or(0.0) + vig_row);
+            if t > 0.0 {
+                let lum = luminance_2020(d).clamp(0.0, 1.0);
+                if v.amount < 0.0 {
+                    let mut f = 1.0 + v.amount * t;
+                    if v.style == VignetteStyle::HighlightPriority {
+                        f += (1.0 - f) * v.highlights * smooth(0.4, 1.0, lum);
+                    }
+                    if v.style == VignetteStyle::PaintOverlay {
+                        d = d.map(|c| c * (1.0 - (-v.amount) * t) + 0.0);
+                    } else {
+                        d = d.map(|c| c * f);
+                    }
+                } else if hdr {
+                    // lighten towards SDR white; never pull HDR highlights down to it
+                    d = d.map(|c| c + (1.0 - c).max(0.0) * v.amount * t * 0.85);
+                } else {
+                    d = d.map(|c| c + (1.0 - c) * v.amount * t * 0.85);
+                }
+            }
+        }
+
+        // --- gamut map to the output space (desaturate towards luminance until in range);
+        // soft proofing maps into the proof space first and shows that in the output space
+        let mut warn = None;
+        let mut r = match &fp.proof {
+            Some(pp) if pp.table.is_some() => {
+                let (q, dist) = pp.table.as_ref().map_or((d, 0.0), |t| t.sample(d));
+                if pp.dest_warning && dist > crate::output::PROOF_GAMUT_TOLERANCE {
+                    warn = Some(crate::output::PROOF_DEST_WARNING);
+                }
+                mul3(to_out, q)
+            }
+            Some(pp) => {
+                let q0 = mul3(&pp.to_proof, d);
+                let (q, t) = gamut_map_to(q0, pp.luma, peak);
+                if pp.dest_warning && out_of_gamut(q0, t) {
+                    warn = Some(crate::output::PROOF_DEST_WARNING);
+                }
+                mul3(&pp.proof_to_out, q)
+            }
+            None => mul3(to_out, d),
+        };
+        r = crate::ir_gamut::output(r, fp.ir_gamut); // IR fork: soft, before the hard map below
+        let (mapped, t) = gamut_map_to(r, *out_luma, peak);
+        if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
+            warn = Some(crate::output::PROOF_DISPLAY_WARNING);
+        }
+        r = mapped;
+
+        // --- encode
+        let e = if let Some(gl) = mono.as_ref().and_then(|m| m.gamma_lut.as_deref()).filter(|_| !hdr) {
+            r.map(|v| crate::mono_look::eval_lut(gl, v.clamp(0.0, 1.0)))
+        } else if hdr {
+            // HDR: the (unbounded) sRGB curve, so values above SDR white encode above 1
+            r.map(|v| {
+                if v > 1.0 {
+                    linear_to_srgb(v)
+                } else if exact {
+                    linear_to_srgb(v.max(0.0))
+                } else {
+                    encode_srgb(srgb, v)
+                }
+            })
+        } else if exact {
+            r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+        } else {
+            r.map(|v| encode_srgb(srgb, v))
+        };
+        StageOut::Encoded(e, warn)
+    };
+
+    let post_stage = |x: usize, y: usize, mut e: [f32; 3], warn: Option<[f32; 3]>, crystal_row: &[f32]| -> [f32; 3] {
+        if let Some(l) = curves {
+            let e0 = e;
+            e = if hdr {
+                // above SDR white the curves continue with slope 1 from their end point
+                std::array::from_fn(|k| if e[k] > 1.0 { l[k].eval(1.0) + (e[k] - 1.0) } else { l[k].eval(e[k]) })
+            } else {
+                [l[0].eval(e[0]), l[1].eval(e[1]), l[2].eval(e[2])]
+            };
+            if fp.refine_sat < 1.0 {
+                e = refine_saturation(e0, e, fp.refine_sat);
+            }
+        }
+        if stop == Stop::Curve {
+            // A diagnostic supplies only the selected curve's predecessors. Do not include
+            // grain, a LUT profile, proof warning colours or final output re-encoding.
+            return e;
+        }
+        if let Some(m) = mono.as_ref() {
+            if let Some(hd) = m.hd_lut.as_deref() {
+                e = e.map(|v| crate::mono_look::eval_lut(hd, v));
+            }
+            if m.toner != lightcraft_develop::MonoToner::None && m.toner_amount > 0.0 {
+                e = crate::mono_look::apply_toner(e, m.toner, m.toner_amount);
+            }
+        }
+        e = add_grain(fp, crystal_row, x, y, e, hdr);
+        let e = match &p_lut {
+            Some((l, k)) if hdr => {
+                // the LUT sees SDR values; the part above SDR white is carried over
+                let c = e.map(|v| v.clamp(0.0, 1.0));
+                let m = l.apply(c);
+                [e[0] + (m[0] - c[0]) * k, e[1] + (m[1] - c[1]) * k, e[2] + (m[2] - c[2]) * k]
+            }
+            Some((l, k)) => {
+                let m = l.apply(e.map(|v| v.clamp(0.0, 1.0)));
+                [e[0] + (m[0] - e[0]) * k, e[1] + (m[1] - e[1]) * k, e[2] + (m[2] - e[2]) * k]
+            }
+            None => e,
+        };
+        warn.unwrap_or(e)
+    };
+
+    if stop == Stop::Output
+        && let Some(m) = mono.as_ref().filter(|m| m.needs_spatial())
+    {
+        let mut encoded = vec![[0.0f32; 3]; w * h];
+        for_rows(&mut encoded, w, |y, row| {
+            let vig_row = vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
+            for (x, px) in row.iter_mut().enumerate() {
+                if let StageOut::Encoded(e, _warn) = encode_stage(x, y, vig_row) {
+                    *px = e;
+                }
+            }
+        });
+        if m.nr_strength > 0.0 {
+            crate::mono_look::apply_edge_preserving_nr(&mut encoded, w, h, m.nr_strength);
+        }
+        if m.halation_amount > 0.0 {
+            crate::mono_look::apply_halation(&mut encoded, w, h, m.halation_threshold, m.halation_amount);
+        }
+        let mut out = vec![T::default(); w * h];
+        for_rows(&mut out, w, |y, row| {
+            let crystal_row = crystal_row(fp, y, row.len());
+            for (x, px) in row.iter_mut().enumerate() {
+                let e = post_stage(x, y, encoded[y * w + x], None, &crystal_row);
+                *px = store(vx_u + x, vy_u + y, e);
+            }
+        });
+        return out;
+    }
+
+    let mut out = vec![T::default(); w * h];
     for_rows(&mut out, w, |y, row| {
         let vig_row = vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
         // the crystal grain of the whole row at once when its pixels are axis-aligned
         let crystal_row = crystal_row(fp, y, row.len());
         for (x, px) in row.iter_mut().enumerate() {
-            let i = y * w + x;
-            let raw = p.img.data[i];
-            let local = pixel_local_terms(p, &terms, i);
-            let l_sat = local.values[11];
-            let l_hue = local.values[12];
-            let l_pre = p.log_l.data[i];
-            let l0 = l_pre + fp.ev;
-            let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, &local);
-
-            // --- local tone in log luminance
-            let shift = l1 - l0;
-            let base = p.base.data[i] + fp.ev + shift;
-            let delta = local_tone_delta(p, fp, i, base, l1, &local);
-            if delta != 0.0 {
-                let g = delta.exp2();
-                c = c.map(|v| v * g);
-            }
-
-            // --- calibration (scene linear, before the tone map)
-            if fp.calib.is_some() || fp.shadow_tint != 0.0 {
-                c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
-            }
-
-            // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
-            // Lightroom's chain (per channel, with its Highlights / Shadows)
-            let mut d = match &fp.proraw {
-                Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => luminance_tone(&fp.tone, c, peak),
+            let out_px = match encode_stage(x, y, vig_row) {
+                StageOut::Early(v) => v,
+                StageOut::Encoded(e, warn) => post_stage(x, y, e, warn, &crystal_row),
             };
-
-            // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
-            d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
-
-            // --- process V18: Whites and the tone curves, hue-preserving
-            d = fp.curve_stage.as_ref().map_or(d, |stage| stage.apply(d));
-            if stop == Stop::Curve && fp.sample_at_curve_stage {
-                let pro = mul3(&to_pro, d);
-                // (above SDR white stays above 1, beyond the curve's axes, as on the output path)
-                *px = store(vx_u + x, vy_u + y, pro.map(|v| linear_to_srgb(v.max(0.0))));
-                continue;
-            }
-
-            // --- colour
-            // A colour probe uses the same resolved ops, truncated at its target.
-            // Only the B&W mix follows the mask's saturation and hue.
-            if let Stop::Color(input) = stop {
-                let value = match input {
-                    crate::colorops::ColorInput::Mixer => d,
-                    crate::colorops::ColorInput::Point => fp.ops.apply(d, 0.0, 0.0),
-                    // The B&W probe needs the band angle even at zero chroma.
-                    crate::colorops::ColorInput::Bw => fp.ops.bw_input(d, l_sat, l_hue),
-                };
-                *px = store(vx_u + x, vy_u + y, value);
-                continue;
-            }
-            d = fp.ops.apply(d, l_sat, l_hue);
-            if let Some((dir, amt)) = local.tint {
-                let lab = lightcraft_color::perceptual::oklab_from_2020(d);
-                d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
-            }
-
-            // --- vignette (display linear, post-crop)
-            if let (Some(v), Some(f)) = (vig, &vig_fall) {
-                let t = f.falloff(vig_cols.get(x).copied().unwrap_or(0.0) + vig_row);
-                if t > 0.0 {
-                    let lum = luminance_2020(d).clamp(0.0, 1.0);
-                    if v.amount < 0.0 {
-                        let mut f = 1.0 + v.amount * t;
-                        if v.style == VignetteStyle::HighlightPriority {
-                            f += (1.0 - f) * v.highlights * smooth(0.4, 1.0, lum);
-                        }
-                        if v.style == VignetteStyle::PaintOverlay {
-                            d = d.map(|c| c * (1.0 - (-v.amount) * t) + 0.0);
-                        } else {
-                            d = d.map(|c| c * f);
-                        }
-                    } else if hdr {
-                        // lighten towards SDR white; never pull HDR highlights down to it
-                        d = d.map(|c| c + (1.0 - c).max(0.0) * v.amount * t * 0.85);
-                    } else {
-                        d = d.map(|c| c + (1.0 - c) * v.amount * t * 0.85);
-                    }
-                }
-            }
-
-            // --- gamut map to the output space (desaturate towards luminance until in range);
-            // soft proofing maps into the proof space first and shows that in the output space
-            let mut warn = None;
-            let mut r = match &fp.proof {
-                Some(pp) if pp.table.is_some() => {
-                    let (q, dist) = pp.table.as_ref().map_or((d, 0.0), |t| t.sample(d));
-                    if pp.dest_warning && dist > crate::output::PROOF_GAMUT_TOLERANCE {
-                        warn = Some(crate::output::PROOF_DEST_WARNING);
-                    }
-                    mul3(to_out, q)
-                }
-                Some(pp) => {
-                    let q0 = mul3(&pp.to_proof, d);
-                    let (q, t) = gamut_map_to(q0, pp.luma, peak);
-                    if pp.dest_warning && out_of_gamut(q0, t) {
-                        warn = Some(crate::output::PROOF_DEST_WARNING);
-                    }
-                    mul3(&pp.proof_to_out, q)
-                }
-                None => mul3(to_out, d),
-            };
-            let (mapped, t) = gamut_map_to(r, *out_luma, peak);
-            if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
-                warn = Some(crate::output::PROOF_DISPLAY_WARNING);
-            }
-            r = mapped;
-
-            // --- encode, curves, grain
-            let mut e = if hdr {
-                // HDR: the (unbounded) sRGB curve, so values above SDR white encode above 1
-                r.map(|v| {
-                    if v > 1.0 {
-                        linear_to_srgb(v)
-                    } else if exact {
-                        linear_to_srgb(v.max(0.0))
-                    } else {
-                        encode_srgb(srgb, v)
-                    }
-                })
-            } else if exact {
-                r.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
-            } else {
-                r.map(|v| encode_srgb(srgb, v))
-            };
-            if let Some(l) = curves {
-                let e0 = e;
-                e = if hdr {
-                    // above SDR white the curves continue with slope 1 from their end point
-                    std::array::from_fn(|k| if e[k] > 1.0 { l[k].eval(1.0) + (e[k] - 1.0) } else { l[k].eval(e[k]) })
-                } else {
-                    [l[0].eval(e[0]), l[1].eval(e[1]), l[2].eval(e[2])]
-                };
-                if fp.refine_sat < 1.0 {
-                    e = refine_saturation(e0, e, fp.refine_sat);
-                }
-            }
-            if stop == Stop::Curve {
-                // A diagnostic supplies only the selected curve's predecessors. Do not include
-                // grain, a LUT profile, proof warning colours or final output re-encoding.
-                *px = store(vx_u + x, vy_u + y, e);
-                continue;
-            }
-            e = add_grain(fp, &crystal_row, x, y, e, hdr);
-            let e = match &p_lut {
-                Some((l, k)) if hdr => {
-                    // the LUT sees SDR values; the part above SDR white is carried over
-                    let c = e.map(|v| v.clamp(0.0, 1.0));
-                    let m = l.apply(c);
-                    [e[0] + (m[0] - c[0]) * k, e[1] + (m[1] - c[1]) * k, e[2] + (m[2] - c[2]) * k]
-                }
-                Some((l, k)) => {
-                    let m = l.apply(e.map(|v| v.clamp(0.0, 1.0)));
-                    [e[0] + (m[0] - e[0]) * k, e[1] + (m[1] - e[1]) * k, e[2] + (m[2] - e[2]) * k]
-                }
-                None => e,
-            };
-            *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
+            *px = store(vx_u + x, vy_u + y, out_px);
         }
     });
     out

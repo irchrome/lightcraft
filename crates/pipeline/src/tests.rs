@@ -1226,3 +1226,173 @@ fn overlay_alphas_all_caps_masks_and_reuses_or_evaluates_planes() {
     assert_eq!(img.data[15], [255; 4]);
     assert_eq!(img.data[5], [0, 0, 0, 255]);
 }
+
+#[test]
+fn ir_wb_neutralizes_extreme_infrared_casts_and_invalidates_stage_cache() {
+    use crate::local::{ir_wb_for_sample, ir_wb_for_sample_with, ir_wb_matrix, ir_wb_matrix_for, wb_matrix_for};
+    use crate::{StageCache, render_cached};
+    use lightcraft_develop::WbMode;
+
+    let cases = [
+        ("olympus-850-green", [0.02, 0.50, 0.03]),
+        ("extreme-850-red", [0.50, 0.02, 0.0008]),
+        ("deep-720-magenta", [0.45, 0.02, 0.30]),
+        ("super-blue-cyan", [0.008, 0.25, 0.55]),
+    ];
+    for (name, sample) in cases {
+        let (ir_t, ir_ti) = ir_wb_for_sample(sample);
+        let m = ir_wb_matrix(ir_t, ir_ti).unwrap_or_else(|| panic!("{name}: expected matrix"));
+        let out = m.apply(sample.map(f64::from));
+        assert!(out.iter().all(|v| v.is_finite() && *v > 0.0), "{name}: non-positive output {out:?}");
+        let mx = out[0].max(out[1]).max(out[2]);
+        let mn = out[0].min(out[1]).min(out[2]);
+        let spread = (mx - mn) / mx.max(1e-9);
+        assert!(spread < 0.01, "{name}: expected neutral after IR WB ({ir_t}, {ir_ti}), got {out:?} (spread {spread})");
+    }
+
+    // Extreme sensor signal that maps to a negative Rec.2020 channel through a camera matrix
+    let cam_mat = lightcraft_color::Mat3([[1.4, -0.35, -0.05], [-0.2, 1.3, -0.1], [0.0, -0.15, 1.15]]);
+    let cam_sample = [0.02f64, 0.80, 0.03];
+    let rec2020_sample = cam_mat.apply(cam_sample).map(|v| v as f32);
+    assert!(rec2020_sample[0] < 0.0, "expected negative Rec.2020 red channel in test fixture: {rec2020_sample:?}");
+    let cam_info = SourceInfo { raw: true, develop_matrix: Some(cam_mat), ..Default::default() };
+    let (cam_t, cam_ti) = ir_wb_for_sample_with(&cam_info, rec2020_sample);
+    let cam_wb = ir_wb_matrix_for(&cam_info, cam_t, cam_ti).unwrap();
+    let out = cam_wb.apply(rec2020_sample.map(f64::from));
+    assert!(out.iter().all(|v| v.is_finite() && *v > 0.0), "sensor-space IR WB must recover negative Rec.2020 channel: {out:?}");
+    let spread = (out[0].max(out[1]).max(out[2]) - out[0].min(out[1]).min(out[2])) / out[0].max(out[1]).max(out[2]).max(1e-9);
+    assert!(spread < 0.01, "expected neutral after sensor-space IR WB, got {out:?} (spread {spread})");
+
+    let info = SourceInfo { raw: true, relative_wb: true, as_shot_temp: 6500.0, as_shot_tint: 0.0, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    assert!(wb_matrix_for(&info, &s).is_none(), "AsShot ignores ir_temp/ir_tint");
+    s.wb.mode = WbMode::Custom;
+    s.wb.ir_temp = -148.5;
+    s.wb.ir_tint = 180.0;
+    assert!(wb_matrix_for(&info, &s).is_some());
+
+    let src = std::sync::Arc::new(Rgb32f::filled(32, 32, [0.02, 0.50, 0.03]));
+    let req = RenderRequest::fit(32, 32);
+    let cache = StageCache::default();
+    let base = render_cached(&src, &info, &DevelopSettings::default(), &req, &cache).image.data;
+    let shifted = render_cached(&src, &info, &s, &req, &cache).image.data;
+    assert_ne!(base, shifted, "StageCache must invalidate when wb.ir_temp/ir_tint change");
+}
+
+#[test]
+fn ir_wb_supersedes_stale_or_clamped_kelvin_wb() {
+    use crate::local::{ir_wb_matrix_for, wb_matrix_for};
+    use lightcraft_develop::{WbMode, WbScale};
+
+    let info = SourceInfo { raw: true, relative_wb: false, as_shot_temp: 7651.0, as_shot_tint: 164.0, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.wb.mode = WbMode::Custom;
+    s.wb.temp = 3325.0;
+    s.wb.tint = -9.0;
+    s.wb.scale = WbScale::Kelvin;
+    s.wb.ir_temp = -55.0;
+    s.wb.ir_tint = -52.0;
+
+    let got = wb_matrix_for(&info, &s).expect("expected IR WB matrix");
+    let expected = ir_wb_matrix_for(&info, -55.0, -52.0).expect("expected direct IR WB matrix").to_f32();
+    for r in 0..3 {
+        for c in 0..3 {
+            assert!((got[r][c] - expected[r][c]).abs() < 1e-6, "IR WB must supersede stale Kelvin WB at [{r}][{c}]: {got:?} vs {expected:?}");
+        }
+    }
+
+    s.wb.ir_temp = 0.0;
+    s.wb.ir_tint = 0.0;
+    let kelvin_only = wb_matrix_for(&info, &s).expect("expected Kelvin WB matrix when IR WB is zero");
+    assert_ne!(kelvin_only, expected);
+}
+
+#[test]
+fn ir_wb_rejects_ill_conditioned_develop_matrix_and_keeps_highlights_positive() {
+    use crate::local::{ir_wb_for_sample_with, ir_wb_matrix_for};
+    // Overfitted JPEG look matrix (positive determinant, row sums = 1, high inf-norm cond > 8.0).
+    let ill_conditioned = lightcraft_color::Mat3([[1.2, -0.3, 0.1], [-0.2, 1.3, -0.1], [1.8, -5.8, 5.0]]);
+    let info_ill = SourceInfo { raw: true, develop_matrix: Some(ill_conditioned), ..Default::default() };
+    let info_plain = SourceInfo { raw: true, develop_matrix: None, ..Default::default() };
+
+    let mat = ir_wb_matrix_for(&info_ill, 20.8, -25.1).expect("expected diagonal fallback IR WB matrix");
+    let plain_mat = ir_wb_matrix_for(&info_plain, 20.8, -25.1).expect("expected diagonal IR WB matrix");
+    assert_eq!(mat, plain_mat);
+
+    let sky = mat.apply([0.34, 0.34, 0.49]);
+    assert!(sky.iter().all(|&c| c > 0.2), "sky highlight channels must remain positive after IR WB fallback, got {sky:?}");
+
+    let (pick_t, pick_ti) = ir_wb_for_sample_with(&info_ill, [0.12, 0.13, 0.30]);
+    let pick_mat = ir_wb_matrix_for(&info_ill, pick_t, pick_ti).expect("expected picked IR WB matrix");
+    let picked_neutral = pick_mat.apply([0.12, 0.13, 0.30]);
+    let max_diff = (picked_neutral[0] - picked_neutral[1]).abs().max((picked_neutral[1] - picked_neutral[2]).abs());
+    assert!(max_diff < 1e-3, "picked sample should be neutralized, got {picked_neutral:?}");
+    let picked_sky = pick_mat.apply([0.34, 0.34, 0.49]);
+    assert!(picked_sky.iter().all(|&c| c > 0.2), "sky highlights must stay positive after sky/cloud eyedropper pick, got {picked_sky:?}");
+
+    // Negative-determinant develop matrix must also be rejected in favor of diagonal WB.
+    let neg_det = lightcraft_color::Mat3([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
+    let info_neg = SourceInfo { raw: true, develop_matrix: Some(neg_det), ..Default::default() };
+    assert_eq!(ir_wb_matrix_for(&info_neg, 20.8, -25.1), ir_wb_matrix_for(&info_plain, 20.8, -25.1));
+}
+
+#[test]
+fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
+    use crate::HighlightClipMap;
+    use crate::local::white_balance_in;
+    use std::sync::Arc;
+
+    let (w, h) = (24, 24);
+    let src = Rgb32f::from_fn(w, h, |x, y| {
+        if y < 12 && x < 12 {
+            [0.25, 0.25, 0.70] // unclipped blue sky
+        } else if y < 12 {
+            [1.0, 1.0, 1.0] // clipped cloud rebuilt toward as-shot neutral
+        } else {
+            [1.0, 0.3, 0.1] // saturated orange foliage
+        }
+    });
+    let clip_img = lightcraft_raster::Image::from_fn(w, h, |x, y| if y < 12 && x >= 12 { 255u8 } else { 0u8 });
+    let info_plain = SourceInfo { raw: true, ..Default::default() };
+    let info_clip = SourceInfo { raw: true, highlight_clip: Some(Arc::new(HighlightClipMap(clip_img))), ..Default::default() };
+
+    let mut s = DevelopSettings::default();
+    s.wb.mode = lightcraft_develop::WbMode::Custom;
+    s.wb.ir_temp = 50.0;
+    s.wb.ir_tint = -45.0;
+
+    let mut wb_clip = src.clone();
+    white_balance_in(&mut wb_clip, &info_clip, &s, None);
+    let mut wb_plain = src.clone();
+    white_balance_in(&mut wb_plain, &info_plain, &s, None);
+
+    // Unclipped blue sky gets neutralized/warmed cleanly.
+    let sky = wb_clip.get(4, 4);
+    assert!(sky[0] / sky[2].max(1e-6) > 0.85, "unclipped sky should warm under WB shift, got {sky:?}");
+    // Clipped cloud stays strictly neutral instead of turning yellow.
+    let cloud = wb_clip.get(18, 4);
+    let cloud_spread = cloud[0].max(cloud[1]).max(cloud[2]) - cloud[0].min(cloud[1]).min(cloud[2]);
+    assert!(cloud_spread < 1e-4, "clipped highlight should stay neutral, got {cloud:?}");
+    // Saturated orange foliage is untouched.
+    assert_eq!(wb_clip.get(12, 18), wb_plain.get(12, 18), "unclipped foliage must stay identical");
+
+    // Full render path with rotation and crop maps the highlight_clip mask through Frame geometry.
+    let r_plain = render(&src, &info_plain, &s, &RenderRequest::fit(w, h));
+    let r_clip = render(&src, &info_clip, &s, &RenderRequest::fit(w, h));
+    let px_plain = r_plain.image.get(18, 4);
+    let px_clip = r_clip.image.get(18, 4);
+    let out_spread =
+        (px_clip[0] as i32).max(px_clip[1] as i32).max(px_clip[2] as i32) - (px_clip[0] as i32).min(px_clip[1] as i32).min(px_clip[2] as i32);
+    assert!(out_spread <= 1, "rendered clipped highlight must stay neutral, got {px_clip:?} (without clip map: {px_plain:?})");
+    assert!(r_clip.image.get(12, 18)[0] > r_clip.image.get(12, 18)[2] + 50, "orange foliage must stay vivid, got {:?}", r_clip.image.get(12, 18));
+
+    let mut rot = s.clone();
+    rot.orientation = lightcraft_geom::Orientation::Rotate90;
+    rot.crop.geometry.rect = lightcraft_geom::Rect::new(0.05, 0.05, 0.95, 0.95);
+    let r_rot = render(&src, &info_clip, &rot, &RenderRequest::fit(w, h));
+    // Under Rotate90, top-right source quadrant (x>=12, y<12) moves to bottom-right output quadrant.
+    let rot_cloud = r_rot.image.get(r_rot.image.width * 3 / 4, r_rot.image.height * 3 / 4);
+    let rot_spread = (rot_cloud[0] as i32).max(rot_cloud[1] as i32).max(rot_cloud[2] as i32)
+        - (rot_cloud[0] as i32).min(rot_cloud[1] as i32).min(rot_cloud[2] as i32);
+    assert!(rot_spread <= 1, "rotated+cropped clipped highlight must stay neutral, got {rot_cloud:?}");
+}

@@ -50,10 +50,12 @@ pub enum SettingsGroup {
     ChannelMixer,
     Calibration,
     Negative,
+    Debayer,
+    MonoFilm,
 }
 
 impl SettingsGroup {
-    pub const ALL: [SettingsGroup; 22] = [
+    pub const ALL: [SettingsGroup; 24] = [
         SettingsGroup::Profile,
         SettingsGroup::Treatment,
         SettingsGroup::WhiteBalance,
@@ -76,15 +78,27 @@ impl SettingsGroup {
         SettingsGroup::ChannelMixer,
         SettingsGroup::Calibration,
         SettingsGroup::Negative,
+        SettingsGroup::Debayer,
+        SettingsGroup::MonoFilm,
     ];
 
     /// Groups included by default when copying (Lightroom excludes crop, masks and spots by default). Lens Blur is
     /// left out too: its focus area, brushes and focus mask belong to the photo they were set on.
+    /// Debayer is also excluded by default so copying edits from a monochrome camera doesn't override
+    /// colour debayering on a colour camera.
     pub fn default_copy() -> Vec<SettingsGroup> {
         SettingsGroup::ALL
             .into_iter()
             .filter(|g| {
-                !matches!(g, SettingsGroup::Crop | SettingsGroup::Masks | SettingsGroup::Spots | SettingsGroup::RedEye | SettingsGroup::LensBlur)
+                !matches!(
+                    g,
+                    SettingsGroup::Crop
+                        | SettingsGroup::Masks
+                        | SettingsGroup::Spots
+                        | SettingsGroup::RedEye
+                        | SettingsGroup::LensBlur
+                        | SettingsGroup::Debayer
+                )
             })
             .collect()
     }
@@ -113,6 +127,8 @@ impl SettingsGroup {
             SettingsGroup::ChannelMixer => "Channel Mixer",
             SettingsGroup::Calibration => "Calibration",
             SettingsGroup::Negative => "Convert Negative",
+            SettingsGroup::Debayer => "Debayer",
+            SettingsGroup::MonoFilm => "Mono Film",
         }
     }
 
@@ -138,9 +154,11 @@ impl SettingsGroup {
             SettingsGroup::Spots => &["spots"],
             SettingsGroup::RedEye => &["red_eye"],
             SettingsGroup::LensBlur => &["lens_blur"],
-            SettingsGroup::ChannelMixer => &["channel_mixer"],
+            SettingsGroup::ChannelMixer => &["channel_mixer", "ir_mix"],
             SettingsGroup::Calibration => &["calibration"],
             SettingsGroup::Negative => &["negative"],
+            SettingsGroup::Debayer => &["debayer"],
+            SettingsGroup::MonoFilm => &["mono"],
         }
     }
 }
@@ -680,7 +698,7 @@ mod tests {
             let out = kelvin.apply_on(&photo, &photo, t);
             assert_eq!((out.wb.scale, out.wb.temp, out.wb.tint), (crate::WbScale::Kelvin, 4200.0, 8.0), "{t}");
         }
-        let wb = crate::WhiteBalance { mode: crate::WbMode::Custom, temp: 5000.0, tint: 0.0, scale: crate::WbScale::Kelvin };
+        let wb = crate::WhiteBalance { mode: crate::WbMode::Custom, temp: 5000.0, tint: 0.0, scale: crate::WbScale::Kelvin, ..Default::default() };
         let photo = DevelopSettings { wb, ..DevelopSettings::default() };
         // a partial without a scale is on the relative scale
         let relative = preset(json!({"wb": {"temp": 7000.0, "tint": 10.0}}));

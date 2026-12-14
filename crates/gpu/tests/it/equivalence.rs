@@ -860,6 +860,67 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.channel_mixer.green.red = -30.0;
             s.calibration.red_hue = 30.0;
         }),
+        ("IR fork: swap far out of gamut (soft gamut compression)", |s| {
+            // channels driven strongly negative, as a foliage-balanced infrared sky: ir_gamut compresses on both
+            s.channel_mixer.red.red = -60.0;
+            s.channel_mixer.red.blue = 160.0;
+            s.channel_mixer.blue.blue = -50.0;
+            s.channel_mixer.blue.red = 150.0;
+            s.color.saturation = 40.0;
+        }),
+        ("IR fork: SuperBlue Snow Cobalt + Bright Red", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::SnowCobalt,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightRed,
+            );
+        }),
+        ("IR fork: SuperBlue Vivid Gold + Bright Pink", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::VividGold,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightPink,
+            );
+        }),
+        ("IR fork: SuperBlue Vivid Orange + Bright Pink", |s| {
+            let _ = lightcraft_pipeline::ir_superblue::apply_superblue_look(
+                s,
+                lightcraft_pipeline::ir_superblue::SuperBlueBase::VividOrange,
+                lightcraft_pipeline::ir_superblue::SuperBlueFoliage::BrightPink,
+            );
+        }),
+        ("IR fork: IR Chrome Standard + Classic E-6 + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Standard,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::ClassicE6,
+                true,
+            );
+        }),
+        ("IR fork: IR Chrome Portrait + Portrait Safe + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Portrait,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::PortraitSafe,
+                true,
+            );
+        }),
+        ("IR fork: 80A to Aerochrome E-6 + Classic E-6 + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Cooling80AE6,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::ClassicE6,
+                true,
+            );
+        }),
+        ("IR fork: 80A Native Coral + Coral finish + roll-off", |s| {
+            let _ = lightcraft_pipeline::ir_chrome::apply_chrome_look(
+                s,
+                lightcraft_pipeline::ir_chrome::IrChromeBase::Cooling80ANative,
+                lightcraft_pipeline::ir_chrome::IrChromeFinish::CoralNative,
+                true,
+            );
+        }),
         ("spots + defringe", |s| {
             s.spots = vec![Spot { points: vec![Point::new(0.3, 0.3)], size: 0.03, source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() }];
             s.optics.defringe_purple_amount = 5.0;
@@ -1962,4 +2023,29 @@ fn lens_blur_follows_mask_order_in_a_cached_window() {
     s.masks.swap(limit - 1, limit);
     s.masks.insert(0, Mask { id: limit as u32 + 2, ..plain });
     assert!(draw(&s) == sharp);
+}
+
+#[test]
+fn mono_film_bypasses_gpu_cleanly_and_default_keeps_parity() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(0, 160, 120);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(160, 120);
+    let mut s = DevelopSettings::default();
+    check("mono default", &src, &info, &s, &req);
+
+    s.mono = lightcraft_develop::MonoFilm {
+        gamma: lightcraft_develop::MonoGamma::Srgb222,
+        hd_curve_s: 2.0,
+        halation_amount: 35.0,
+        halation_threshold: 0.86,
+        nr_strength: 24.0,
+        toner: lightcraft_develop::MonoToner::Sepia,
+        toner_amount: 100.0,
+    };
+    assert!(matches!(lightcraft_gpu::try_render(&src, &info, &s, &req, None), Err(lightcraft_gpu::Fallback::NotTried)));
+    let cpu = render(&src, &info, &s, &req).image;
+    assert_eq!((cpu.width, cpu.height), (160, 120));
 }

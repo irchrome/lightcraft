@@ -31,6 +31,8 @@ pub enum Section {
     RedEye,
     LensBlur,
     Negative,
+    Debayer,
+    MonoFilm,
 }
 
 impl Section {
@@ -55,6 +57,8 @@ impl Section {
             Section::RedEye => "Red Eye",
             Section::LensBlur => "Lens Blur",
             Section::Negative => "Convert Negative",
+            Section::Debayer => "Debayer",
+            Section::MonoFilm => "Mono Film",
         }
     }
 }
@@ -136,11 +140,18 @@ impl ControlSpec {
     }
     /// The Kelvin temperature's track centre and `ln` of its right half's span (see [`ControlSpec::position`]);
     /// `None` for every other control, or a range the centre isn't inside.
+    /// (self.id == "wb.temp" ...)
     fn kelvin_scale(&self) -> Option<(f64, f64)> {
         let centre = KELVIN_CENTRE;
         (self.id == "wb.temp" && self.min < centre && centre < self.max).then(|| (centre, (1.0 + (self.max - centre) / KELVIN_KNEE).ln()))
     }
 }
+
+/// Minimum Kelvin temperature supported by `wb.temp` (extended below 2000 K for infrared RAW
+/// white balance while keeping CIE Z > 0 on the Planckian locus).
+pub const WB_MIN_TEMP: f64 = 1300.0;
+/// Maximum absolute shift for the wide-range infrared white-balance sliders (`wb.irTemp`, `wb.irTint`).
+pub const IR_WB_MAX: f64 = 200.0;
 
 /// The Kelvin temperature at the middle of its track, as in Lightroom.
 const KELVIN_CENTRE: f64 = 7000.0;
@@ -179,8 +190,10 @@ use Track::*;
 
 controls! {
     "profile.amount" => profile.amount, "Amount", Profile, 0, 200, 100, 1, 0, Plain;
-    "wb.temp" => wb.temp, "Temp", Color, 2000, 50000, 6500, 50, 0, Temp;
+    "wb.temp" => wb.temp, "Temp", Color, 1300, 50000, 6500, 50, 0, Temp;
     "wb.tint" => wb.tint, "Tint", Color, -150, 150, 0, 1, 0, Tint;
+    "wb.irTemp" => wb.ir_temp, "Temp", Color, -200, 200, 0, 0.5, 1, Temp;
+    "wb.irTint" => wb.ir_tint, "Tint", Color, -200, 200, 0, 0.5, 1, Tint;
     "light.exposure" => light.exposure, "Exposure", Light, -5, 5, 0, 0.01, 2, Centered;
     "light.contrast" => light.contrast, "Contrast", Light, -100, 100, 0, 1, 0, Centered;
     "light.highlights" => light.highlights, "Highlights", Light, -100, 100, 0, 1, 0, Centered;
@@ -317,6 +330,16 @@ controls! {
     "channelMixer.blue.red" => channel_mixer.blue.red, "Blue from Red", ChannelMixer, -200, 200, 0, 1, 0, Centered;
     "channelMixer.blue.green" => channel_mixer.blue.green, "Blue from Green", ChannelMixer, -200, 200, 0, 1, 0, Centered;
     "channelMixer.blue.blue" => channel_mixer.blue.blue, "Blue from Blue", ChannelMixer, -200, 200, 100, 1, 0, Centered;
+    "debayer.equalizeStrength" => debayer.equalize_strength, "Equalize Strength", Debayer, 0, 100, 100, 1, 0, Plain;
+    "debayer.phase00" => debayer.phase_gains.p00, "Phase (0,0)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase01" => debayer.phase_gains.p01, "Phase (0,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase10" => debayer.phase_gains.p10, "Phase (1,0)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "debayer.phase11" => debayer.phase_gains.p11, "Phase (1,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "mono.hdCurve" => mono.hd_curve_s, "H&D Film Curve", MonoFilm, 0, 4, 0, 0.05, 2, Plain;
+    "mono.halationAmount" => mono.halation_amount, "Halation", MonoFilm, 0, 100, 0, 1, 0, Plain;
+    "mono.halationThreshold" => mono.halation_threshold, "Halation Threshold", MonoFilm, 0.5, 0.99, 0.86, 0.01, 2, Plain;
+    "mono.nrStrength" => mono.nr_strength, "Mono Denoise", MonoFilm, 0, 100, 0, 1, 0, Plain;
+    "mono.tonerAmount" => mono.toner_amount, "Toner Amount", MonoFilm, 0, 100, 0, 1, 0, Plain;
     "crop.angle" => crop.geometry.angle, "Straighten", Geometry, -45, 45, 0, 0.01, 2, Centered;
     "negative.exposure" => negative.exposure, "Exposure", Negative, -5, 5, 0, 0.01, 2, Centered;
     "negative.brightness" => negative.brightness, "Brightness", Negative, -50, 50, 0, 1, 0, Centered;
@@ -625,30 +648,36 @@ mod tests {
     #[test]
     fn the_kelvin_track_is_lightrooms_and_others_stay_linear() {
         let temp = find("wb.temp").unwrap();
-        for (k, lightroom, model) in [
-            (2000.0, 0.0, 0.0),
-            (3650.0, 0.167, 0.165),
-            (5400.0, 0.333, 0.34),
-            (7000.0, 0.5, 0.5),
-            (15000.0, 0.79, 0.79),
-            (20000.0, 0.853, 0.849),
-            (30000.0, 0.90, 0.92),
-            (50000.0, 1.0, 1.0),
+        let left_pos = |k: f64| 0.5 * (k - WB_MIN_TEMP) / (KELVIN_CENTRE - WB_MIN_TEMP);
+        for (k, model) in [
+            (1300.0, 0.0),
+            (2000.0, left_pos(2000.0)),
+            (3650.0, left_pos(3650.0)),
+            (5400.0, left_pos(5400.0)),
+            (7000.0, 0.5),
+            (15000.0, 0.79),
+            (20000.0, 0.849),
+            (30000.0, 0.92),
+            (50000.0, 1.0),
         ] {
             let p = temp.position(k);
             assert!((p - model).abs() < 0.001, "{k} K at {p}, the model says {model}");
+        }
+        // upper half above 7000 K still matches Lightroom's positions within 2 %
+        for (k, lightroom) in [(7000.0, 0.5), (15000.0, 0.79), (20000.0, 0.853), (30000.0, 0.90), (50000.0, 1.0)] {
+            let p = temp.position(k);
             assert!((p - lightroom).abs() <= 0.021, "{k} K at {p}, Lightroom at {lightroom}");
         }
         // every 50 K step survives value → position → value, and the track never runs backwards
         let mut last = -1.0;
-        for k in (2000..=50000).step_by(50).map(f64::from) {
+        for k in (1300..=50000).step_by(50).map(f64::from) {
             let p = temp.position(k);
             assert!(p > last, "{k} K");
             last = p;
             let back = (temp.value_at(p) / temp.step).round() * temp.step;
             assert_eq!(back, k, "{k} K → {p} → {back}");
         }
-        assert_eq!((temp.value_at(-1.0), temp.value_at(2.0), temp.value_at(f64::NAN)), (2000.0, 50000.0, 2000.0));
+        assert_eq!((temp.value_at(-1.0), temp.value_at(2.0), temp.value_at(f64::NAN)), (1300.0, 50000.0, 1300.0));
         assert_eq!((temp.position(1.0), temp.position(1e9), temp.position(f64::NAN)), (0.0, 1.0, temp.position(temp.default)));
         let exposure = find("light.exposure").unwrap();
         for (v, p) in [(-5.0, 0.0), (-2.5, 0.25), (0.0, 0.5), (1.0, 0.6), (5.0, 1.0)] {
@@ -660,5 +689,27 @@ mod tests {
         // a Kelvin range that doesn't contain the centre falls back to linear rather than dividing by zero
         let narrow = ControlSpec { min: 7000.0, max: 9000.0, ..*temp };
         assert_eq!((narrow.position(8000.0), narrow.value_at(0.5)), (0.5, 8000.0));
+    }
+
+    #[test]
+    fn wb_temp_allows_infrared_kelvin_below_2000_down_to_1300() {
+        let mut s = DevelopSettings::default();
+        assert!(set(&mut s, "wb.temp", 1500.0));
+        assert_eq!(s.wb.temp, 1500.0);
+        assert!(set(&mut s, "wb.temp", 1300.0));
+        assert_eq!(s.wb.temp, 1300.0);
+        assert!(set(&mut s, "wb.temp", 900.0));
+        assert_eq!(s.wb.temp, WB_MIN_TEMP);
+    }
+
+    #[test]
+    fn ir_wb_controls_clamp_to_range() {
+        let mut s = DevelopSettings::default();
+        assert!(set(&mut s, "wb.irTemp", -250.0));
+        assert_eq!(s.wb.ir_temp, -IR_WB_MAX);
+        assert!(set(&mut s, "wb.irTint", 300.0));
+        assert_eq!(s.wb.ir_tint, IR_WB_MAX);
+        assert!(set(&mut s, "wb.irTemp", -148.5));
+        assert_eq!(s.wb.ir_temp, -148.5);
     }
 }
