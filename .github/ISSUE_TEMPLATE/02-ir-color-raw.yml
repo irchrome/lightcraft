@@ -1,0 +1,70 @@
+name: IR Color / RAW / Profile Feedback / Цвет, RAW и профили
+description: Report color cast, white balance, mix/swap, or camera RAW/DCP matching issues
+title: "[IR Color] "
+labels: ["ir-color", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Canonical IR workflow reminder:** select your **Camera Profile** and pick neutral/foliage **White Balance (`W`)** *before* applying a channel swap, color mix, or look.
+        > **Clean-room rule:** Never upload third-party commercial `.dcp` or `.cube` files. Screenshots and your own sample RAWs (when willing to share) are very helpful.
+
+  - type: input
+    id: camera_raw
+    attributes:
+      label: Camera Model & RAW Format (Камера и формат RAW)
+      placeholder: "Olympus E-M1 II (.ORF) / Nikon Zf (.NEF) / Fujifilm GFX 50S II (.RAF)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ir_filter
+    attributes:
+      label: IR Filter / Spectrum (Фильтр / спектр)
+      options:
+        - SuperBlue / IRChrome
+        - 550nm / 590nm
+        - 665nm
+        - 720nm
+        - 850nm / Mono
+        - Full-spectrum (no filter)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Workspace, Profile, WB & Mix Settings (Вкладка, профиль, ББ и микс)
+      description: List active workspace, Camera Profile name, WB Temp/Tint (and whether WB was picked on foliage/clouds/neutral), Sky Base / Foliage Color / Mix name
+      placeholder: |
+        - Workspace: IR-SUPERBLUE / IR-FALSE-COLOR / AEROCHROME / IR-MONO
+        - Camera Profile: ...
+        - WB picked on: foliage / clouds / stone (Temp ..., Tint ...)
+        - Sky Base / Foliage Color / Mix: ...
+    validations:
+      required: true
+
+  - type: input
+    id: build_os
+    attributes:
+      label: Build Version & OS (Версия билда и ОС)
+      placeholder: "v0.22.0-ir.1-beta.3 on macOS arm64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue_desc
+    attributes:
+      label: What Looks Wrong or Needs Improvement (Что не так с цветом / декодингом)
+      description: Describe sky cast, foliage hue, shadow noise, gamut clipping, or RAW decode artifacts
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots_raw
+    attributes:
+      label: Screenshots & Optional Sample RAW Link (Скриншоты и ссылка на RAW)
+      description: Attach before/after screenshots (and optionally a link to a sample RAW file if you are willing to share one for testing)
+    validations:
+      required: false

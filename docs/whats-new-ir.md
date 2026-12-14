@@ -1,0 +1,46 @@
+# What's new in LightCraft IR
+
+## LightCraft IR 0.22.0-ir (Beta)
+
+### Native MIDI Controller, Wide DCP-Free IR Chrome WB & Legacy DCP Opt-In (beta.6)
+- **Native MIDI hardware controller support (`Behringer X-Touch Mini`):** class-compliant USB MIDI via `midir` (CoreMIDI on macOS, WinMM on Windows) with hot-plug auto-connect, 16-channel Mackie Control (MC) auto-switch + Standard-mode warning toast, bidirectional LED ring & button feedback, push-to-reset encoders, Fine precision mode (`Layer A`), single-step Undo grouping, 60 mm fader zoom, and optional `xtouch-mini.json` override. Ships with the IR-first V1 layout: 4 encoder banks (`Light & IR WB` with swap-projected `IR Temp/Tint`, `Effects, Color & Film` with `Texture / Clarity / Dehaze / Vibrance / Saturation / Vignette / Halation / Straighten`, `IR Channel Mixer`, `Aerochrome HSL`) plus `Crop`, `Show Original`, `Masking` (auto-routing Banks 1–2 to the active mask's local adjustments), and toggleable `WB Picker`.
+- **Wide DCP-free IR Chrome WB beyond `2000 K` & `Classic E-6 — Deep Crimson`:** extends `Filter Neutral WB` (`develop.irChromeNeutral`) onto built-in `Color` + wide `wb.irTemp` / `wb.irTint` beyond the `2000 K` Kelvin floor, adds the high-separation `Classic E-6 — Deep Crimson` linear matrix with exact neutrals, and guards extreme-WB IR RAWs against degenerate JPEG look-matrix overfitting so spectral camera matrices keep Temp and Tint clean and orthogonal.
+- **Opt-in legacy DCP selection (`Enable DCP selection (legacy)`):** hides legacy Adobe-workaround `Infrared Temp` `.dcp` profiles by default across IR Edit sections, the Profile menu, and the Profiles browser while keeping `Color` + wide `wb.irTemp`/`wb.irTint` as the primary path and preserving any already-active DCP on existing photos.
+
+### QA Fixes, Highlight Protection & DNG / IR WB Polish (beta.5)
+- **Clean sky highlights under IR & strong WB shifts (`HighlightClipMap` & `sensor_basis` guard):** excludes overfitted per-file JPEG look matrices (`cond > 8.0` or `det <= 0`) from sensor-space `M·D·M⁻¹` IR WB conjugation and tracks sensor-rebuilt neutral highlights (`CLIPPED_*` + `FROM_CLIPPED_*`) via `HighlightClipMap` so post-decode IR and Kelvin WB shifts keep clipped sky highlights neutral (CPU + GPU parity) without desaturating unclipped foliage.
+- **Deferred DNG profile look tables & decoupled IR WB:** defers embedded DNG `ProfileHueSatMap` and `ProfileLookTable` past white balance (fixing unrecoverable blue casts on 590 nm / IR DNGs) and decouples wide `wb.irTemp` / `wb.irTint` from stale or clamped Kelvin `Temp`/`Tint`.
+- **Channel-permutation-aware IR WB, neutral mixes & SuperBlue / Chrome / BEN2 QA fixes:** projects perceptual Blue↔Yellow / Green↔Magenta sliders across all 6 RGB channel permutations (`SwapGB`, `SwapRG`, `RotateRGB`, `RotateRBG`, `SwapRB`), preserves SuperBlue base and foliage during `mixerNeutralPick`, syncs 62 neutral-preserving clean-room mixes from `ir-profiles-hub`, routes `Filter Neutral WB` (`develop.irChromeNeutral`) to wide `wb.irTemp`/`wb.irTint` on built-in `Color` (and Kelvin on DCPs), tightens SuperBlue cyan/sky hue protection (`>= 185°`), adds BEN2 degenerate landscape-mask fallback (`is_degenerate_scene_mask`), and refines tooltips across IR, Debayer, and Masking panels.
+
+### Rebased on upstream LightCraft v0.22.0
+- **Optics ▸ AI Defringe:** optional model-driven colour-fringe removal (configure a user-supplied model in Settings ▸ AI Defringe).
+- **WB-balanced RAW demosaicing:** removes thin yellow/green/cyan/magenta outlines along high-contrast branches, foliage, and highlights against bright skies.
+- **Process V13/V14 & colour fidelity:** log-space Heal without rings on sky gradients, refined Shadows / Texture / Global wheel response, Film Grain V7, Colour NR V6, and preserved negative channels for extreme matrices.
+- **UI & workflow polish:** `Shift+Tab` hides and restores all panels, `Space` opens Detail from Grid, Crop displays pixel dimensions while dragging, Export uses dropdowns and Lanczos-3 downscaling, SAM 3 runs on GPU, and GPU surface reconfiguration errors no longer fall back to CPU.
+
+### Unified IR, SuperBlue, IR Chrome, Monochrome & Open AI Masking (beta.4)
+- **Dedicated `Edit` sections:** `MONO / DEBAYER`, `IR-FALSE-COLOR`, `IR-MONO`, `AEROCHROME`, and `IR-SUPERBLUE` live directly at the top of `Edit`.
+- **SuperBlue IR looks (`IR-SUPERBLUE`):** 7 dual-band sky base matrices plus a native Cartesian OkLab foliage palette (`Base`, `Yellow`, `Orange`, `Red`, `Pink`) that preserves cobalt skies, snow, clouds, and neutral stone without edge fringing.
+- **IR Chrome & 80A looks (`AEROCHROME`):** clean-room Classic E-6 (`Standard`, `Lite`, `Compatible`, `Portrait`, balanced/high-red bands) and 80A matrices (no R↔B swap), OkLCh finishes, highlight roll-off curve, and measured filter-neutral WB (`Filter Neutral WB`).
+- **Monochrome RAW Debayer & 29 Film Looks (`MONO / DEBAYER` & `Debayer` panel):** `MonoRaw`, `MonoEqualized` (Global & 2D polynomial + `r⁴` Adaptive with local residual), `MonoSuperpixel`, single-channel extraction, 8-neighbor hot/dead pixel suppression, 29 clean-room monochrome film presets (H&D curve, 7 base curves, edge-preserving NR, halation, 6 print toners), and Adams Zone histogram ticks.
+- **Open AI Masking (`SAM 2.1`, `BEN2`, `EoMT`, `OWLv2`):** permissive Apache-2.0 / MIT local segmentation, background matting, semantic Subject/Sky/Background, and open-vocabulary text masks alongside SAM 3 (`tools/install-open-masks.sh`).
+- **Wide DCP-free IR White Balance & `1300 K` Kelvin floor:** singularity-free `wb.irTemp` / `wb.irTint` (`±200`) on RAW files using built-in `Color`, `1300 K` lower Kelvin floor and post-WB `HueSatMap`/`LookTable` application for `.dcp` profiles, and Kelvin rebalancing for Fujifilm `GFX50S II` `.RAF` and matrix-bearing `.dcp` profiles.
+- **62 clean-room sRGB infrared mixes** with live hover preview, `ir_gamut` soft highlight compression (CPU + GPU), camera-bound `.dcp` filtering, automatic NEF `nikon-he` re-probe, and single-step Undo swap reset on profile switch.
+
+## LightCraft IR 0.21.1-ir
+
+### Dedicated Infrared sections in Edit
+- Edit now groups IR workflows into dedicated IR-FALSE-COLOR (camera-bound IR DCP profile selector, WB & neutral pickers, 46 sRGB false-color mixes, vibrance/saturation), IR-MONO (infrared monochrome mixes + tone & contrast), and AEROCHROME (Chrome/Aerochrome DCPs, Foliage & Sky HSL, Primary Calibration).
+
+### Automatic channel swap reset on profile switch
+- Choosing a different camera profile automatically clears any active Channel Mixer IR swap or neutral-point pick calibrated for the previous profile, recorded in one Undo step.
+
+### Extended sRGB IR mix catalog & hover preview
+- Includes 46 clean-room sRGB infrared channel mixes with family filters, live hover preview across Edit and Infrared tabs, ir_gamut spectral highlight compression, and CPU/GPU parity.
+
+### Camera-bound DCP profiles & RAW decoders
+- Camera DCP profiles are filtered to each photo's camera model (UniqueCameraModel) and copied or pasted safely across different cameras.
+- Includes measured compressed 12-bit Olympus E-M1 Mark II ORF decoding (ir_olympus12) and optional Nikon High Efficiency NEF decoding (--features nikon-he).
+
+### Rebased on upstream LightCraft v0.21.1
+- Rebuilt atop upstream LightCraft v0.21.1 with a distinct infrared praying mantis app icon and clearer Library upgraded catalog migration notices.
