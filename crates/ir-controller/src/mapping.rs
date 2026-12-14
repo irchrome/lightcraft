@@ -92,6 +92,8 @@ pub enum ButtonAction {
     ToggleReject,
     /// Cycle star rating on the active photo (`0 → 1 → 2 → 3 → 4 → 5 → 0`).
     CycleRating,
+    /// Toggle the White Balance Eyedropper tool on/off.
+    ToggleWbPicker,
 }
 
 /// Action driven by the 60mm fader (`0.0..=1.0`).
@@ -141,7 +143,7 @@ impl ControllerProfile {
                 ],
             },
             BankSpec {
-                name: "Effects, Color & Detail".into(),
+                name: "Effects, Color & Film".into(),
                 encoders: [
                     EncoderSlot::new("effects.texture", 2.0, 1.0),
                     EncoderSlot::new("effects.clarity", 2.0, 1.0),
@@ -149,8 +151,8 @@ impl ControllerProfile {
                     EncoderSlot::new("color.vibrance", 2.0, 1.0),
                     EncoderSlot::new("color.saturation", 2.0, 1.0),
                     EncoderSlot::new("vignette.amount", 2.0, 1.0),
-                    EncoderSlot::new("detail.sharpenAmount", 2.0, 1.0),
-                    EncoderSlot::new("detail.nrLuminance", 2.0, 1.0),
+                    EncoderSlot::new("mono.halationAmount", 2.0, 1.0),
+                    EncoderSlot::new("crop.angle", 0.25, 0.05),
                 ],
             },
             BankSpec {
@@ -167,16 +169,16 @@ impl ControllerProfile {
                 ],
             },
             BankSpec {
-                name: "Tone, Mono & Kelvin WB".into(),
+                name: "Aerochrome HSL".into(),
                 encoders: [
-                    EncoderSlot::new("curve.highlights", 2.0, 1.0),
-                    EncoderSlot::new("curve.lights", 2.0, 1.0),
-                    EncoderSlot::new("curve.darks", 2.0, 1.0),
-                    EncoderSlot::new("curve.shadows", 2.0, 1.0),
-                    EncoderSlot::new("wb.temp", 100.0, 25.0),
-                    EncoderSlot::new("wb.tint", 2.0, 1.0),
-                    EncoderSlot::new("mono.hdCurve", 0.1, 0.05),
-                    EncoderSlot::new("mono.halationAmount", 2.0, 1.0),
+                    EncoderSlot::new("mixer.red.hue", 2.0, 1.0),
+                    EncoderSlot::new("mixer.red.sat", 2.0, 1.0),
+                    EncoderSlot::new("mixer.red.lum", 2.0, 1.0),
+                    EncoderSlot::new("mixer.orange.hue", 2.0, 1.0),
+                    EncoderSlot::new("mixer.orange.sat", 2.0, 1.0),
+                    EncoderSlot::new("mixer.blue.hue", 2.0, 1.0),
+                    EncoderSlot::new("mixer.blue.sat", 2.0, 1.0),
+                    EncoderSlot::new("mixer.blue.lum", 2.0, 1.0),
                 ],
             },
         ];
@@ -189,12 +191,12 @@ impl ControllerProfile {
             (ButtonId::Top2, ButtonAction::SelectBank { index: 1 }),
             (ButtonId::Top3, ButtonAction::SelectBank { index: 2 }),
             (ButtonId::Top4, ButtonAction::SelectBank { index: 3 }),
-            // Top row 5..8: IR swap & view toggles
-            (ButtonId::Top5, cmd("develop.mixerSwapRBsRGB")),
+            // Top row 5..8: Crop, Original, Masking, WB Picker
+            (ButtonId::Top5, cmd("panel.crop")),
             (ButtonId::Top6, cmd("view.showOriginal")),
-            (ButtonId::Top7, cmd("view.clipping")),
-            (ButtonId::Top8, cmd("view.zoomToggle")),
-            // Bottom row 9..16: culling, history & WB picker
+            (ButtonId::Top7, cmd("panel.masking")),
+            (ButtonId::Top8, ButtonAction::ToggleWbPicker),
+            // Bottom row 9..16: navigation, history, culling & clipping
             (ButtonId::Bottom1, cmd("library.previous")),
             (ButtonId::Bottom2, cmd("library.next")),
             (ButtonId::Bottom3, cmd("edit.undo")),
@@ -202,7 +204,7 @@ impl ControllerProfile {
             (ButtonId::Bottom5, ButtonAction::TogglePick),
             (ButtonId::Bottom6, ButtonAction::ToggleReject),
             (ButtonId::Bottom7, ButtonAction::CycleRating),
-            (ButtonId::Bottom8, cmd("tool.wbPicker")),
+            (ButtonId::Bottom8, cmd("view.clipping")),
             // Layer A / Layer B
             (ButtonId::LayerA, ButtonAction::ToggleFine),
             (ButtonId::LayerB, ButtonAction::ToggleDetailGrid),
@@ -279,9 +281,40 @@ mod tests {
         assert_eq!(unknown_controls(&profile), Vec::<String>::new());
         assert_eq!(profile.banks.len(), 4);
         let bank2_controls: Vec<&str> = profile.banks[1].encoders.iter().map(|s| s.control.as_str()).collect();
-        assert_eq!(&bank2_controls[..3], &["effects.texture", "effects.clarity", "effects.dehaze"]);
-        assert!(!bank2_controls.contains(&"wb.temp"));
-        assert!(!bank2_controls.contains(&"wb.tint"));
+        assert_eq!(
+            bank2_controls,
+            vec![
+                "effects.texture",
+                "effects.clarity",
+                "effects.dehaze",
+                "color.vibrance",
+                "color.saturation",
+                "vignette.amount",
+                "mono.halationAmount",
+                "crop.angle",
+            ]
+        );
+        let bank4_controls: Vec<&str> = profile.banks[3].encoders.iter().map(|s| s.control.as_str()).collect();
+        assert_eq!(
+            bank4_controls,
+            vec![
+                "mixer.red.hue",
+                "mixer.red.sat",
+                "mixer.red.lum",
+                "mixer.orange.hue",
+                "mixer.orange.sat",
+                "mixer.blue.hue",
+                "mixer.blue.sat",
+                "mixer.blue.lum",
+            ]
+        );
+        // No Kelvin WB controls in the IR-first default layout.
+        for bank in &profile.banks {
+            for slot in &bank.encoders {
+                assert_ne!(slot.control, "wb.temp");
+                assert_ne!(slot.control, "wb.tint");
+            }
+        }
     }
 
     #[test]

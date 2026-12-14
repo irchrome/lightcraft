@@ -13,20 +13,123 @@ mod native {
     use std::time::{Duration, Instant};
 
     use lightcraft_engine::catalog::Flag;
-    use lightcraft_engine::develop::{DevelopSettings, controls};
+    use lightcraft_engine::develop::{DevelopSettings, LocalAdjustments, controls};
     use lightcraft_engine::pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
     use lightcraft_ir_controller::midi::{MidiEvent, XTouchMidiHandle};
     use lightcraft_ir_controller::{
         ButtonAction, ButtonId, ControllerProfile, FaderAction, LedState, RingStyle, XTouchEvent, XTouchLedFrame, ring_for_control,
     };
     use lightcraft_ui_egui::LightcraftApp;
-    use lightcraft_ui_egui::state::{BeforeAfter, ViewMode, Zoom};
+    use lightcraft_ui_egui::state::{BeforeAfter, RightPanel, ViewMode, Zoom};
     use serde_json::json;
 
     /// End an active knob-turn interaction after this much quiet time so it commits as one Undo step.
     const INTERACTION_IDLE: Duration = Duration::from_millis(600);
     /// Minimum normalized fader delta required to act (suppresses analog potentiometer jitter).
     const FADER_DEADBAND: f32 = 0.008;
+
+    /// Local mask adjustment binding used automatically on Banks 1–2 while the Masking panel is open.
+    #[derive(Clone, Copy)]
+    struct MaskSlot {
+        key: &'static str,
+        label: &'static str,
+        min: f64,
+        max: f64,
+        default: f64,
+        step: f64,
+        fine_step: f64,
+        decimals: usize,
+        ring: RingStyle,
+    }
+
+    impl MaskSlot {
+        const fn centered(key: &'static str, label: &'static str) -> Self {
+            Self { key, label, min: -100.0, max: 100.0, default: 0.0, step: 2.0, fine_step: 1.0, decimals: 0, ring: RingStyle::Trim }
+        }
+
+        fn read(self, a: &LocalAdjustments) -> f64 {
+            match self.key {
+                "exposure" => a.exposure,
+                "contrast" => a.contrast,
+                "highlights" => a.highlights,
+                "shadows" => a.shadows,
+                "whites" => a.whites,
+                "blacks" => a.blacks,
+                "temp" => a.temp,
+                "tint" => a.tint,
+                "texture" => a.texture,
+                "clarity" => a.clarity,
+                "dehaze" => a.dehaze,
+                "amount" => a.amount,
+                "saturation" => a.saturation,
+                "hue" => a.hue,
+                _ => self.default,
+            }
+        }
+
+        fn compute_delta(self, ticks: i8, fine: bool) -> f64 {
+            let base = if fine { self.fine_step } else { self.step };
+            let mag = f64::from(ticks.unsigned_abs());
+            let accel = if fine || mag <= 1.0 { mag } else { mag * (1.0 + 0.35 * (mag - 1.0)) };
+            let sign = if ticks < 0 { -1.0 } else { 1.0 };
+            sign * base * accel
+        }
+
+        fn position(self, val: f64) -> f64 {
+            let span = self.max - self.min;
+            if span <= 0.0 { 0.5 } else { ((val - self.min) / span).clamp(0.0, 1.0) }
+        }
+
+        fn format(self, val: f64) -> String {
+            let v = if val.abs() < 1e-6 { 0.0 } else { val };
+            if self.min >= 0.0 { format!("{:.*}", self.decimals, v) } else { format!("{:+.*}", self.decimals, v) }
+        }
+    }
+
+    const MASK_BANKS: [[MaskSlot; 8]; 2] = [
+        // Bank 1 (Mask): Light & WB
+        [
+            MaskSlot {
+                key: "exposure",
+                label: "Exposure",
+                min: -4.0,
+                max: 4.0,
+                default: 0.0,
+                step: 0.05,
+                fine_step: 0.01,
+                decimals: 2,
+                ring: RingStyle::Trim,
+            },
+            MaskSlot::centered("contrast", "Contrast"),
+            MaskSlot::centered("highlights", "Highlights"),
+            MaskSlot::centered("shadows", "Shadows"),
+            MaskSlot::centered("whites", "Whites"),
+            MaskSlot::centered("blacks", "Blacks"),
+            MaskSlot::centered("temp", "Temp"),
+            MaskSlot::centered("tint", "Tint"),
+        ],
+        // Bank 2 (Mask): Effects & Color
+        [
+            MaskSlot::centered("texture", "Texture"),
+            MaskSlot::centered("clarity", "Clarity"),
+            MaskSlot::centered("dehaze", "Dehaze"),
+            MaskSlot {
+                key: "amount",
+                label: "Amount",
+                min: 0.0,
+                max: 200.0,
+                default: 100.0,
+                step: 2.0,
+                fine_step: 1.0,
+                decimals: 0,
+                ring: RingStyle::Fan,
+            },
+            MaskSlot::centered("saturation", "Saturation"),
+            MaskSlot { ring: RingStyle::Single, ..MaskSlot::centered("hue", "Hue") },
+            MaskSlot::centered("temp", "Temp"),
+            MaskSlot::centered("tint", "Tint"),
+        ],
+    ];
 
     /// Live controller host owned by the desktop `App`.
     pub struct IrControllerHost {
@@ -160,15 +263,19 @@ mod native {
         }
 
         fn apply_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
+            if app.session.active().is_none() {
+                return;
+            }
+            if app.ui.right == RightPanel::Masking {
+                self.apply_mask_encoder_turn(app, ctx, index, ticks);
+                return;
+            }
             let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
                 return;
             };
             let Some(spec) = controls::find(&slot.control) else {
                 return;
             };
-            if app.session.active().is_none() {
-                return;
-            }
 
             let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.control != slot.control);
             if need_begin {
@@ -189,22 +296,64 @@ mod native {
             }
         }
 
+        fn apply_mask_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
+            let Some(slot) = MASK_BANKS.get(self.active_bank).and_then(|b| b.get(index)).copied() else {
+                app.toast_for(ctx, "Masking active — switch to Bank 1 or 2 (or close Masking)", 1.3);
+                return;
+            };
+            let Some(adjust) = active_mask_adjust(app) else {
+                app.toast_for(ctx, "Select or create a mask", 1.1);
+                return;
+            };
+            let key = format!("mask.{}", slot.key);
+            let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.control != key);
+            if need_begin {
+                self.finish_interaction(app);
+                let _ = app.run("develop.beginInteraction", json!({"label": format!("Mask {}", slot.label)}));
+            }
+            let next = (slot.read(&adjust) + slot.compute_delta(ticks, self.fine_mode)).clamp(slot.min, slot.max);
+            if app.run("mask.adjust", json!({"values": {slot.key: next}})).is_ok() {
+                self.active_interaction = Some(ActiveInteraction { control: key, last_tick: Instant::now() });
+                let suffix = if self.fine_mode { " [Fine]" } else { "" };
+                app.toast_for(ctx, format!("Mask {}: {}{suffix}", slot.label, slot.format(next)), 0.9);
+            }
+        }
+
         fn reset_encoder(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
+            if app.session.active().is_none() {
+                return;
+            }
+            if app.ui.right == RightPanel::Masking {
+                self.reset_mask_encoder(app, ctx, index);
+                return;
+            }
             let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
                 return;
             };
             let Some(spec) = controls::find(&slot.control) else {
                 return;
             };
-            if app.session.active().is_none() {
-                return;
-            }
             self.finish_interaction(app);
             let res = reset_projected_ir_wb(app, &slot.control, spec.default)
                 .unwrap_or_else(|| app.run("develop.set", json!({"control": slot.control, "value": spec.default})));
             if res.is_ok() {
                 let label = slot.display_label(Some(spec));
                 app.toast_for(ctx, format!("Reset {label}: {}", spec.format(spec.default)), 1.0);
+            }
+        }
+
+        fn reset_mask_encoder(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
+            let Some(slot) = MASK_BANKS.get(self.active_bank).and_then(|b| b.get(index)).copied() else {
+                app.toast_for(ctx, "Masking active — switch to Bank 1 or 2 (or close Masking)", 1.3);
+                return;
+            };
+            if active_mask_adjust(app).is_none() {
+                app.toast_for(ctx, "Select or create a mask", 1.1);
+                return;
+            }
+            self.finish_interaction(app);
+            if app.run("mask.adjust", json!({"values": {slot.key: slot.default}})).is_ok() {
+                app.toast_for(ctx, format!("Reset Mask {}: {}", slot.label, slot.format(slot.default)), 1.0);
             }
         }
 
@@ -219,8 +368,17 @@ mod native {
                     if index < self.profile.banks.len() {
                         self.active_bank = index;
                         self.fader_picked_up = false;
-                        let name = self.current_bank_name();
-                        app.toast_for(ctx, format!("Bank {}: {name}", index + 1), 1.1);
+                        let msg = if app.ui.right == RightPanel::Masking {
+                            match index {
+                                0 => "Bank 1 (Mask): Light & WB".into(),
+                                1 => "Bank 2 (Mask): Effects & Color".into(),
+                                _ => format!("Bank {} (close Masking for global edits)", index + 1),
+                            }
+                        } else {
+                            let name = self.current_bank_name();
+                            format!("Bank {}: {name}", index + 1)
+                        };
+                        app.toast_for(ctx, msg, 1.1);
                     }
                 }
                 ButtonAction::ToggleFine => {
@@ -250,6 +408,15 @@ mod native {
                 ButtonAction::CycleRating => {
                     let next = (active_rating(app) + 1) % 6;
                     let _ = app.run("photo.rate", json!({"rating": next}));
+                }
+                ButtonAction::ToggleWbPicker => {
+                    if app.ui.tool == "wbPicker" {
+                        if app.run("tool.none", json!({})).is_ok() {
+                            app.toast_for(ctx, "WB Picker OFF", 0.9);
+                        }
+                    } else if app.run("tool.wbPicker", json!({})).is_ok() {
+                        app.toast_for(ctx, "WB Picker ON", 0.9);
+                    }
                 }
             }
         }
@@ -309,7 +476,14 @@ mod native {
             let mut frame = XTouchLedFrame::default();
             let active_dev = app.session.active().and_then(|id| app.session.develop_of(id));
 
-            if let (Some(dev), Some(bank)) = (active_dev.as_deref(), self.profile.banks.get(self.active_bank)) {
+            if app.ui.right == RightPanel::Masking {
+                if let (Some(adjust), Some(bank)) = (active_mask_adjust(app), MASK_BANKS.get(self.active_bank)) {
+                    for (idx, slot) in bank.iter().enumerate() {
+                        let val = slot.read(&adjust);
+                        frame.set_ring(idx, slot.ring, slot.position(val));
+                    }
+                }
+            } else if let (Some(dev), Some(bank)) = (active_dev.as_deref(), self.profile.banks.get(self.active_bank)) {
                 for (idx, slot) in bank.encoders.iter().enumerate() {
                     if let Some(spec) = controls::find(&slot.control) {
                         let val = display_control_value(dev, &slot.control).unwrap_or(spec.default);
@@ -327,6 +501,7 @@ mod native {
                     ButtonAction::TogglePick => bool_led(active_flag(app) == Flag::Pick),
                     ButtonAction::ToggleReject => bool_led(active_flag(app) == Flag::Reject),
                     ButtonAction::CycleRating => bool_led(active_rating(app) > 0),
+                    ButtonAction::ToggleWbPicker => bool_led(app.ui.tool == "wbPicker"),
                     ButtonAction::Command { id, .. } => command_led(app, active_dev.as_deref(), id),
                 };
                 frame.set_button(button, state);
@@ -357,8 +532,10 @@ mod native {
 
     fn command_led(app: &LightcraftApp, dev: Option<&lightcraft_engine::develop::DevelopSettings>, id: &str) -> LedState {
         match id {
+            "panel.crop" => bool_led(app.ui.right == RightPanel::Crop),
+            "panel.masking" => bool_led(app.ui.right == RightPanel::Masking),
             "develop.mixerSwapRBsRGB" => {
-                let active = dev.is_some_and(|d| d.ir_mix.is_some() || !d.channel_mixer.is_identity());
+                let active = dev.is_some_and(|d| d.ir_mix.as_ref().is_some_and(|m| m.mix == "swapRB"));
                 bool_led(active)
             }
             "view.showOriginal" => bool_led(app.ui.before_after == BeforeAfter::Original),
@@ -369,6 +546,13 @@ mod native {
             "tool.wbPicker" => bool_led(app.ui.tool == "wbPicker"),
             _ => LedState::Off,
         }
+    }
+
+    fn active_mask_adjust(app: &LightcraftApp) -> Option<LocalAdjustments> {
+        let mask_id = app.session.active_mask?;
+        let photo_id = app.session.active()?;
+        let dev = app.session.develop_of(photo_id)?;
+        dev.masks.iter().find(|m| m.id == mask_id).map(|m| m.adjust)
     }
 
     fn display_control_value(dev: &DevelopSettings, control: &str) -> Option<f64> {
@@ -485,17 +669,19 @@ mod native {
         }
 
         #[test]
-        fn ir_swap_and_bank_buttons_update_state_and_led_feedback() {
+        fn crop_masking_and_wb_picker_buttons_toggle_with_led_sync() {
             let (mut app, ctx) = app_with_demo();
             let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
 
-            // Initially Bank 1 is active, R<->B swap is off.
+            // Initially Bank 1 is active, Crop / Masking / WB Picker are off.
             let initial_leds = state.build_led_frame(&app);
             assert_eq!(initial_leds.buttons[ButtonId::Top1.index()], LedState::On);
             assert_eq!(initial_leds.buttons[ButtonId::Top2.index()], LedState::Off);
             assert_eq!(initial_leds.buttons[ButtonId::Top5.index()], LedState::Off);
+            assert_eq!(initial_leds.buttons[ButtonId::Top7.index()], LedState::Off);
+            assert_eq!(initial_leds.buttons[ButtonId::Top8.index()], LedState::Off);
 
-            // Press Top5 (Swap Red/Blue sRGB) and Top2 (Bank 2).
+            // Press Top 5 (Crop) and Top 2 (Bank 2).
             state.handle_events(
                 &mut app,
                 &ctx,
@@ -504,10 +690,70 @@ mod native {
                     MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top2, pressed: true }),
                 ],
             );
-            let after_leds = state.build_led_frame(&app);
-            assert_eq!(after_leds.buttons[ButtonId::Top1.index()], LedState::Off);
-            assert_eq!(after_leds.buttons[ButtonId::Top2.index()], LedState::On);
-            assert_eq!(after_leds.buttons[ButtonId::Top5.index()], LedState::On);
+            assert_eq!(app.ui.right, RightPanel::Crop);
+            let leds = state.build_led_frame(&app);
+            assert_eq!(leds.buttons[ButtonId::Top1.index()], LedState::Off);
+            assert_eq!(leds.buttons[ButtonId::Top2.index()], LedState::On);
+            assert_eq!(leds.buttons[ButtonId::Top5.index()], LedState::On);
+
+            // Press Top 8 (WB Picker) twice: toggles ON then OFF.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top8, pressed: true })]);
+            assert_eq!(app.ui.tool, "wbPicker");
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top8.index()], LedState::On);
+
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top8, pressed: true })]);
+            assert_eq!(app.ui.tool, "");
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top8.index()], LedState::Off);
+        }
+
+        #[test]
+        fn masking_panel_routes_bank1_and_bank2_encoders_to_active_mask() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+
+            // Create a mask and open the Masking panel via Top 7.
+            let _ = app.run("mask.add", json!({"kind": "linear"}));
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top7, pressed: true })]);
+            assert_eq!(app.ui.right, RightPanel::Masking);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top7.index()], LedState::On);
+
+            // Bank 1 encoder 1 edits mask exposure without touching global exposure.
+            let global_before = active_control_value(&app, "light.exposure").unwrap_or(0.0);
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 6 })]);
+            state.finish_interaction(&mut app);
+            assert!((active_control_value(&app, "light.exposure").unwrap_or(0.0) - global_before).abs() < 1e-6);
+            let mask_exp = active_mask_adjust(&app).map_or(0.0, |a| a.exposure);
+            assert!(mask_exp > 0.4, "mask exposure should increase on Bank 1 knob 1, got {mask_exp}");
+            assert!(state.build_led_frame(&app).rings[0] > 22, "mask exposure LED ring should reflect positive shift");
+
+            // Bank 2 encoder 3 edits mask dehaze, and pushing it resets mask dehaze to 0.
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top2, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 2, delta: 6 }),
+                ],
+            );
+            state.finish_interaction(&mut app);
+            assert!(active_mask_adjust(&app).map_or(0.0, |a| a.dehaze) > 10.0);
+
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 2, pressed: true })]);
+            assert!(active_mask_adjust(&app).map_or(99.0, |a| a.dehaze).abs() < 1e-6);
+
+            // Closing Masking via Top 7 returns encoders to global develop settings.
+            state.handle_events(
+                &mut app,
+                &ctx,
+                vec![
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top7, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top1, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 4 }),
+                ],
+            );
+            state.finish_interaction(&mut app);
+            assert_ne!(app.ui.right, RightPanel::Masking);
+            assert!(active_control_value(&app, "light.exposure").unwrap_or(0.0) > global_before + 0.2);
         }
 
         #[test]
@@ -540,16 +786,10 @@ mod native {
             let (mut app, ctx) = app_with_demo();
             let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
 
-            // Enable R<->B swap (Top 5), then turn Bank 1 encoder 7 (wb.irTemp) clockwise enough
+            // Enable R<->B swap, then turn Bank 1 encoder 7 (wb.irTemp) clockwise enough
             // to cross an LED-ring step on the -200..+200 range.
-            state.handle_events(
-                &mut app,
-                &ctx,
-                vec![
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 6, delta: 8 }),
-                ],
-            );
+            let _ = app.run("develop.mixerSwapRBsRGB", json!({}));
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 6, delta: 8 })]);
             state.finish_interaction(&mut app);
 
             let disp = active_control_value(&app, "wb.irTemp").unwrap_or(0.0);
