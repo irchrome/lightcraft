@@ -86,6 +86,10 @@ lightcraft-mcp = { path = "crates/mcp" }
 lightcraft-fetch = { path = "crates/fetch" }
 # HEIC/HEIF: the shared decoder (moved from crates/heif; craft-libs#784).
 craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "ef61dfcc77558e2c2caea9664c19b35c31a54456", default-features = false }
+# IR fork: Nikon HE NEF through a local LibRaw build (optional, see crates/nikon-he)
+lightcraft-nikon-he = { path = "crates/nikon-he" }
+# IR fork: native MIDI hardware controller support (Behringer X-Touch Mini, macOS CoreMIDI + Windows WinMM)
+lightcraft-ir-controller = { path = "crates/ir-controller" }
 lightcraft-segment = { path = "crates/segment" }
 lightcraft-geocode = { path = "crates/geocode" }
 lightcraft-slideshow = { path = "crates/slideshow" }
@@ -154,6 +158,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSGeometry", "NSDictionary", "NSProcessInfo", "NSString", "NSUserDefaults"] }
 # macOS: the block `NSProcessInfo` runs while a job holds the Mac awake (the version objc2-foundation already uses)
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# native MIDI I/O for crates/ir-controller (macOS CoreMIDI, Windows WinMM); MIT, pure Rust wrappers
+midir = "0.10"
 # Linux: the desktop's dark/light setting from the XDG settings portal (Settings ▸ Interface ▸
 # Appearance Mode ▸ Auto). Pure Rust; the version accesskit already brings in, pinned to it.
 zbus = "=5.19.0"

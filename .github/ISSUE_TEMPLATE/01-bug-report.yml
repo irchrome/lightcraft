@@ -1,0 +1,77 @@
+name: Bug Report / Баг или крэш
+description: Report a bug, crash, UI glitch, or export/import failure in LightCraft IR
+title: "[Bug] "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **LightCraft IR**!
+        > **Clean-room reminder:** Do **not** attach third-party commercial `.dcp` or `.cube` files. Screenshots, logs, and your own sample RAWs are welcome.
+
+  - type: input
+    id: build
+    attributes:
+      label: Build / Release Version (Версия билда)
+      description: Release tag (e.g. `v0.22.0-ir.1-beta.3`) or git commit hash
+      placeholder: "v0.22.0-ir.1-beta.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture (ОС и архитектура)
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Windows (x64)
+        - Linux (x64)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: workspace
+    attributes:
+      label: Workspace / Area (Вкладка или раздел)
+      options:
+        - IR-FALSE-COLOR
+        - IR-SUPERBLUE
+        - AEROCHROME
+        - IR-MONO
+        - Library / Import / Catalog
+        - Export / Save
+        - App Launch / Crash
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce (Шаги воспроизведения)
+      placeholder: |
+        1. Open RAW file (...)
+        2. Switch to Edit -> ...
+        3. Click / adjust ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior (Ожидалось vs Получилось)
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots / Crash Logs / Extra Info (Скриншоты и логи)
+      description: Drag-and-drop screenshots or paste crash/console output if available
+    validations:
+      required: false

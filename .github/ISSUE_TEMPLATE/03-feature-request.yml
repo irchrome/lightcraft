@@ -1,0 +1,46 @@
+name: Feature Request / Идея или улучшение
+description: Suggest a new IR feature, preset, RAW workflow shortcut, or UI improvement
+title: "[Feature] "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share an idea for **LightCraft IR**. Please describe the photography or editing workflow problem first.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow Problem or Goal (Задача или проблема в обработке)
+      description: What are you trying to achieve and where does the current workflow slow you down?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution (Предлагаемое решение)
+      description: Describe the feature, control, or pipeline behavior you would like to see
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ir_mode
+    attributes:
+      label: IR Mode / Area (Режим или область)
+      options:
+        - All / Core
+        - IR-FALSE-COLOR
+        - IR-SUPERBLUE
+        - AEROCHROME
+        - IR-MONO
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra Context / References (Дополнительно)
+      description: Optional screenshots, mockups, or examples
+    validations:
+      required: false

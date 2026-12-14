@@ -1,0 +1,42 @@
+name: IR Fork CI
+
+on:
+  push:
+    branches: [ir]
+  pull_request:
+    branches: [ir]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ir-fork-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fork-guard:
+    name: IR Fork Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository with full history for upstream base diff
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Fetch origin/main base ref
+        run: git fetch origin main:refs/remotes/origin/main
+
+      - name: Setup Rust toolchain (rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Rust cache for xtask
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ir-fork-guard-xtask
+
+      - name: Run Fork Guard preflight (clean-room, upstream invariants, fmt, xtask)
+        run: ./tools/check-ir-fork.sh
