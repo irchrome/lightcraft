@@ -73,6 +73,7 @@ fn default_groups() -> Vec<SettingsGroup> {
         Calibration,
         ConvertNegative,
         NegativeMeasurement,
+        MonoFilm,
     ]
 }
 fn names(groups: &[SettingsGroup]) -> Vec<String> {

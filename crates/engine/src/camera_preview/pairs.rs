@@ -462,10 +462,7 @@ fn matrix_fits(pairs: &[Pair], policy: FitPolicy) -> Option<(Mat3, Mat3)> {
     }
     let anchored = ANCHOR_SHARES.iter().find_map(|&share| {
         let candidate = solve_matrix(&gram, &cross, regularization, share * trace / 3.0)?;
-        (sane_matrix(&candidate)
-            && plausible_matrix(&candidate)
-            && well_conditioned_ir(&candidate)
-            && neutral_tint(&candidate) <= MAX_NEUTRAL_TINT)
+        (sane_matrix(&candidate) && plausible_matrix(&candidate) && well_conditioned_ir(&candidate) && neutral_tint(&candidate) <= MAX_NEUTRAL_TINT)
             .then_some((candidate, share))
     });
     if lightcraft_pipeline::profiling() {

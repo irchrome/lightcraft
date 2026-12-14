@@ -98,7 +98,7 @@ pub(crate) fn control_override(
 }
 
 /// Relative temperature scale for rendered (non-raw) files: −100..100 ↔ Kelvin via mired shift.
-pub(super) const REL_TEMP: ControlSpec = ControlSpec {
+pub(crate) const REL_TEMP: ControlSpec = ControlSpec {
     id: "wb.tempRel",
     label: "Temp",
     section: Section::Color,
@@ -110,7 +110,7 @@ pub(super) const REL_TEMP: ControlSpec = ControlSpec {
     track: Track::Temp,
 };
 
-pub(super) const REL_TINT: ControlSpec = ControlSpec {
+pub(crate) const REL_TINT: ControlSpec = ControlSpec {
     id: "wb.tintRel",
     label: "Tint",
     section: Section::Color,
@@ -122,11 +122,11 @@ pub(super) const REL_TINT: ControlSpec = ControlSpec {
     track: Track::Tint,
 };
 
-pub(super) fn k_to_rel(k: f64) -> f64 {
+pub(crate) fn k_to_rel(k: f64) -> f64 {
     ((1e6 / 6500.0 - 1e6 / k) / 0.8).clamp(-100.0, 100.0)
 }
 
-pub(super) fn rel_to_k(r: f64) -> f64 {
+pub(crate) fn rel_to_k(r: f64) -> f64 {
     1e6 / (1e6 / 6500.0 - r * 0.8)
 }
 
@@ -167,7 +167,12 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
     // (the profiles this photo can take: an imported one made for another camera is left out of every list, its
     // favourite kept for a photo from its camera)
     for (title, key, ids) in [("Favorites", "fav", app.session.profile_favorites.clone()), ("Recent", "recent", app.session.profile_recent.clone())] {
-        let list = app.session.offered_shortcuts(&ids);
+        let list: Vec<_> = app
+            .session
+            .offered_shortcuts(&ids)
+            .into_iter()
+            .filter(|(id, name, _)| app.ui.legacy_dcp_selection || id == cur || !super::super::ir_edit::is_legacy_infrared_temp_dcp(id, name))
+            .collect();
         if list.is_empty() {
             continue;
         }
@@ -192,7 +197,12 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
     }
     // imported profile groups: LUT folders, then camera profiles
     // (those made for another camera than this photo's are left out)
-    let imported = app.session.offered_profiles();
+    let imported: Vec<_> = app
+        .session
+        .offered_profiles()
+        .into_iter()
+        .filter(|(id, name, _)| app.ui.legacy_dcp_selection || id == cur || !super::super::ir_edit::is_legacy_infrared_temp_dcp(id, name))
+        .collect();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {
@@ -218,7 +228,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
         }
     }
     crate::widgets::menu_divider(ui);
-    if let Some((name, _)) = app.session.profile_info(cur) {
+    if let Some((name, _)) = app.session.profile_info_for(cur, app.session.active()) {
         let fav = app.session.profile_favorites.iter().any(|f| f == cur);
         let label = if fav {
             crate::i18n::tr_format!("Remove “{}” from Favorites", crate::i18n::profile_label(cur, name))
@@ -245,11 +255,12 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
     // resting on a profile previews it in the loupe
     if let Some(hovered_id) = &pick.1
         && hovered_id != cur
-        && let Some((name, _)) = app.session.profile_info(hovered_id)
+        && let Some((name, _)) = app.session.profile_info_for(hovered_id, app.session.active())
     {
         let mut s = d.clone();
         s.profile.id = hovered_id.clone();
         s.profile.amount = 100.0;
+        super::super::ir_mix::reset_swap_preview(&mut s);
         app.hover_preview =
             Some(crate::HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(hovered_id, name)), settings: s });
     }
@@ -280,6 +291,37 @@ pub fn sub_title(ui: &mut egui::Ui, title: &str) {
     );
 }
 
+pub(crate) fn solo_context_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, id: &str, title: &str) {
+    use craft::behavior::Proposal;
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::layout_components::Row;
+    use craft::ui::menu::Menu;
+
+    Menu::context(crate::i18n::tr(title).to_owned(), resp).id_salt(("develop-section-menu", id)).show(ui, |ui, menu| {
+        let current = app.ui.single_panel;
+        let item =
+            || Checkbox::new(Bind::given(current)).id_salt(("section-solo-mode", id)).label(crate::i18n::tr("Solo Mode")).sizing(Sizing::FillWidth);
+        if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+            // The Checkbox leaf measures only its box. Measure the full labelled flow in a public content-sized layout.
+            // Container measurement is an invisible sizing run; it applies no action and publishes no live target here.
+            let child = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
+            let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item().show(ui));
+            ui.allocate_exact_size(size, Sense::hover());
+            return;
+        }
+        let shown = item().show(ui);
+        crate::widgets::register_response("sectionMenu:solo", shown.response.interact_rect, &shown.response);
+        if let Some(solo) = shown.events.committed().copied().filter(|on| ui.is_enabled() && *on != current) {
+            // The existing command also keeps the last open section. A local bool assignment is not equivalent.
+            if let Err(e) = app.run("view.soloSections", json!({"on": solo})) {
+                app.toast(ui.ctx(), e);
+            }
+            menu.request_close();
+        }
+    });
+}
+
 pub(super) fn section(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -288,9 +330,6 @@ pub(super) fn section(
     title: &str,
     body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui, &DevelopSettings),
 ) {
-    use craft::ui::contract::{Props as _, ShowContainer as _};
-    use craft::ui::menu::Menu;
-
     let open = app.ui.section_open(id);
     // a dot after the title shows a section that differs from the photo's starting settings (issue #5674)
     let edited = app.session.active().and_then(|photo| app.session.catalog.photo(photo)).is_some_and(|photo| {
@@ -313,33 +352,7 @@ pub(super) fn section(
             app.toast(ui.ctx(), e);
         }
     }
-    Menu::context(crate::i18n::tr(title).to_owned(), &resp).id_salt(("develop-section-menu", id)).show(ui, |ui, menu| {
-        use craft::behavior::Proposal;
-        use craft::ui::choice::Checkbox;
-        use craft::ui::contract::{Bind, Show as _, Sizing};
-        use craft::ui::layout_components::Row;
-
-        let current = app.ui.single_panel;
-        let item =
-            || Checkbox::new(Bind::given(current)).id_salt(("section-solo-mode", id)).label(crate::i18n::tr("Solo Mode")).sizing(Sizing::FillWidth);
-        if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-            // The Checkbox leaf measures only its box. Measure the full labelled flow in a public content-sized layout.
-            // Container measurement is an invisible sizing run; it applies no action and publishes no live target here.
-            let child = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
-            let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item().show(ui));
-            ui.allocate_exact_size(size, Sense::hover());
-            return;
-        }
-        let shown = item().show(ui);
-        crate::widgets::register_response("sectionMenu:solo", shown.response.interact_rect, &shown.response);
-        if let Some(solo) = shown.events.committed().copied().filter(|on| ui.is_enabled() && *on != current) {
-            // The existing command also keeps the last open section. A local bool assignment is not equivalent.
-            if let Err(e) = app.run("view.soloSections", json!({"on": solo})) {
-                app.toast(ui.ctx(), e);
-            }
-            menu.request_close();
-        }
-    });
+    solo_context_menu(app, ui, &resp, id, title);
     if open {
         body(app, ui, d);
     }

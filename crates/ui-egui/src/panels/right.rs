@@ -84,15 +84,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
             return;
         };
-        // the Edit panel's histogram stays above its sliders as they scroll (#2679)
-        if app.ui.right == RightPanel::Edit && app.ui.histogram {
+        // the Edit and Debayer panels keep the histogram and scopes above their sliders as they scroll (#2679)
+        if matches!(app.ui.right, RightPanel::Edit | RightPanel::Debayer) {
             ui.spacing_mut().item_spacing.y = 0.0;
-            super::edit::histogram(app, ui, id);
-        }
-        // under it, also above the scrolling sliders: the values of the pixel under the pointer
-        // (Window ▸ Pixel Values) and the scope chosen in Window ▸ Vectorscope
-        if app.ui.right == RightPanel::Edit {
-            ui.spacing_mut().item_spacing.y = 0.0;
+            if app.ui.histogram {
+                super::edit::histogram(app, ui, id);
+            }
             super::scopes::request_frame(app, ui, id);
             if app.ui.pixel_values {
                 super::pixel_values::show(app, ui, id);
@@ -123,6 +120,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.y = 0.0;
             match app.ui.right {
                 RightPanel::Edit => super::edit::show(app, ui, id),
+                RightPanel::Debayer => super::debayer::show(app, ui, id),
                 RightPanel::Profiles => super::profiles::show(app, ui, id),
                 RightPanel::Crop => crop(app, ui, id),
                 RightPanel::Remove => remove(app, ui, id),

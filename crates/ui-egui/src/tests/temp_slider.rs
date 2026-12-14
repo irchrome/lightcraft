@@ -18,7 +18,7 @@ const SETTLE: Duration = Duration::from_secs(120);
 fn edit_panel(raw: bool) -> Headless {
     use lightcraft_catalog::{MediaKind, Op, Photo, PhotoId, Source};
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
-    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    let mut h = Headless::new(app, [1400.0, 1450.0], 1.0);
     let id = if raw {
         // a DNG raw photo (its file need not exist: the sliders only read its settings)
         let id = PhotoId(h.app.session.catalog.photos().map(|p| p.id.0).max().unwrap_or(0) + 1);
@@ -67,7 +67,8 @@ fn set(h: &mut Headless, control: &str, value: f64) {
 #[test]
 fn the_kelvin_temp_slider_has_lightrooms_scale() {
     let mut h = edit_panel(true);
-    for (kelvin, model) in [(3650.0, 0.165), (5400.0, 0.34), (7000.0, 0.5), (15000.0, 0.79), (20000.0, 0.849)] {
+    let left_pos = |k: f64| (0.5 * (k - lightcraft_develop::controls::WB_MIN_TEMP) / (7000.0 - lightcraft_develop::controls::WB_MIN_TEMP)) as f32;
+    for (kelvin, model) in [(3650.0, left_pos(3650.0)), (5400.0, left_pos(5400.0)), (7000.0, 0.5), (15000.0, 0.79), (20000.0, 0.849)] {
         set(&mut h, "wb.temp", kelvin);
         assert_eq!(develop(&h).wb.temp, kelvin);
         let at = thumb(&h, "wb.temp");
@@ -134,10 +135,15 @@ fn the_relative_temp_slider_stays_linear() {
 #[test]
 fn the_temp_slider_scale_setting() {
     use lightcraft_develop::KelvinScale;
+    let min_k = lightcraft_develop::controls::WB_MIN_TEMP;
     let mut h = edit_panel(true);
-    for (scale, middle, at_6500) in
-        [(KelvinScale::Logarithmic, 10000.0, (3.25f64).ln() / 25f64.ln()), (KelvinScale::Mired, 1e6 / 260.0, (500.0 - 1e6 / 6500.0) / 480.0)]
-    {
+    let log_mid = (min_k * 50000.0).sqrt();
+    let log_6500 = (6500.0 / min_k).ln() / (50000.0 / min_k).ln();
+    let mired_min = 1e6 / min_k;
+    let mired_max = 1e6 / 50000.0;
+    let mired_mid = 1e6 / (0.5 * (mired_min + mired_max));
+    let mired_6500 = (mired_min - 1e6 / 6500.0) / (mired_min - mired_max);
+    for (scale, middle, at_6500) in [(KelvinScale::Logarithmic, log_mid, log_6500), (KelvinScale::Mired, mired_mid, mired_6500)] {
         h.app.ui.settings.temp_scale = scale;
         set(&mut h, "wb.temp", 6500.0);
         let at = thumb(&h, "wb.temp");
@@ -146,7 +152,7 @@ fn the_temp_slider_scale_setting() {
         h.settle(SETTLE);
         let k = develop(&h).wb.temp;
         assert!((k - middle).abs() <= 50.0, "{scale:?}: the middle of the track is {k} K, expected {middle}");
-        for (fx, end) in [(0.0, 2000.0), (1.0, 50000.0)] {
+        for (fx, end) in [(0.0, min_k), (1.0, 50000.0)] {
             assert_eq!(h.request("ui.clickWidget", json!({"id": "slider:wb.temp", "fx": fx}), T)["ok"], true);
             h.settle(SETTLE);
             assert_eq!(develop(&h).wb.temp, end, "{scale:?}");

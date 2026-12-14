@@ -1700,6 +1700,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             })
         }
         "view.syncMode" => crate::sync::set_mode(app, p),
+        "view.legacyDcpSelection" => bool_param(id, p, "on").map(|on| {
+            app.ui.legacy_dcp_selection = on.unwrap_or(!app.ui.legacy_dcp_selection);
+            json!({"legacyDcpSelection": app.ui.legacy_dcp_selection})
+        }),
         "view.filterBar" => {
             app.ui.filter_bar = !app.ui.filter_bar;
             if app.ui.filter_bar && !app.ui.view.is_grid() {
@@ -1708,6 +1712,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(json!({"filterBar": app.ui.filter_bar}))
         }
         "panel.edit" => panel(app, ctx, RightPanel::Edit, "Edit"),
+        "panel.debayer" => panel(app, ctx, RightPanel::Debayer, "Debayer"),
         "panel.profiles" => {
             // toggles between the profile browser and the Edit panel it belongs to
             app.ui.right = if app.ui.right == RightPanel::Profiles && crate::docking::exposed(app, crate::docking::Panel::Tools) {
@@ -2889,6 +2894,9 @@ fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<
             );
             app.ui.last_find_missing = Some(v.clone());
             app.ui.last_find_missing_result = Some(Ok(v));
+            if n > 0 {
+                app.ui.rechecked_library = None;
+            }
         }
         Err(e) => {
             app.toast(ctx, e.clone());

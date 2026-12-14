@@ -41,6 +41,7 @@ fn desktop_clear_color_stays_opaque_with_a_modal_open() {
         PrefsWriter::default(),
         None,
         NightlyExit::none(),
+        None,
         #[cfg(target_os = "macos")]
         None,
     );
@@ -1434,6 +1435,7 @@ fn on_exit_ends_the_process_on_macos() {
             PrefsWriter::default(),
             None,
             NightlyExit::none(),
+            None,
             #[cfg(target_os = "macos")]
             None,
         );
@@ -1468,6 +1470,7 @@ fn on_exit_removes_the_lock_owner_note() {
             PrefsWriter::default(),
             None,
             NightlyExit::none(),
+            None,
             #[cfg(target_os = "macos")]
             None,
         );
@@ -1610,6 +1613,7 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
             camera_profile: None,
             outliers: false,
             infrared: false,
+            debayer: Default::default(),
             lens: None,
             reduced: None,
         };

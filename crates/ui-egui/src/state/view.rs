@@ -45,6 +45,7 @@ pub enum RightPanel {
     #[default]
     None,
     Edit,
+    Debayer,
     Crop,
     Remove,
     Masking,
@@ -72,6 +73,7 @@ impl RightPanel {
         matches!(
             self,
             RightPanel::Edit
+                | RightPanel::Debayer
                 | RightPanel::Profiles
                 | RightPanel::Crop
                 | RightPanel::Remove

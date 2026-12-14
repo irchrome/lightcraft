@@ -4,7 +4,7 @@
 fn detail_offers_ai_denoise_for_raw_photos_without_any_set_up() {
     use crate::state::Dialog;
     use lightcraft_catalog::{MediaKind, Op, Photo, PhotoId, Source};
-    let mut h = demo([1400.0, 900.0]);
+    let mut h = demo([1400.0, 1150.0]);
     let t = Duration::from_secs(10);
     let dir = std::env::temp_dir().join(format!("lc-ui-denoise-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4602,7 +4602,7 @@ fn an_hdr_slider_value_is_nudged_before_navigation_to_an_sdr_photo() {
 
 #[test]
 fn a_disabled_slider_value_does_not_capture_the_focused_sliders_arrow_key() {
-    let mut h = demo([1300.0, 1200.0]);
+    let mut h = demo([1300.0, 1450.0]);
     let t = Duration::from_secs(10);
     let photo = h.app.session.visible_cloned()[0];
     h.app.run("library.select", json!({"ids": [photo.0]})).unwrap();
@@ -4670,7 +4670,7 @@ fn reset_button_wins_over_an_active_numeric_draft() {
 /// (selected when the field opens) and Return applies it; the menu doesn't close the field.
 #[test]
 fn a_slider_value_pastes_from_its_menu() {
-    let mut h = demo([1300.0, 900.0]);
+    let mut h = demo([1300.0, 1150.0]);
     let t = Duration::from_secs(10);
     h.request("ui.set", json!({"view": "detail", "right": "edit"}), t);
     h.settle(SETTLE);

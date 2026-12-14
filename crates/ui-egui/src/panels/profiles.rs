@@ -123,7 +123,12 @@ fn show_with_thumbnail(
     let mut sections: Vec<(&str, &str, bool, Vec<(String, String, String)>)> = Vec::new();
     // (the profiles this photo can take: an imported one made for another camera is left out, its favourite kept for
     // a photo from its camera)
-    let favs = app.session.offered_shortcuts(&app.session.profile_favorites);
+    let favs: Vec<(String, String, String)> = app
+        .session
+        .offered_shortcuts(&app.session.profile_favorites)
+        .into_iter()
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
+        .collect();
     if !favs.is_empty() {
         sections.push(("Favorites", "fav", false, favs));
     }
@@ -137,7 +142,12 @@ fn show_with_thumbnail(
     }
     // imported profile groups: LUT folders, then camera profiles (those made for another camera than this photo's left
     // out)
-    let imported = app.session.offered_profiles();
+    let imported: Vec<_> = app
+        .session
+        .imported_profiles_for(Some(id))
+        .into_iter()
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
+        .collect();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {
@@ -231,7 +241,7 @@ fn show_with_thumbnail(
         {
             // (only a profile the browser still offers this photo: one imported again for another camera since, or
             // deleted, is no longer in the list, so its preview and label go with it)
-            match app.session.profile_info(&saved_profile_id).filter(|_| app.session.profile_fits_photo(&saved_profile_id, id)) {
+            match app.session.profile_info_for(&saved_profile_id, Some(id)).filter(|_| app.session.profile_fits_photo(&saved_profile_id, id)) {
                 Some((p_name, _)) => {
                     let s = with_profile_id(&d, &saved_profile_id);
                     app.hover_preview = Some(HoverPreview {
@@ -284,7 +294,7 @@ pub(crate) fn applied_profile_label<'a>(app: &'a LightcraftApp, id: &str) -> &'a
 /// Whether the Edit panel and the profile browser offer an Amount for the photo's profile setting `id`: not for Color,
 /// and not for a missing profile, which the photo renders without.
 pub(crate) fn shows_profile_amount(app: &LightcraftApp, id: &str) -> bool {
-    id != "lc.color" && !app.session.profile_is_missing(id)
+    id != "lc.color" && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(id) && !app.session.profile_is_missing(id)
 }
 
 /// Right-click menu of an imported profile group's header: rename it, or delete it with its profiles.
@@ -431,6 +441,7 @@ fn with_profile_id(d: &DevelopSettings, profile_id: &str) -> DevelopSettings {
     if s.profile.id != profile_id {
         s.profile.id = profile_id.to_string();
         s.profile.amount = 100.0;
+        super::ir_mix::reset_swap_preview(&mut s);
     }
     s
 }

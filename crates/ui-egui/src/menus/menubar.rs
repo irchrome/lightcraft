@@ -336,6 +336,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
         "Window",
         &[
             "panel.edit",
+            "panel.debayer",
             "panel.profiles",
             "panel.crop",
             "panel.remove",
@@ -632,6 +633,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         // macOS says it in the label instead (`live_label`), as AppKit's own row does
         "view.enterFullScreen" => (!cfg!(target_os = "macos")).then_some(app.window_is_fullscreen),
         "panel.edit" => panel(RightPanel::Edit),
+        "panel.debayer" => panel(RightPanel::Debayer),
         "panel.profiles" => panel(RightPanel::Profiles),
         "panel.crop" => panel(RightPanel::Crop),
         "panel.remove" => panel(RightPanel::Remove),

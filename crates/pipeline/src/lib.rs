@@ -798,10 +798,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         // and the local tone mapping
         local_tone::enabled(info, s),
         // and any deferred DCP hue/sat/look tables or highlight-clip protection mask
-        (
-            info.profile_look.as_ref().map(|p| Arc::as_ptr(p) as usize),
-            info.highlight_clip.as_ref().map(|p| Arc::as_ptr(p) as usize),
-        ),
+        (info.profile_look.as_ref().map(|p| Arc::as_ptr(p) as usize), info.highlight_clip.as_ref().map(|p| Arc::as_ptr(p) as usize)),
         // and Convert Negative
         negative::enabled(s).then(|| format!("{:?}", s.negative)),
         // and the lens blur (after noise reduction, but a draft must not reuse planes without it)

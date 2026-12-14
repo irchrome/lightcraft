@@ -1,0 +1,898 @@
+//! Fork (irchrome/lightcraft, infrared): dedicated infrared sections inside the `Edit` panel:
+//! - `IR-FALSE-COLOR`: neutral pickers, WB, sRGB false-color mixes (built-in + hub catalog), vibrance/saturation
+//! - `IR-MONO`: neutral pickers, infrared monochrome mixes, tone & contrast controls
+//! - `AEROCHROME`: camera-bound Chrome/80A DCP profiles, WB, clean-room IR Chrome (Classic E-6) & 80A looks, HSL & calibration
+//! - `IR-SUPERBLUE`: dual-band SuperBlue sky bases, native OkLCh foliage palette, and mono mixes
+
+use egui::{CornerRadius, Sense, Stroke, StrokeKind, pos2, vec2};
+use lightcraft_catalog::{MediaKind, PhotoId};
+use lightcraft_develop::DevelopSettings;
+use lightcraft_engine::cmd::dcp_profiles::is_dcp_id;
+use lightcraft_pipeline::ir_swap::catalog::{HUB_IR_MIXES, HubIrMixSpec};
+use lightcraft_pipeline::ir_swap::{active_hub_ir_mix, choose_hub_ir_mix};
+use serde_json::json;
+
+use super::edit::{REL_TEMP, REL_TINT, apply_slider_out, control, k_to_rel, rel_to_k, sub_title};
+use super::ir_mix::{render_group, reset_swap_preview, run};
+use crate::icons::Icon;
+use crate::theme::Tokens;
+use crate::widgets::{divider, icon_button, one_line, register, section_header, text_button};
+use crate::{HoverPreview, LightcraftApp};
+
+const FALSE_COLOR_FAMILIES: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("swap", "Swaps"),
+    ("swap-variant", "Swap Variants"),
+    ("creative", "Creative"),
+    ("fit", "Fitted Looks"),
+    ("builtin", "Built-in"),
+];
+
+pub(super) fn is_chrome_profile(pid: &str, name: &str) -> bool {
+    let p = pid.to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    p.contains("chrome") || p.contains("aero") || p.contains("80a") || n.contains("chrome") || n.contains("aero") || n.contains("80a")
+}
+
+/// True when `(pid, name)` is a legacy Adobe-workaround `Infrared Temp` `.dcp` profile
+/// (superseded by built-in `Color` + wide `wb.irTemp` / `wb.irTint`).
+pub(crate) fn is_legacy_infrared_temp_dcp(pid: &str, name: &str) -> bool {
+    if !is_dcp_id(pid) {
+        return false;
+    }
+    let has_marker = |s: &str| {
+        s.contains("infrared temp") || s.contains("infrrared temp") || s.contains("infrared -") || s.contains("infrared +") || s.contains("ir temp")
+    };
+    has_marker(&pid.to_ascii_lowercase()) || has_marker(&name.to_ascii_lowercase())
+}
+
+fn ir_section_tip(id: &str) -> &'static str {
+    match id {
+        "monoDebayer" => "Monochrome sensor debayering, 2×2 phase equalization, defect repair, and monochrome film looks (⌥-click for Solo Mode)",
+        "irFalseColor" => {
+            "550–850 nm false-colour infrared workflow: camera profile, wide IR white balance, and sRGB channel swaps (⌥-click for Solo Mode)"
+        }
+        "irMono" => "High-contrast infrared monochrome mixes, monochrome film curves, print toners, and tone controls (⌥-click for Solo Mode)",
+        "irAerochrome" => {
+            "Dual-band IR Chrome (Classic E-6) and 80A cooling filter looks with zero R↔B swap, neutral WB anchor, and highlight roll-off (⌥-click for Solo Mode)"
+        }
+        "irSuperBlue" => {
+            "Dual-band SuperBlue sky base matrices, OkLab foliage colour palette, and subtractive monochrome mixes (⌥-click for Solo Mode)"
+        }
+        _ => "Click to expand or collapse section (⌥-click for Solo Mode)",
+    }
+}
+
+fn family_filter_tip(key: &str) -> &'static str {
+    match key {
+        "all" => "Show all clean-room false-colour infrared channel mixes",
+        "swap" => "Show full channel swaps and primary false-colour infrared mixes",
+        "swap-variant" => "Show partial, cyclic, and minus-blue channel swap variations",
+        "creative" => "Show stylized two-strip and creative false-colour infrared mixes",
+        "fit" => "Show calibrated foliage-and-sky fitted 3×3 infrared matrices",
+        "builtin" => "Show core built-in sRGB channel permutations and partial swaps",
+        _ => "Filter infrared channel mixes by family",
+    }
+}
+
+fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui)) {
+    let open = app.ui.section_open(id);
+    let (resp, _) = section_header(ui, id, title, open, None, false);
+    let resp = resp.on_hover_text(crate::i18n::tr(ir_section_tip(id)));
+    if resp.clicked() {
+        let solo = ui.input(|i| i.modifiers.alt);
+        if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
+            app.toast(ui.ctx(), e);
+        }
+    }
+    super::edit::solo_context_menu(app, ui, &resp, id, title);
+    if open {
+        ui.push_id(("irSection", id), |ui| body(app, ui));
+    }
+    divider(ui);
+}
+
+pub(crate) fn ir_wb_sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    use lightcraft_develop::controls;
+    use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+
+    let perm = active_channel_permutation(d);
+    if perm == [0, 1, 2] {
+        control(app, ui, d, "wb.irTemp", true);
+        control(app, ui, d, "wb.irTint", true);
+        return;
+    }
+    let (disp_t, disp_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+    if let Some(spec_t) = controls::find("wb.irTemp") {
+        let out_t = crate::widgets::slider(ui, spec_t, disp_t, true, None);
+        apply_slider_out(app, spec_t, out_t, |app, v| {
+            let (ir_t, ir_ti) = ir_wb_from_display(v, disp_ti, perm);
+            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+        });
+    }
+    if let Some(spec_ti) = controls::find("wb.irTint") {
+        let out_ti = crate::widgets::slider(ui, spec_ti, disp_ti, true, None);
+        apply_slider_out(app, spec_ti, out_ti, |app, v| {
+            let (ir_t, ir_ti) = ir_wb_from_display(disp_t, v, perm);
+            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+        });
+    }
+}
+
+pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
+    if develops_raw && !is_dcp_id(&d.profile.id) {
+        ir_wb_sliders(app, ui, d);
+    } else if raw_kelvin {
+        control(app, ui, d, "wb.temp", true);
+        control(app, ui, d, "wb.tint", true);
+    } else {
+        let out = crate::widgets::slider(ui, &REL_TEMP, k_to_rel(d.wb.temp), true, None);
+        apply_slider_out(app, &REL_TEMP, out, |app, v| app.run("develop.set", json!({"control": "wb.temp", "value": rel_to_k(v)})));
+        let out = crate::widgets::slider(ui, &REL_TINT, d.wb.tint.clamp(-100.0, 100.0), true, None);
+        apply_slider_out(app, &REL_TINT, out, |app, v| app.run("develop.set", json!({"control": "wb.tint", "value": v})));
+    }
+}
+
+pub(super) fn picker_bar_with_wb_tip(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    wb_id: &str,
+    mixer_id: &str,
+    reset_id: &str,
+    reset_section: &str,
+    wb_tip: &str,
+) {
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let wb_active = app.ui.tool == "wbPicker";
+            if icon_button(ui, wb_id, Icon::Picker, vec2(28.0, 28.0), wb_active, true, wb_tip).clicked() {
+                if wb_active {
+                    app.ui.tool.clear();
+                } else if let Err(e) = app.run("tool.wbPicker", json!({})) {
+                    app.toast(ui.ctx(), e);
+                }
+            }
+            let mix_active = app.ui.tool == "mixerPicker";
+            if icon_button(
+                ui,
+                mixer_id,
+                Icon::Target,
+                vec2(28.0, 28.0),
+                mix_active,
+                true,
+                "Channel Mixer Neutral — forces picked spot to exact white",
+            )
+            .clicked()
+            {
+                if mix_active {
+                    app.ui.tool.clear();
+                } else if let Err(e) = app.run("tool.mixerPicker", json!({})) {
+                    app.toast(ui.ctx(), e);
+                }
+            }
+            if text_button(ui, reset_id, "Reset", false)
+                .on_hover_text(crate::i18n::tr("Reset the Channel Mixer and active infrared mix back to neutral identity"))
+                .clicked()
+            {
+                let _ = app.run("develop.resetSection", json!({"section": reset_section}));
+            }
+        });
+    });
+}
+
+pub(super) fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, reset_section: &str) {
+    picker_bar_with_wb_tip(
+        app,
+        ui,
+        wb_id,
+        mixer_id,
+        reset_id,
+        reset_section,
+        "White Balance Selector (W) — pick foliage or grey to neutralize (works with Color or an IR DCP)",
+    );
+}
+
+fn swap_rb_primary_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, active: bool) {
+    let t = Tokens::get(ui.ctx());
+    let row_w = ui.available_width().max(40.0);
+    let label = crate::i18n::tr("Swap Red and Blue (sRGB)");
+    let (r, resp) = ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+    crate::widgets::announce_selected(&resp, label.to_string(), active);
+    register(ui, "button:irFcSwapRB", r);
+    let fill = if active {
+        t.tool_active
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.button
+    };
+    let border = if active { t.accent } else { t.button_border };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let galley = one_line(p, label, t.semibold(12.0), t.text, (row_w - 14.0).max(16.0));
+    p.galley(r.center() - galley.size() / 2.0, galley, t.text);
+    if resp.hovered()
+        && !active
+        && let Some(spec) = HUB_IR_MIXES.iter().find(|s| s.ir_mix_id == Some("swapRB"))
+    {
+        let mut s = d.clone();
+        if choose_hub_ir_mix(&mut s, spec).is_ok() {
+            if !s.section_enabled("channelMixer") {
+                s.set_section_enabled("channelMixer", true);
+            }
+            app.hover_preview = Some(HoverPreview { label: format!("IR Mix: {}", spec.name), settings: s });
+        }
+    }
+    let resp = resp.on_hover_text(crate::i18n::tr(
+        "Swap Red and Blue between sRGB primaries for classic false-colour infrared (turns amber sky azure while keeping white neutral; click again to turn off)",
+    ));
+    if resp.clicked() {
+        run(app, ui, "develop.mixerSwapRBsRGB", json!({}));
+    }
+}
+
+pub(super) fn preview_only_dcp_notice(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, is_raw: bool, widget_id: &str, t: &Tokens) {
+    let preview_only_raw = is_raw && (app.session.catalog.photo(id).is_some_and(|p| p.preview_only.is_some()) || !app.session.source_info(id).raw);
+    if preview_only_raw {
+        ui.add_space(2.0);
+        let r = ui.label(
+            egui::RichText::new(crate::i18n::tr(
+                "Embedded JPEG preview only — camera DCP profiles need raw decoding (use a Nikon HE build for Nikon HE NEF, or convert to DNG).",
+            ))
+            .size(11.5)
+            .color(t.accent),
+        );
+        register(ui, widget_id, r.rect);
+    }
+}
+
+/// Shared camera-profile selector block for IR Edit sections.
+///
+/// Built-in `Color` + wide `wb.irTemp`/`wb.irTint` is the primary workflow, so legacy `.dcp`
+/// selection is hidden behind `Enable DCP selection (legacy)` (`UiState::legacy_dcp_selection`).
+/// If the active photo already uses a `.dcp` profile while the toggle is off, the active `.dcp`
+/// and `Color` stay visible so the user can always return to `Color` in one click.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn legacy_dcp_profile_block(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    d: &DevelopSettings,
+    id: PhotoId,
+    is_raw: bool,
+    section_title: &str,
+    prefix: &str,
+    dcps: &[(String, String)],
+    empty_msg: &str,
+    import_tip: &str,
+    show_preview_notice: bool,
+) {
+    let t = Tokens::get(ui.ctx());
+    let profile_prefix = format!("{prefix}Profile");
+    sub_title(ui, section_title);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let mut enabled = app.ui.legacy_dcp_selection;
+        let cb = ui
+            .checkbox(&mut enabled, crate::i18n::tr("Enable DCP selection (legacy)"))
+            .on_hover_text(crate::i18n::tr(
+                "Show legacy camera .dcp profiles (such as Infrared Temp -50/-100) and DCP import; off by default because Color uses native wide-range IR white balance",
+            ));
+        register(ui, format!("check:{prefix}LegacyDcp"), cb.rect);
+        if cb.changed()
+            && let Err(e) = app.run("view.legacyDcpSelection", json!({"on": enabled}))
+        {
+            app.toast(ui.ctx(), e);
+        }
+
+        if app.ui.legacy_dcp_selection {
+            let color_label = crate::i18n::tr("Color").to_string();
+            profile_row(app, ui, d, &profile_prefix, "lc.color", &color_label);
+            for (pid, name) in dcps {
+                profile_row(app, ui, d, &profile_prefix, pid, name);
+            }
+            if is_raw && dcps.is_empty() {
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(crate::i18n::tr(empty_msg)).size(11.5).color(t.text_dim));
+            }
+            if show_preview_notice {
+                preview_only_dcp_notice(app, ui, id, is_raw, &format!("{prefix}PreviewOnly"), &t);
+            }
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                if text_button(ui, &format!("{prefix}ImportDcp"), "Import DCP…", false)
+                    .on_hover_text(crate::i18n::tr(import_tip))
+                    .clicked()
+                {
+                    let _ = app.run("file.importPresets", json!({}));
+                }
+                if text_button(ui, &format!("{prefix}BrowseProfiles"), "Browse Profiles", false)
+                    .on_hover_text(crate::i18n::tr("Open the full Profiles browser to inspect and favourite profiles"))
+                    .clicked()
+                {
+                    let _ = app.run("panel.profiles", json!({}));
+                }
+            });
+        } else {
+            if is_dcp_id(&d.profile.id) {
+                let color_label = crate::i18n::tr("Color").to_string();
+                profile_row(app, ui, d, &profile_prefix, "lc.color", &color_label);
+                let active_name = app.session.profile_info(&d.profile.id).map(|(n, _)| n.to_string()).unwrap_or_else(|| d.profile.id.clone());
+                profile_row(app, ui, d, &profile_prefix, &d.profile.id, &active_name);
+            }
+            if show_preview_notice {
+                preview_only_dcp_notice(app, ui, id, is_raw, &format!("{prefix}PreviewOnly"), &t);
+            }
+        }
+    });
+    if d.profile.id != "lc.color" && !is_dcp_id(&d.profile.id) {
+        control(app, ui, d, "profile.amount", true);
+        ui.add_space(4.0);
+    }
+}
+
+fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    let ir_dcps: Vec<(String, String)> = app
+        .session
+        .imported_profiles_for(Some(id))
+        .into_iter()
+        .filter(|(pid, name, _)| is_dcp_id(pid) && !is_chrome_profile(pid, name))
+        .map(|(pid, name, _)| (pid, name))
+        .collect();
+    let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
+
+    legacy_dcp_profile_block(
+        app,
+        ui,
+        d,
+        id,
+        is_raw,
+        "Camera Profile",
+        "irFc",
+        &ir_dcps,
+        "No IR camera profiles for this camera yet.",
+        "Import custom camera colour profiles (.dcp) or 3D LUTs from disk",
+        true,
+    );
+
+    sub_title(ui, "White Balance");
+    picker_bar(app, ui, "irFcWbPicker", "irFcMixerPicker", "irFcResetMixer", "channelMixer");
+    wb_controls(app, ui, d, develops_raw, raw_kelvin);
+    control(app, ui, d, "light.exposure", true);
+
+    let active_spec = active_hub_ir_mix(d);
+    let active_id = active_spec.map(|s| s.id);
+    let fam_id = egui::Id::unique("irFcFamily");
+    let selected: &'static str = ui.data(|m| m.get_temp(fam_id)).unwrap_or("all");
+
+    sub_title(ui, "False-Color Mixes");
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+        swap_rb_primary_row(app, ui, d, active_spec.is_some_and(|s| s.ir_mix_id == Some("swapRB")));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (key, label) in FALSE_COLOR_FAMILIES {
+                if text_button(ui, &format!("irFcFilter:{key}"), label, selected == *key)
+                    .on_hover_text(crate::i18n::tr(family_filter_tip(key)))
+                    .clicked()
+                {
+                    ui.data_mut(|m| m.insert_temp(fam_id, *key));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let is_fc_builtin = |s: &&HubIrMixSpec| {
+            s.ir_mix_id.is_some() && s.ir_mix_id != Some("swapRB") && !matches!(s.family, "mono" | "chrome") && !s.filters.contains(&"superblue")
+        };
+        let is_fc_extended = |s: &&HubIrMixSpec| s.ir_mix_id.is_none() && !matches!(s.family, "mono" | "chrome") && !s.filters.contains(&"superblue");
+        let extended_groups = &FALSE_COLOR_FAMILIES[1..5];
+        if selected == "all" {
+            for (key, label) in extended_groups {
+                let group: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && s.family == *key).collect();
+                render_group(app, ui, d, active_id, Some(label), "irFcMix", &group);
+            }
+            let other: Vec<&HubIrMixSpec> =
+                HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && !extended_groups.iter().any(|(k, _)| *k == s.family)).collect();
+            render_group(app, ui, d, active_id, Some("Other"), "irFcMix", &other);
+            let builtins: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(is_fc_builtin).collect();
+            render_group(app, ui, d, active_id, Some("Other Built-in"), "irFcMix", &builtins);
+        } else if selected == "builtin" {
+            let builtins: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(is_fc_builtin).collect();
+            render_group(app, ui, d, active_id, None, "irFcMix", &builtins);
+        } else {
+            let filtered: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| is_fc_extended(s) && s.family == selected).collect();
+            render_group(app, ui, d, active_id, None, "irFcMix", &filtered);
+        }
+    });
+
+    control(app, ui, d, "color.vibrance", true);
+    control(app, ui, d, "color.saturation", true);
+    ui.add_space(8.0);
+}
+
+fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    picker_bar(app, ui, "irMonoWbPicker", "irMonoMixerPicker", "irMonoResetMixer", "channelMixer");
+
+    let active_id = active_hub_ir_mix(d).map(|s| s.id);
+    let monos: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| s.family == "mono" && !s.filters.contains(&"superblue")).collect();
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        render_group(app, ui, d, active_id, None, "irMonoMix", &monos);
+    });
+
+    sub_title(ui, "Mono Film Presets");
+    super::mono_looks::show(app, ui, d, "irMonoFilm");
+
+    sub_title(ui, "Tone & Contrast");
+    for c in ["light.exposure", "light.contrast", "light.whites", "light.blacks", "effects.clarity", "effects.dehaze"] {
+        control(app, ui, d, c, true);
+    }
+    ui.add_space(8.0);
+}
+
+pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, prefix: &str, pid: &str, label: &str) {
+    let t = Tokens::get(ui.ctx());
+    let active = d.profile.id == pid;
+    let row_w = ui.available_width().max(40.0);
+    let fav = app.session.profile_favorites.iter().any(|f| f == pid);
+    let shown = if fav { format!("★ {label}") } else { label.to_string() };
+    let (r, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::click());
+    crate::widgets::announce_selected(&resp, shown.clone(), active);
+    register(ui, format!("{prefix}:{pid}"), r);
+    let fill = if active {
+        t.tool_active
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.inset
+    };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, if active { t.accent } else { t.button_border }), StrokeKind::Inside);
+    let text_c = if active { t.text } else { t.text_label };
+    let galley = one_line(p, &shown, t.font(12.0), text_c, (row_w - 14.0).max(16.0));
+    p.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, text_c);
+    if resp.hovered() && !active {
+        let mut s = d.clone();
+        s.profile.id = pid.to_string();
+        s.profile.amount = 100.0;
+        reset_swap_preview(&mut s);
+        if is_dcp_id(&d.profile.id) != is_dcp_id(pid) {
+            s.wb.mode = lightcraft_develop::WbMode::AsShot;
+            s.wb.ir_temp = 0.0;
+            s.wb.ir_tint = 0.0;
+        }
+        app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(pid, label)), settings: s });
+    }
+    let profile_tip = if pid == "lc.color" {
+        crate::i18n::tr("Standard camera colour with wide-range DCP-free infrared white balance").to_string()
+    } else {
+        format!("{shown}\n{}", crate::i18n::tr("Imported camera colour profile (.dcp); unlocks Kelvin white balance calibrated for this camera"))
+    };
+    let resp = resp.on_hover_text(profile_tip);
+    if resp.clicked()
+        && !active
+        && let Err(e) = app.run("develop.profile", json!({"id": pid}))
+    {
+        app.toast(ui.ctx(), e);
+    }
+}
+
+/// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
+pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    ir_section(app, ui, "monoDebayer", "MONO / DEBAYER", |app, ui| super::debayer::section_body(app, ui, id));
+    ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
+    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, "irSuperBlue", "IR-SUPERBLUE", |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use lightcraft_catalog::{MediaKind, Op, Photo, Source};
+    use lightcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::headless::Headless;
+    use crate::state::{RIGHT_WIDTH, RightPanel, ViewMode};
+    use crate::{LightcraftApp, Services};
+
+    const T: Duration = Duration::from_secs(20);
+    const SETTLE: Duration = Duration::from_secs(60);
+
+    fn minimal_dcp(name: &str, camera: &str) -> Vec<u8> {
+        let mut cam = camera.as_bytes().to_vec();
+        cam.push(0);
+        let mut pname = name.as_bytes().to_vec();
+        pname.push(0);
+
+        let ifd_offset = 8usize;
+        let entries = 4usize;
+        let data_start = ifd_offset + 2 + entries * 12 + 4;
+        let mut out = vec![0u8; data_start];
+        out[0..4].copy_from_slice(b"IIRC");
+        out[4..8].copy_from_slice(&(ifd_offset as u32).to_le_bytes());
+        out[ifd_offset..ifd_offset + 2].copy_from_slice(&(entries as u16).to_le_bytes());
+
+        fn push_entry(out: &mut [u8], ifd_offset: usize, idx: usize, tag: u16, typ: u16, count: u32, val: [u8; 4]) {
+            let p = ifd_offset + 2 + idx * 12;
+            out[p..p + 2].copy_from_slice(&tag.to_le_bytes());
+            out[p + 2..p + 4].copy_from_slice(&typ.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&count.to_le_bytes());
+            out[p + 8..p + 12].copy_from_slice(&val);
+        }
+
+        let cam_off = out.len() as u32;
+        out.extend_from_slice(&cam);
+        if cam.len() <= 4 {
+            let mut inline = [0u8; 4];
+            inline[..cam.len()].copy_from_slice(&cam);
+            push_entry(&mut out, ifd_offset, 0, 0xC614, 2, cam.len() as u32, inline);
+        } else {
+            push_entry(&mut out, ifd_offset, 0, 0xC614, 2, cam.len() as u32, cam_off.to_le_bytes());
+        }
+
+        let mat_off = out.len() as u32;
+        let identity = [1000i32, 1000, 0, 1000, 0, 1000, 0, 1000, 1000, 1000, 0, 1000, 0, 1000, 0, 1000, 1000, 1000];
+        for v in identity {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        push_entry(&mut out, ifd_offset, 1, 0xC621, 10, 9, mat_off.to_le_bytes());
+        push_entry(&mut out, ifd_offset, 2, 0xC65A, 3, 1, [21, 0, 0, 0]);
+
+        let name_off = out.len() as u32;
+        out.extend_from_slice(&pname);
+        if pname.len() <= 4 {
+            let mut inline = [0u8; 4];
+            inline[..pname.len()].copy_from_slice(&pname);
+            push_entry(&mut out, ifd_offset, 3, 0xC6F8, 2, pname.len() as u32, inline);
+        } else {
+            push_entry(&mut out, ifd_offset, 3, 0xC6F8, 2, pname.len() as u32, name_off.to_le_bytes());
+        }
+        out
+    }
+
+    fn app_with_nikon_raw_and_dcps(tag: &str) -> (Headless, String, String, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lc-ir-edit-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ir_dcp_path = dir.join("zf-ir100.dcp");
+        let chrome_dcp_path = dir.join("zf-chrome.dcp");
+        let eighty_a_dcp_path = dir.join("zf-80a.dcp");
+        std::fs::write(&ir_dcp_path, minimal_dcp("Nikon Z f Infrared -100", "Nikon Z f")).unwrap();
+        std::fs::write(&chrome_dcp_path, minimal_dcp("Nikon Z f Chrome", "Nikon Z f")).unwrap();
+        std::fs::write(&eighty_a_dcp_path, minimal_dcp("Nikon Z f 80A E6 Match", "Nikon Z f")).unwrap();
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph =
+            Photo::new(pid, Source::File { path: dir.join("DSC_0001.NEF").to_string_lossy().into() }, "DSC_0001.NEF", "NEF", 600, 400, "2026-11-27");
+        ph.kind = MediaKind::Raw;
+        ph.meta.make = "NIKON CORPORATION".into();
+        ph.meta.camera = "NIKON CORPORATION NIKON Z f".into();
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+
+        let ir_r = s.execute("profile.import", &json!({"paths": [ir_dcp_path.to_string_lossy()]})).unwrap();
+        let ir_id = ir_r["imported"][0]["id"].as_str().unwrap().to_string();
+        let chrome_r = s.execute("profile.import", &json!({"paths": [chrome_dcp_path.to_string_lossy()]})).unwrap();
+        let chrome_id = chrome_r["imported"][0]["id"].as_str().unwrap().to_string();
+        let eighty_a_r = s.execute("profile.import", &json!({"paths": [eighty_a_dcp_path.to_string_lossy()]})).unwrap();
+        let eighty_a_id = eighty_a_r["imported"][0]["id"].as_str().unwrap().to_string();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let mut app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
+        app.ui.view = ViewMode::Detail;
+        app.ui.right = RightPanel::Edit;
+        app.ui.histogram = false;
+        app.ui.open_sections.clear();
+        let mut h = Headless::new(app, [1200.0, 2200.0], 1.0);
+        h.settle(SETTLE);
+        (h, ir_id, chrome_id, eighty_a_id, dir)
+    }
+
+    fn widget(h: &Headless, id: &str) -> Option<egui::Rect> {
+        h.app.widgets.iter().rev().find(|(w, _)| w == id).map(|(_, r)| *r)
+    }
+
+    fn assert_fits(h: &Headless, panel: egui::Rect, ids: &[&str]) {
+        for id in ids {
+            let r = widget(h, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(r.left() >= panel.left() - 0.5 && r.right() <= panel.right() + 0.5, "{id} {r:?} overflows {panel:?}");
+        }
+    }
+
+    #[test]
+    fn ir_false_color_and_ir_mono_sections_fit_and_apply_mixes() {
+        let (mut h, ir_id, chrome_id, eighty_a_id, dir) = app_with_nikon_raw_and_dcps("fc-mono");
+        assert!(widget(&h, "tab:edit").is_none(), "legacy Edit/Infrared tab bar must be removed");
+        assert!(widget(&h, "tab:infrared").is_none(), "legacy Infrared tab button must be removed");
+        let fc = widget(&h, "section:irFalseColor").expect("irFalseColor");
+        let _mono = widget(&h, "section:irMono").expect("irMono");
+        let aero = widget(&h, "section:irAerochrome").expect("irAerochrome");
+        let sb = widget(&h, "section:irSuperBlue").expect("irSuperBlue");
+        let light = widget(&h, "section:light").expect("light");
+        assert!(fc.bottom() <= aero.top() + 2.0 && sb.bottom() <= light.top() + 2.0, "IR sections must appear above Light");
+
+        h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
+        h.settle(SETTLE);
+        let panel = widget(&h, "panel:right_panel").expect("right panel");
+        assert!((panel.width() - RIGHT_WIDTH.min).abs() < 1.0, "{panel:?}");
+
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        let ir_widget = format!("irFcProfile:{ir_id}");
+        let chrome_widget = format!("irFcProfile:{chrome_id}");
+        let eighty_a_widget = format!("irFcProfile:{eighty_a_id}");
+        // Legacy DCP selection is hidden by default behind the opt-in checkbox
+        assert!(!h.app.ui.legacy_dcp_selection);
+        assert!(widget(&h, &ir_widget).is_none(), "legacy IR DCP must be hidden by default");
+        assert!(widget(&h, "button:irFcImportDcp").is_none(), "legacy Import DCP button must be hidden by default");
+        assert_fits(&h, panel, &["check:irFcLegacyDcp", "button:irFcSwapRB"]);
+
+        // Ticking Enable DCP selection (legacy) reveals camera-bound IR DCPs and import controls
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irFcLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(h.app.ui.legacy_dcp_selection);
+        assert!(widget(&h, &ir_widget).is_some(), "missing IR DCP in IR-FALSE-COLOR once legacy DCP selection is enabled");
+        assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must not appear in IR-FALSE-COLOR");
+        assert!(widget(&h, &eighty_a_widget).is_none(), "80A DCP must not appear in IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:own-swap-amber").is_some());
+        assert!(widget(&h, "irFcMix:sb-snow-cobalt").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:sb-vivid-gold").is_none(), "SuperBlue mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:own-aerochrome-e6-standard").is_none(), "Chrome mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:own-80a-aerochrome-match").is_none(), "80A mixes must be hidden from IR-FALSE-COLOR");
+        assert!(widget(&h, "irFcMix:course-mono-swap").is_none());
+        assert_fits(
+            &h,
+            panel,
+            &[
+                "check:irFcLegacyDcp",
+                "irFcProfile:lc.color",
+                &ir_widget,
+                "button:irFcImportDcp",
+                "button:irFcBrowseProfiles",
+                "icon:irFcWbPicker",
+                "icon:irFcMixerPicker",
+                "button:irFcResetMixer",
+                "slider:light.exposure",
+                "button:irFcSwapRB",
+                "button:irFcFilter:all",
+                "button:irFcFilter:builtin",
+                "irFcMix:own-swap-amber",
+            ],
+        );
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": "button:irFcSwapRB"}), T)["ok"], true);
+        assert_eq!(h.app.hover_preview.as_ref().and_then(|p| p.settings.ir_mix.as_ref()).map(|m| m.mix.as_str()), Some("swapRB"));
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irFcSwapRB"}), T)["ok"], true);
+        h.settle(SETTLE);
+        let pid = h.app.session.active().unwrap();
+        assert_eq!(h.app.session.develop_of(pid).unwrap().ir_mix.as_ref().map(|m| m.mix.as_str()), Some("swapRB"));
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irFcFilter:swap"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irFcMix:own-swap-amber"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_eq!(h.app.session.develop_of(pid).unwrap().ir_mix.as_ref().map(|m| m.mix.as_str()), Some("own-swap-amber"));
+
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": ir_widget}), T)["ok"], true);
+        let preview = h.app.hover_preview.as_ref().expect("hover preview");
+        assert_eq!(preview.settings.profile.id, ir_id);
+        assert!(preview.settings.ir_mix.is_none());
+        assert!(preview.settings.channel_mixer.is_identity());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
+        h.settle(SETTLE);
+        let d = h.app.session.develop_of(pid).unwrap();
+        assert_eq!(d.profile.id, ir_id);
+        assert!(d.ir_mix.is_none(), "swap must auto-reset on profile change");
+        assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
+        assert!(widget(&h, "slider:profile.amount").is_none(), "DCP profiles should not show a dead Amount slider");
+
+        // Turning legacy DCP selection back off while a DCP is active keeps the active DCP and Color reachable
+        h.app.run("view.legacyDcpSelection", json!({"on": false})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, &ir_widget).is_some(), "active DCP must stay visible when toggle is turned off");
+        assert!(widget(&h, "irFcProfile:lc.color").is_some(), "Color must stay reachable to leave an active DCP");
+        assert!(widget(&h, "button:irFcImportDcp").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ir_mono_section_fits_and_applies_mixes() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("mono");
+        h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
+        h.settle(SETTLE);
+        let panel = widget(&h, "panel:right_panel").expect("right panel");
+
+        h.app.run("section.irMono", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "irMonoMix:monoRed").is_some());
+        assert!(widget(&h, "irMonoMix:course-mono-swap").is_some());
+        assert!(widget(&h, "irMonoMix:own-swap-amber").is_none());
+        assert!(widget(&h, "irMonoMix:sb-mono-wood").is_none(), "SuperBlue mono mixes live in IR-SUPERBLUE");
+        assert_fits(
+            &h,
+            panel,
+            &["icon:irMonoWbPicker", "icon:irMonoMixerPicker", "button:irMonoResetMixer", "irMonoMix:course-mono-swap", "slider:light.exposure"],
+        );
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irMonoMix:course-mono-swap"}), T)["ok"], true);
+        h.settle(SETTLE);
+        let pid = h.app.session.active().unwrap();
+        assert_eq!(h.app.session.develop_of(pid).unwrap().ir_mix.as_ref().map(|m| m.mix.as_str()), Some("course-mono-swap"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aerochrome_section_filters_chrome_dcps_and_resets_swap_on_hover_and_click() {
+        let (mut h, ir_id, chrome_id, eighty_a_id, dir) = app_with_nikon_raw_and_dcps("aero");
+        h.request("ui.set", json!({"rightWidth": RIGHT_WIDTH.min}), T);
+        h.settle(SETTLE);
+        let panel = widget(&h, "panel:right_panel").expect("right panel");
+
+        h.app.run("develop.mixerSwapRBsRGB", json!({})).unwrap();
+        h.app.run("section.irAerochrome", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        let chrome_widget = format!("irAeroProfile:{chrome_id}");
+        let eighty_a_widget = format!("irAeroProfile:{eighty_a_id}");
+        let non_chrome_widget = format!("irAeroProfile:{ir_id}");
+        assert!(widget(&h, &chrome_widget).is_none(), "Chrome DCP must be hidden by default behind legacy toggle");
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "check:irAeroLegacyDcp"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, &chrome_widget).is_some(), "missing Chrome DCP");
+        assert!(widget(&h, &eighty_a_widget).is_some(), "missing 80A DCP");
+        assert!(widget(&h, &non_chrome_widget).is_none(), "non-Chrome DCP must not appear in AEROCHROME");
+
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": chrome_widget}), T)["ok"], true);
+        let preview = h.app.hover_preview.as_ref().expect("hover preview");
+        assert_eq!(preview.settings.profile.id, chrome_id);
+        assert!(preview.settings.ir_mix.is_none());
+        assert!(preview.settings.channel_mixer.is_identity());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": chrome_widget}), T)["ok"], true);
+        h.settle(SETTLE);
+        let pid = h.app.session.active().unwrap();
+        let d = h.app.session.develop_of(pid).unwrap();
+        assert_eq!(d.profile.id, chrome_id);
+        assert!(d.ir_mix.is_none(), "swap must auto-reset on profile change");
+        assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irAeroCalib"}), T)["ok"], true);
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irAeroHsl"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:profile.amount").is_none(), "Chrome DCP should not show a dead Amount slider");
+        assert_fits(
+            &h,
+            panel,
+            &["irAeroProfile:lc.color", "button:irAeroImportDcp", "slider:light.exposure", "flyout:irAeroHsl", "flyout:irAeroCalib"],
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmeasured_raw_switches_wb_slider_from_relative_to_kelvin_with_ir_dcp() {
+        let dir = std::env::temp_dir().join(format!("lc-ir-edit-em1ii-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ir_dcp_path = dir.join("em1ii-ir.dcp");
+        std::fs::write(&ir_dcp_path, minimal_dcp("E-M1 II Infrared -100", "E-M1MarkII")).unwrap();
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph =
+            Photo::new(pid, Source::File { path: dir.join("P1000001.ORF").to_string_lossy().into() }, "P1000001.ORF", "ORF", 600, 400, "2026-12-01");
+        ph.kind = MediaKind::Raw;
+        ph.meta.make = "OLYMPUS CORPORATION".into();
+        ph.meta.camera = "OLYMPUS CORPORATION E-M1MarkII".into();
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+
+        let ir_r = s.execute("profile.import", &json!({"paths": [ir_dcp_path.to_string_lossy()]})).unwrap();
+        let ir_id = ir_r["imported"][0]["id"].as_str().unwrap().to_string();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let mut app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
+        app.ui.view = ViewMode::Detail;
+        app.ui.right = RightPanel::Edit;
+        app.ui.histogram = false;
+        app.ui.open_sections.clear();
+        let mut h = Headless::new(app, [1200.0, 1800.0], 1.0);
+        h.settle(SETTLE);
+
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "unmeasured ORF on lc.color must use wide IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "unmeasured ORF on lc.color must use wide IR Tint slider");
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
+        assert!(widget(&h, "slider:wb.temp").is_none());
+
+        h.app.run("view.legacyDcpSelection", json!({"on": true})).unwrap();
+        h.settle(SETTLE);
+        let ir_widget = format!("irFcProfile:{ir_id}");
+        assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.temp").is_some(), "selecting matrix DCP must unlock Kelvin Temp slider");
+        assert!(widget(&h, "slider:wb.irTemp").is_none());
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irFcProfile:lc.color"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "reverting to lc.color must restore wide IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "reverting to lc.color must restore wide IR Tint slider");
+        assert!(widget(&h, "slider:wb.tempRel").is_none());
+        assert!(widget(&h, "slider:wb.temp").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_only_raw_shows_dcp_notice_in_ir_false_color_and_hides_it_when_decodable() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("preview-only-notice");
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "irFcPreviewOnly").is_none(), "decodable raw must not show preview-only notice");
+
+        let pid = h.app.session.active().unwrap();
+        let p = h.app.session.catalog.photo(pid).unwrap().clone();
+        h.app
+            .session
+            .catalog
+            .apply(Op::SetContent {
+                id: pid,
+                width: p.width,
+                height: p.height,
+                file_size: p.file_size,
+                content_hash: p.content_hash.clone(),
+                preview_only: Some("Nikon High Efficiency NEF".into()),
+                preview_checked: "0.22.0-no-nikon-he".into(),
+            })
+            .unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "irFcPreviewOnly").is_some(), "preview-only raw must warn that DCP needs raw decoding");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nikon_raw_on_color_exposes_ir_wb_sliders_in_ir_false_color() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("nikon-ir-wb");
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "Nikon RAW on lc.color must expose IR Temp slider");
+        assert!(widget(&h, "slider:wb.irTint").is_some(), "Nikon RAW on lc.color must expose IR Tint slider");
+        assert!(widget(&h, "slider:wb.temp").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_infrared_temp_dcp_matcher_distinguishes_legacy_temp_dcps_from_other_profiles() {
+        use super::is_legacy_infrared_temp_dcp;
+        assert!(is_legacy_infrared_temp_dcp("dcp:zf-ir50", "Z f - Infrared Temp -50"));
+        assert!(is_legacy_infrared_temp_dcp("dcp:ep5-ir100", "Infrrared Temp -100"));
+        assert!(is_legacy_infrared_temp_dcp("dcp:em1ii-ir", "E-M1 II Infrared -100"));
+        assert!(!is_legacy_infrared_temp_dcp("lc.color", "Infrared Temp -50"));
+        assert!(!is_legacy_infrared_temp_dcp("dcp:zf-chrome", "Nikon Z f Chrome"));
+        assert!(!is_legacy_infrared_temp_dcp("dcp:studio", "Nikon Z f ColorChecker"));
+    }
+
+    #[test]
+    fn profiles_browser_hides_legacy_infrared_temp_dcps_until_toggle_enabled() {
+        let (mut h, ir_id, chrome_id, _, dir) = app_with_nikon_raw_and_dcps("profiles-browser");
+        h.app.run("panel.profiles", json!({})).unwrap();
+        h.settle(SETTLE);
+        let ir_cell = format!("profileCell:{ir_id}");
+        let chrome_cell = format!("profileCell:{chrome_id}");
+        assert!(widget(&h, &ir_cell).is_none(), "legacy Infrared Temp DCP must be hidden in Profiles browser by default");
+        assert!(widget(&h, &chrome_cell).is_some(), "non-Infrared-Temp DCP remains reachable in Profiles browser");
+
+        h.app.run("view.legacyDcpSelection", json!({"on": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, &ir_cell).is_some(), "legacy Infrared Temp DCP must appear once Enable DCP selection (legacy) is on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
