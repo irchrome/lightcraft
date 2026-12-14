@@ -17,7 +17,7 @@ const SETTLE: Duration = Duration::from_secs(120);
 #[test]
 fn wb_selector_button_in_compare_opens_detail_like_w() {
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
-    let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
+    let mut h = Headless::new(app, [1400.0, 1150.0], 1.0);
     let vis: Vec<u64> = h.app.session.visible_cloned().iter().map(|p| p.0).collect();
     h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [vis[0], vis[1]], "active": vis[0]}}), T);
     let r = h.request("engine.execute", json!({"command": "view.compare"}), T);

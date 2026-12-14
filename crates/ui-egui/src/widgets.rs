@@ -10,7 +10,7 @@ use crate::theme::Tokens;
 
 /// Whether this run draws nothing the user can reach: a sizing or measuring run registers no automation name and
 /// takes no pick.
-fn measuring(ui: &Ui) -> bool {
+pub(crate) fn measuring(ui: &Ui) -> bool {
     ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
 }
 
@@ -984,6 +984,17 @@ pub(crate) fn announce_region(ui: &Ui, role: egui::accesskit::Role, name: impl I
 pub(crate) fn announce(resp: &egui::Response, name: impl Into<String>) {
     let name = name.into();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone()));
+}
+
+/// A hand-drawn selectable button (a look row, a swap preset, a preset tile) announced with its
+/// selected state.
+pub(crate) fn announce_selected(resp: &egui::Response, name: impl Into<String>, selected: bool) {
+    let name = name.into();
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone());
+        info.selected = Some(selected);
+        info
+    });
 }
 
 /// What a window with its own title and buttons is, to a screen reader.

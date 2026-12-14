@@ -27,6 +27,7 @@ pub enum RightPanel {
     #[default]
     None,
     Edit,
+    Debayer,
     Crop,
     Remove,
     Masking,
@@ -49,7 +50,16 @@ impl RightPanel {
     }
 
     pub fn is_edit_tool(self) -> bool {
-        matches!(self, RightPanel::Edit | RightPanel::Profiles | RightPanel::Crop | RightPanel::Remove | RightPanel::Masking | RightPanel::RedEye)
+        matches!(
+            self,
+            RightPanel::Edit
+                | RightPanel::Debayer
+                | RightPanel::Profiles
+                | RightPanel::Crop
+                | RightPanel::Remove
+                | RightPanel::Masking
+                | RightPanel::RedEye
+        )
     }
 }
 

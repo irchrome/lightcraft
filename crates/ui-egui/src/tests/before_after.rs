@@ -31,7 +31,8 @@ fn wb_selector_picks_the_same_point_in_the_before_view() {
     let id = h.app.session.visible_cloned()[2];
     h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [id.0], "active": id.0}}), T);
     h.app.ui.view = ViewMode::Detail;
-    let wb = |h: &Headless| h.app.session.catalog.photo(id).map(|p| (p.develop.wb.temp, p.develop.wb.tint));
+    let wb =
+        |h: &Headless| h.app.session.catalog.photo(id).map(|p| (p.develop.wb.temp, p.develop.wb.tint, p.develop.wb.ir_temp, p.develop.wb.ir_tint));
     // lay the view out and arm the selector; returns the After view's image rect and the canvas
     let arm = |h: &mut Headless, mode: BeforeAfter, zoom: Zoom| {
         h.request("engine.execute", json!({"command": "develop.reset"}), T);
@@ -66,7 +67,7 @@ fn wb_selector_picks_the_same_point_in_the_before_view() {
                 assert_eq!(h.app.ui.tool, "", "{mode:?} {zoom:?}: the selector is done after one click");
                 picked.push(wb(&h));
             }
-            assert_ne!(picked[0], Some((6500.0, 0.0)), "{mode:?} {zoom:?}: the click picked a white balance");
+            assert_ne!(picked[0], Some((6500.0, 0.0, 0.0, 0.0)), "{mode:?} {zoom:?}: the click picked a white balance");
             assert_eq!(picked[1], picked[0], "{mode:?} {zoom:?}: the Before view picks the After view's point");
         }
     }

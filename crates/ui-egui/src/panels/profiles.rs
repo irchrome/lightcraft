@@ -42,7 +42,7 @@ fn show_with_thumbnail(
     divider(ui);
     // the applied profile and its amount
     let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
+    let name = app.session.profile_info_for(&d.profile.id, Some(id)).map(|(name, _)| name).unwrap_or("Color");
     ui.painter().text(pos2(cr.left() + 24.0, cr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Profile"), t.font(13.0), t.text_dim);
     // a long name is cut short (with …) at the panel's edge
     let g = one_line(ui.painter(), crate::i18n::profile_label(&d.profile.id, name), t.font(14.0), t.text_label, cr.width() - 84.0 - 24.0);
@@ -58,7 +58,8 @@ fn show_with_thumbnail(
         .session
         .profile_favorites
         .iter()
-        .filter_map(|f| app.session.profile_info(f).map(|(name, group)| (f.clone(), name.to_string(), group.to_string())))
+        .filter_map(|f| app.session.profile_info_for(f, Some(id)).map(|(name, group)| (f.clone(), name.to_string(), group.to_string())))
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
         .collect();
     if !favs.is_empty() {
         sections.push(("Favorites", "fav", false, favs));
@@ -72,7 +73,12 @@ fn show_with_thumbnail(
         ));
     }
     // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles();
+    let imported: Vec<_> = app
+        .session
+        .imported_profiles_for(Some(id))
+        .into_iter()
+        .filter(|(pid, name, _)| app.ui.legacy_dcp_selection || pid == &d.profile.id || !super::ir_edit::is_legacy_infrared_temp_dcp(pid, name))
+        .collect();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {
@@ -106,7 +112,7 @@ fn show_with_thumbnail(
         if app.hover_preview.is_none()
             && let Some((saved_id, saved_profile_id)) = ui.data(|m| m.get_temp::<(PhotoId, String)>(last_hover_id))
             && saved_id == id
-            && let Some((p_name, _)) = app.session.profile_info(&saved_profile_id)
+            && let Some((p_name, _)) = app.session.profile_info_for(&saved_profile_id, Some(id))
         {
             let s = with_profile_id(&d, &saved_profile_id);
             app.hover_preview = Some(HoverPreview {
@@ -257,6 +263,7 @@ fn with_profile_id(d: &DevelopSettings, profile_id: &str) -> DevelopSettings {
     if s.profile.id != profile_id {
         s.profile.id = profile_id.to_string();
         s.profile.amount = 100.0;
+        super::ir_mix::reset_swap_preview(&mut s);
     }
     s
 }

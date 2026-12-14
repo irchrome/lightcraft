@@ -294,6 +294,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
         "Window",
         &[
             "panel.edit",
+            "panel.debayer",
             "panel.profiles",
             "panel.crop",
             "panel.remove",
@@ -573,7 +574,8 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.fullScreenPreview" => Some(u.fullscreen),
         "view.lightsOut" => Some(u.lights_out != crate::state::LightsOut::On),
         "view.enterFullScreen" => Some(app.window_is_fullscreen),
-        "panel.edit" => panel(RightPanel::Edit),
+        "panel.edit" => Some(u.right == RightPanel::Edit),
+        "panel.debayer" => panel(RightPanel::Debayer),
         "panel.profiles" => panel(RightPanel::Profiles),
         "panel.crop" => panel(RightPanel::Crop),
         "panel.remove" => panel(RightPanel::Remove),

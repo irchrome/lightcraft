@@ -56,8 +56,8 @@ use histogram::soft_proofing;
 use lens_blur::lens_blur;
 use mixer::mixer;
 pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
+pub(crate) use sliders::{REL_TEMP, REL_TINT, control, control_override, k_to_rel, rel_to_k, reload_preview_only, solo_context_menu};
 pub use sliders::{apply_slider_out, sub_title};
-pub(crate) use sliders::{control, control_override, reload_preview_only};
 use sliders::{hdr_row, header_buttons, profile_menu, quick_develop, reset_tip, section};
 
 /// The source-info gate and existing merge command stay at the original photo's row.
@@ -213,29 +213,37 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
     });
 }
 
-pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    value_keys::guard(app, ui.ctx());
-    light_controls::apply_pending(app, ui);
-    color_controls::apply_pending(app, ui.ctx());
-    let t = Tokens::get(ui.ctx());
+fn prepared_develop(app: &LightcraftApp, id: PhotoId) -> (std::sync::Arc<DevelopSettings>, bool, bool) {
     let d = app.session.develop_of(id).unwrap_or_default();
-    // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale
-    let raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw() && !p.relative_wb());
+    let info = app.session.source_info(id);
+    // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale;
+    // an imported DCP with colour matrices unlocks Kelvin WB even for cameras without built-in matrices
+    let develops_raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw());
+    let relative = develops_raw && info.relative_wb;
+    let raw_kelvin = develops_raw && !relative;
     let mut d = d;
-    if d.wb.mode == WbMode::AsShot && app.session.catalog.photo(id).is_some_and(|p| p.relative_wb()) {
+    if d.wb.mode == WbMode::AsShot && relative {
         let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
         wb.temp = 6500.0;
         wb.tint = 0.0;
-    } else if raw {
+    } else if raw_kelvin {
         // the Kelvin sliders show the white balance in effect: As Shot reads the file's as-shot white (the stored
         // numbers can predate a decoder update, or the camera's matrices giving the file its Kelvin scale), a
         // preset its Kelvin value, and a value written on the old relative scale the Kelvin it renders as
-        let info = app.session.source_info(id);
         let (temp, tint) = lightcraft_engine::pipeline::local::effective_wb(&info, &d);
         let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
         wb.temp = temp;
         wb.tint = tint;
     }
+    (d, develops_raw, raw_kelvin)
+}
+
+pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    value_keys::guard(app, ui.ctx());
+    light_controls::apply_pending(app, ui);
+    color_controls::apply_pending(app, ui.ctx());
+    let t = Tokens::get(ui.ctx());
+    let (d, develops_raw, raw_kelvin) = prepared_develop(app, id);
     let preview_only = app.session.catalog.photo(id).and_then(|p| p.preview_only.clone());
 
     if app.ui.soft_proof {
@@ -291,7 +299,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 14, bottom: 14 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::tr("Profile")).font(t.font(13.0)).color(t.text_dim));
-            let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
+            let name = app.session.profile_info_for(&d.profile.id, Some(id)).map(|(name, _)| name).unwrap_or("Color");
             // a long name is cut short before Browse Profiles: a wider row would widen the whole panel's
             // content, and the sliders below would run past its edge
             let max = ui.available_width() - 28.0 - ui.spacing().item_spacing.x;
@@ -325,7 +333,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             });
         });
     });
-    if d.profile.id != "lc.color" {
+    if d.profile.id != "lc.color" && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&d.profile.id) {
         control(app, ui, &d, "profile.amount", true);
         ui.add_space(6.0);
     }
@@ -339,6 +347,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     }
     divider(ui);
+    // fork (infrared): dedicated IR-FALSE-COLOR / IR-MONO / AEROCHROME Edit sections
+    super::ir_edit::sections(app, ui, &d, id, develops_raw, raw_kelvin);
 
     section(app, ui, &d, "light", "Light", |app, ui, d| {
         hdr_row(app, ui, d, id);
@@ -396,7 +406,14 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 });
             });
         });
-        color_controls::values(app, ui, d, raw);
+        let use_ir_wb = develops_raw
+            && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&d.profile.id)
+            && (!raw_kelvin || d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0 || d.ir_mix.is_some());
+        if use_ir_wb {
+            super::ir_edit::ir_wb_sliders(app, ui, d);
+        } else {
+            color_controls::values(app, ui, d, raw_kelvin);
+        }
         color_controls::adjustment(app, ui, d, "color.vibrance");
         color_controls::adjustment(app, ui, d, "color.saturation");
         ui.add_space(6.0);
@@ -547,6 +564,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                     app.toast(ui.ctx(), e);
                 }
             });
+            super::ir_mix::buttons(app, ui);
         });
         for (title, k) in [("Red Output", "red"), ("Green Output", "green"), ("Blue Output", "blue")] {
             sub_title(ui, title);

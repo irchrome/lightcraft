@@ -689,10 +689,14 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             return;
         }
         let buttons = [("noticeOk", "OK", Choice::Ok)];
-        if window(ctx, "settings-notice", "Settings file problem", &text, &buttons, &mut app.notice_input).is_some() {
+        if window(ctx, "settings-notice", notice_title(&text), &text, &buttons, &mut app.notice_input).is_some() {
             app.notices.remove(0);
         }
     }
+}
+
+fn notice_title(text: &str) -> &'static str {
+    if text.starts_with("This library was upgraded") { "Library upgraded" } else { "Settings file problem" }
 }
 
 #[cfg(test)]
@@ -864,5 +868,11 @@ mod tests {
         super::prepare_ui_pass(&mut app, &ctx);
         super::apply_completion(&mut app, old);
         assert!(!app.notice_input.laid_out, "new notice must retain its shield");
+    }
+
+    #[test]
+    fn library_upgrade_notice_uses_non_alarming_title() {
+        assert_eq!(super::notice_title("This library was upgraded for this version of LightCraft."), "Library upgraded");
+        assert_eq!(super::notice_title("Could not read prefs.json"), "Settings file problem");
     }
 }

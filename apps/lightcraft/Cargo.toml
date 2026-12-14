@@ -29,6 +29,7 @@ lightcraft-ui-egui = { workspace = true }
 lightcraft-codecs = { workspace = true }
 lightcraft-raster = { workspace = true }
 lightcraft-raw = { workspace = true, optional = true } # IR fork: only to switch on `nikon-he`
+lightcraft-ir-controller = { workspace = true } # IR fork: native MIDI controller (X-Touch Mini)
 # `clipboard` is a separate eframe feature in 0.37: without it egui-winit simulates an in-process
 # clipboard and cut/copy/paste, RequestPaste and the Wayland PRIMARY path are unavailable.
 eframe = { workspace = true, features = ["default_fonts", "clipboard", "wgpu", "glow", "accesskit", "wayland", "x11"] }

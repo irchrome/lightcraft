@@ -363,6 +363,11 @@ pub struct UiState {
     pub open_flyouts: Vec<String>,
     /// Solo Mode (`view.soloSections`): opening one Edit section closes the others.
     pub single_panel: bool,
+    /// Fork (infrared): reveal legacy `.dcp` profile selection (e.g. `Infrared Temp -50 / -100`)
+    /// in IR Edit sections and Profile menus (`view.legacyDcpSelection`). Off by default because
+    /// built-in `Color` provides native wide-range DCP-free IR white balance (`wb.irTemp`/`wb.irTint`).
+    #[serde(default)]
+    pub legacy_dcp_selection: bool,
     /// Clipping warnings (J, the histogram's corner buttons): clipped pixels painted over the
     /// photo. For this session only: [`UiState::sanitized`] turns them off when settings load, as
     /// a settings file from before #3638 kept them on when they only drew a frame, and every photo
@@ -1010,6 +1015,7 @@ impl Default for UiState {
             find_missing_test_delay: None,
             rechecked_library: None,
             seen_version: None,
+            legacy_dcp_selection: false,
             lens_download_checked: false,
             lens_refreshed: None,
             lens_lookup_ids: Vec::new(),

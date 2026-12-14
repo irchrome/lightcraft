@@ -139,8 +139,8 @@ fn reveal_focused_button(ui: &mut egui::Ui) {
     ctx.request_discard("the keyboard focus moved to a tool-strip button out of view");
 }
 
-/// Height of the top group (Presets to More): nine buttons, two separators and the gaps between those eleven.
-const TOP_H: f32 = 9.0 * BUTTON_H + 2.0 * SEPARATOR_H + 10.0 * GAP;
+/// Height of the top group (Presets to More): ten buttons, two separators and the gaps between those twelve.
+const TOP_H: f32 = 10.0 * BUTTON_H + 2.0 * SEPARATOR_H + 11.0 * GAP;
 /// Height of a separator line.
 const SEPARATOR_H: f32 = 1.0;
 
@@ -157,6 +157,7 @@ fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: 
         }
         for (id, icon, panel, tip) in [
             ("edit", Icon::Sliders, RightPanel::Edit, "Edit (E)"),
+            ("debayer", Icon::SensorGrid, RightPanel::Debayer, "Debayer & Mono Film"),
             ("crop", Icon::Crop, RightPanel::Crop, "Crop & Rotate (C)"),
             ("remove", Icon::Eraser, RightPanel::Remove, "Remove (H)"),
             ("masking", Icon::Mask, RightPanel::Masking, "Masking (M)"),
@@ -166,7 +167,7 @@ fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: 
             if icon_button(ui, id, icon, sz, on, has_photo, tip).clicked() {
                 let _ = app.run(&format!("panel.{id}"), json!({}));
             }
-            if id == "edit" {
+            if id == "debayer" {
                 separator(ui, t);
             }
         }
@@ -225,9 +226,10 @@ mod tests {
         assert_eq!(info.top() - keywords.bottom(), GAP, "the bottom buttons are spaced like the top ones");
     }
 
-    const BUTTONS: [&str; 11] = [
+    const BUTTONS: [&str; 12] = [
         "icon:presets",
         "icon:edit",
+        "icon:debayer",
         "icon:crop",
         "icon:remove",
         "icon:masking",
@@ -306,7 +308,7 @@ mod tests {
     fn walk(h: &mut crate::headless::Headless, shift: bool, until: Option<&str>, case: &str) {
         let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
         // (more presses than the app has focus stops before the strip)
-        for _ in 0..40 {
+        for _ in 0..55 {
             for pressed in [true, false] {
                 h.app.synthetic.push(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers });
                 h.step();
@@ -342,7 +344,7 @@ mod tests {
             }
             let before = buttons(&h);
             assert!(before[0].2, "{case}: Presets shows");
-            let (presets, more) = (before[0].1, before[8].1);
+            let (presets, more) = (before[0].1, before[9].1);
             assert!((more.bottom() - presets.top() - TOP_H).abs() < 0.5, "{case}: Presets to More is {TOP_H} high");
             wheel(&mut h, -2000.0);
             let after = buttons(&h);
@@ -355,7 +357,7 @@ mod tests {
                 assert!(before.iter().all(|b| b.2), "{case}: every button shows");
                 assert_eq!(before.iter().map(|b| b.1).collect::<Vec<_>>(), after.iter().map(|b| b.1).collect::<Vec<_>>(), "{case}: nothing scrolls");
                 let strip = h.view.ctx.content_rect(); // (the strip runs from under the top bar to the window's bottom)
-                let (top, bottom) = (presets.top() - Tokens::get(&h.view.ctx).top_bar_h, strip.bottom() - before[10].1.bottom());
+                let (top, bottom) = (presets.top() - Tokens::get(&h.view.ctx).top_bar_h, strip.bottom() - before[11].1.bottom());
                 assert!((top - bottom).abs() < 0.5, "{case}: Presets starts {top} below the strip's top, Info ends {bottom} above its bottom");
             }
         }
@@ -368,7 +370,7 @@ mod tests {
         app.ui.settings.gpu = false;
         let mut h = crate::headless::Headless::new(app, [900.0, 560.0], 1.0);
         settle(&mut h);
-        let crop = buttons(&h)[2].1;
+        let crop = buttons(&h)[3].1;
         let at = egui::pos2(crop.right() - 4.0, crop.center().y);
         h.app.synthetic.push(egui::Event::PointerMoved(at));
         settle(&mut h);
@@ -414,11 +416,11 @@ mod tests {
         app.ui.settings.gpu = false;
         let mut h = crate::headless::Headless::new(app, [900.0, 560.0], 1.0);
         settle(&mut h);
-        assert!(!buttons(&h)[10].2, "Info starts out of view");
+        assert!(!buttons(&h)[11].2, "Info starts out of view");
         walk(&mut h, false, Some("icon:info"), "Tab down the strip");
         walk(&mut h, false, None, "Tab out of the strip");
         wheel(&mut h, 2000.0);
-        assert!(!buttons(&h)[10].2, "Info is out of view again");
+        assert!(!buttons(&h)[11].2, "Info is out of view again");
         walk(&mut h, true, Some("icon:info"), "Shift+Tab into Info from after the strip");
         walk(&mut h, true, None, "Shift+Tab up and out of the strip");
         wheel(&mut h, -2000.0);

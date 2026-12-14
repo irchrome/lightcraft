@@ -84,7 +84,7 @@ pub(crate) fn control_override(
 }
 
 /// Relative temperature scale for rendered (non-raw) files: −100..100 ↔ Kelvin via mired shift.
-pub(super) const REL_TEMP: ControlSpec = ControlSpec {
+pub(crate) const REL_TEMP: ControlSpec = ControlSpec {
     id: "wb.tempRel",
     label: "Temp",
     section: Section::Color,
@@ -96,7 +96,7 @@ pub(super) const REL_TEMP: ControlSpec = ControlSpec {
     track: Track::Temp,
 };
 
-pub(super) const REL_TINT: ControlSpec = ControlSpec {
+pub(crate) const REL_TINT: ControlSpec = ControlSpec {
     id: "wb.tintRel",
     label: "Tint",
     section: Section::Color,
@@ -108,11 +108,11 @@ pub(super) const REL_TINT: ControlSpec = ControlSpec {
     track: Track::Tint,
 };
 
-pub(super) fn k_to_rel(k: f64) -> f64 {
+pub(crate) fn k_to_rel(k: f64) -> f64 {
     ((1e6 / 6500.0 - 1e6 / k) / 0.8).clamp(-100.0, 100.0)
 }
 
-pub(super) fn rel_to_k(r: f64) -> f64 {
+pub(crate) fn rel_to_k(r: f64) -> f64 {
     1e6 / (1e6 / 6500.0 - r * 0.8)
 }
 
@@ -140,7 +140,11 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
         }
     };
     for (title, key, ids) in [("Favorites", "fav", app.session.profile_favorites.clone()), ("Recent", "recent", app.session.profile_recent.clone())] {
-        let list: Vec<_> = ids.iter().filter_map(|id| app.session.profile_info(id).map(|(name, _)| (id.as_str(), name))).collect();
+        let list: Vec<_> = ids
+            .iter()
+            .filter_map(|id| app.session.profile_info_for(id, app.session.active()).map(|(name, _)| (id.as_str(), name)))
+            .filter(|(id, name)| app.ui.legacy_dcp_selection || *id == cur || !super::super::ir_edit::is_legacy_infrared_temp_dcp(id, name))
+            .collect();
         if list.is_empty() {
             continue;
         }
@@ -164,7 +168,12 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
         }
     }
     // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles();
+    let imported: Vec<_> = app
+        .session
+        .imported_profiles_for(app.session.active())
+        .into_iter()
+        .filter(|(id, name, _)| app.ui.legacy_dcp_selection || id == cur || !super::super::ir_edit::is_legacy_infrared_temp_dcp(id, name))
+        .collect();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {
@@ -186,7 +195,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
         }
     }
     crate::widgets::menu_divider(ui);
-    if let Some((name, _)) = app.session.profile_info(cur) {
+    if let Some((name, _)) = app.session.profile_info_for(cur, app.session.active()) {
         let fav = app.session.profile_favorites.iter().any(|f| f == cur);
         let label = if fav {
             crate::i18n::tr_format!("Remove “{}” from Favorites", crate::i18n::profile_label(cur, name))
@@ -207,11 +216,12 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
     // resting on a profile previews it in the loupe
     if let Some(hovered_id) = &pick.1
         && hovered_id != cur
-        && let Some((name, _)) = app.session.profile_info(hovered_id)
+        && let Some((name, _)) = app.session.profile_info_for(hovered_id, app.session.active())
     {
         let mut s = d.clone();
         s.profile.id = hovered_id.clone();
         s.profile.amount = 100.0;
+        super::super::ir_mix::reset_swap_preview(&mut s);
         app.hover_preview =
             Some(crate::HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(hovered_id, name)), settings: s });
     }
@@ -236,34 +246,14 @@ pub fn sub_title(ui: &mut egui::Ui, title: &str) {
     ui.painter().text(pos2(r.left() + 24.0, r.center().y + 4.0), Align2::LEFT_CENTER, crate::i18n::tr(title), t.semibold(13.0), t.text_label);
 }
 
-pub(super) fn section(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    d: &DevelopSettings,
-    id: &str,
-    title: &str,
-    body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui, &DevelopSettings),
-) {
-    use craft::ui::contract::{Props as _, ShowContainer as _};
+pub(crate) fn solo_context_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, id: &str, title: &str) {
+    use craft::behavior::Proposal;
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::layout_components::Row;
     use craft::ui::menu::Menu;
 
-    let open = app.ui.section_open(id);
-    let (resp, toggled) = section_header(ui, id, title, open, Some(d.section_enabled(id)));
-    if let Some(on) = toggled {
-        let _ = app.run("develop.sectionEnabled", json!({"section": id, "enabled": on}));
-    } else if resp.clicked() {
-        // ⌥-click opens just this section, as in Lightroom Classic
-        let solo = ui.input(|i| i.modifiers.alt);
-        if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
-            app.toast(ui.ctx(), e);
-        }
-    }
-    Menu::context(crate::i18n::tr(title).to_owned(), &resp).id_salt(("develop-section-menu", id)).show(ui, |ui, menu| {
-        use craft::behavior::Proposal;
-        use craft::ui::choice::Checkbox;
-        use craft::ui::contract::{Bind, Show as _, Sizing};
-        use craft::ui::layout_components::Row;
-
+    Menu::context(crate::i18n::tr(title).to_owned(), resp).id_salt(("develop-section-menu", id)).show(ui, |ui, menu| {
         let current = app.ui.single_panel;
         let item =
             || Checkbox::new(Bind::given(current)).id_salt(("section-solo-mode", id)).label(crate::i18n::tr("Solo Mode")).sizing(Sizing::FillWidth);
@@ -285,6 +275,28 @@ pub(super) fn section(
             menu.request_close();
         }
     });
+}
+
+pub(super) fn section(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    d: &DevelopSettings,
+    id: &str,
+    title: &str,
+    body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui, &DevelopSettings),
+) {
+    let open = app.ui.section_open(id);
+    let (resp, toggled) = section_header(ui, id, title, open, Some(d.section_enabled(id)));
+    if let Some(on) = toggled {
+        let _ = app.run("develop.sectionEnabled", json!({"section": id, "enabled": on}));
+    } else if resp.clicked() {
+        // ⌥-click opens just this section, as in Lightroom Classic
+        let solo = ui.input(|i| i.modifiers.alt);
+        if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
+            app.toast(ui.ctx(), e);
+        }
+    }
+    solo_context_menu(app, ui, &resp, id, title);
     if open {
         body(app, ui, d);
     }

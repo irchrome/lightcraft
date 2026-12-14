@@ -83,6 +83,8 @@ pub enum Icon {
     Video,
     Heart,
     Edited,
+    /// 2×2 sensor mosaic grid (Debayer panel).
+    SensorGrid,
     /// Targeted adjustment: a ring with a centre dot.
     Target,
     /// Community chat (opens the ArtCraft Discord): a speech bubble with three dots. Our own
@@ -638,6 +640,12 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             for x in [6.8, 10.0, 13.2] {
                 pen.dot(x, 8.5, 1.1);
             }
+        }
+        SensorGrid => {
+            pen.rect(3.5, 3.5, 9.0, 9.0, 1.0);
+            pen.rect_fill(11.0, 3.5, 16.5, 9.0, 1.0);
+            pen.rect_fill(3.5, 11.0, 9.0, 16.5, 1.0);
+            pen.rect(11.0, 11.0, 16.5, 16.5, 1.0);
         }
     }
 }

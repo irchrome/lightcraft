@@ -60,6 +60,7 @@ fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::Sky => ("Sky", Icon::Sky),
         MaskShape::Background => ("Background", Icon::Subject),
         MaskShape::Object { .. } => ("Object", Icon::Subject),
+        MaskShape::Prompt { text, .. } if text.eq_ignore_ascii_case("sky") => ("Describe", Icon::Sky),
         MaskShape::Prompt { .. } => ("Describe", Icon::Subject),
         MaskShape::People { .. } => ("People", Icon::Subject),
         MaskShape::Landscape { .. } => ("Landscape", Icon::Sky),
@@ -100,17 +101,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 10 }).show(ui, |ui| {
         ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
         ui.add_space(6.0);
-        let tiles: [(&str, &str, Icon); 10] = [
-            ("object", "Object", Icon::Subject),
-            ("prompt", "Describe", Icon::Subject),
-            ("subject", "Subject", Icon::Subject),
-            ("sky", "Sky", Icon::Sky),
-            ("background", "Background", Icon::Subject),
-            ("brush", "Brush", Icon::Brush),
-            ("linear", "Linear", Icon::Linear),
-            ("radial", "Radial", Icon::Radial),
-            ("luminanceRange", "Luminance", Icon::Sliders),
-            ("colorRange", "Color", Icon::Picker),
+        let tiles: [(&str, &str, Icon, &str); 10] = [
+            ("object", "Object", Icon::Subject, "Click an object on the photo to segment it with AI (Option-click excludes regions)"),
+            ("prompt", "Describe", Icon::Subject, "Type a short description (such as trees, water, or building) to segment matching regions"),
+            ("subject", "Subject", Icon::Subject, "Automatically detect and mask the primary foreground subject"),
+            ("sky", "Sky", Icon::Sky, "Automatically detect and mask sky regions"),
+            ("background", "Background", Icon::Subject, "Automatically mask everything outside the primary foreground subject"),
+            ("brush", "Brush", Icon::Brush, "Paint or erase a freehand local adjustment mask"),
+            ("linear", "Linear", Icon::Linear, "Drag a smooth linear gradient transition across the photo"),
+            ("radial", "Radial", Icon::Radial, "Drag an elliptical radial falloff mask"),
+            ("luminanceRange", "Luminance", Icon::Sliders, "Mask pixels within a chosen shadow, midtone, or highlight brightness range"),
+            ("colorRange", "Color", Icon::Picker, "Sample colours on the photo to mask matching hues and saturation"),
         ];
         let tiles = if lightcraft_engine::segment::Segmenter::AVAILABLE { &tiles[..] } else { &tiles[2..] };
         // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
@@ -118,23 +119,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             let font = t.font(size);
             tiles
                 .iter()
-                .map(|(_, l, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
+                .map(|(_, l, _, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
                 .fold(0.0, f32::max)
         };
         let (cols, tile, size) = tile_layout(ui.available_width(), widest);
         egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(ui, |ui| {
-            for (i, (kind, label, icon)) in tiles.iter().enumerate() {
+            for (i, (kind, label, icon, tip)) in tiles.iter().enumerate() {
                 let (_, r) = ui.allocate_space(vec2(tile, 52.0));
                 let resp = Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).show_at(ui, r);
                 paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), *icon, t.text_label);
-                // (cut short only in a panel too narrow for the label: the full name on hover)
                 let label = crate::i18n::tr(label);
                 let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * TILE_PAD);
-                let elided = g.elided;
                 let at = pos2(r.center().x, r.bottom() - 9.0) - g.size() / 2.0;
                 register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
                 ui.painter().galley(at, g, t.text_dim);
-                let resp = if elided { resp.on_hover_text(label) } else { resp };
+                let resp = resp.on_hover_text(format!("{label}\n{}", crate::i18n::tr(tip)));
                 if resp.clicked() {
                     // a gradient picked before and not drawn is put down: another choice here replaces it, or
                     // the next drag on the photo would still draw that gradient
@@ -1529,7 +1528,8 @@ fn component_row_menu(
 /// offered (with `then` to start afterwards) instead of starting an AI mask.
 fn needs_model(app: &mut LightcraftApp, kind: &str, op: &str) -> bool {
     let seg = &app.session.segmenter;
-    let missing = lightcraft_engine::segment::Segmenter::AVAILABLE && seg.remote_endpoint().is_none() && seg.dir.is_some() && !seg.installed();
+    let has_dir = seg.dir.is_some() || seg.open_dirs.is_some();
+    let missing = lightcraft_engine::segment::Segmenter::AVAILABLE && seg.remote_endpoint().is_none() && has_dir && !seg.installed();
     if missing {
         app.offer_sam_download(Some((kind, op)));
     }

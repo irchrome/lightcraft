@@ -64,6 +64,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if app.integrated_titlebar {
                 window_handle(ui, bar);
             }
+            crate::ir_fork::paint_topbar_stripe(ui, bar);
             nav_buttons(app, ui, search_left);
             search_field(app, ui, &t, sr);
             filter_button(app, ui, &t, sr);
@@ -84,6 +85,7 @@ fn nav_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left: f32) {
         {
             let _ = app.run("view.leftPanel", json!({}));
         }
+        crate::ir_fork::show_topbar_badge(app, ui, search_left);
         ui.add_space(8.0);
         if icon_button(ui, "back", Icon::Back, vec2(30.0, 30.0), false, true, crate::i18n::tr("Back")).clicked() {
             let _ = app.run("view.back", json!({}));

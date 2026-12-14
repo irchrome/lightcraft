@@ -35,7 +35,7 @@ fn defringe_open(dir: &Path) -> Headless {
     let mut session = lightcraft_engine::Session::with_demo();
     session.set_aidefringe_models_dir(Some(dir.join("defringe-models")));
     let app = LightcraftApp::new(session, services);
-    let mut h = Headless::new(app, [1200.0, 1600.0], 1.0);
+    let mut h = Headless::new(app, [1200.0, 1850.0], 1.0);
     let r = h.request("ui.set", json!({"view": "detail"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.app.ui.right = crate::state::RightPanel::Edit;
