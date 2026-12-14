@@ -182,6 +182,26 @@ pub(crate) fn plausible_matrix(m: &Mat3) -> bool {
     (0..3).all(|r| (0..3).all(|c| c == r || m.0[r][c] <= 0.0 || m.0[r][r] >= MIN_OWN_TO_CROSS * m.0[r][c]))
 }
 
+/// Rejects degenerate / strongly non-neutral per-photo matrices (e.g. narrowband 590/720 nm IR
+/// raws shot with daylight WB whose JPEG collapses one channel and explodes row sums / condition
+/// number) so `starting_colour` falls back to clean spectral or neutral matrices instead of
+/// baking a broken colour transform before WB.
+fn well_conditioned_ir(matrix: &Mat3) -> bool {
+    let row_sums = matrix.apply([1.0, 1.0, 1.0]);
+    let min_rs = row_sums.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_rs = row_sums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if !(min_rs > 0.45 && max_rs < 2.2 && max_rs / min_rs <= 2.2) {
+        return false;
+    }
+    let det = matrix.determinant();
+    let Some(inv) = matrix.inverse() else {
+        return false;
+    };
+    let norm = |m: &Mat3| m.0.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max);
+    let cond = norm(matrix) * norm(&inv);
+    det.is_finite() && det > 0.05 && cond.is_finite() && cond <= 12.0
+}
+
 /// How many times a row's own weight must exceed any positive weight of another channel's input
 /// ([`plausible_matrix`]). Measured on blue rows: the refused fits have 0.87 (#3973's refit,
 /// `[2.97, −4.50, 2.57]`), 1.15 (its fit on all pixels, `[2.07, −3.37, 2.38]`) and 0.88 (#3452,
@@ -272,11 +292,15 @@ pub(super) fn fit_matrix(pairs: &[([f64; 3], [f64; 3])], keep_grey: bool) -> Opt
     }
     let tint = neutral_tint(&matrix);
     if !sane || !keep_grey || tint <= MAX_NEUTRAL_TINT {
-        return (sane && plausible_matrix(&matrix)).then_some(matrix);
+        return (sane && plausible_matrix(&matrix) && well_conditioned_ir(&matrix)).then_some(matrix);
     }
     let anchored = ANCHOR_SHARES.iter().find_map(|&share| {
         let candidate = solve_matrix(&gram, &cross, regularization, share * trace / 3.0)?;
-        (sane_matrix(&candidate) && plausible_matrix(&candidate) && neutral_tint(&candidate) <= MAX_NEUTRAL_TINT).then_some((candidate, share))
+        (sane_matrix(&candidate)
+            && plausible_matrix(&candidate)
+            && well_conditioned_ir(&candidate)
+            && neutral_tint(&candidate) <= MAX_NEUTRAL_TINT)
+            .then_some((candidate, share))
     });
     if lightcraft_pipeline::profiling() {
         match &anchored {

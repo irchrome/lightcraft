@@ -199,25 +199,103 @@ pub struct FeedForward {
     layers: Vec<Linear>,
     proj_out: Linear,
     sigmoid: bool,
+    gelu: bool,
 }
 
 impl FeedForward {
     pub fn new(input: usize, hidden: usize, output: usize, n: usize, sigmoid: bool, vb: VarBuilder) -> Result<Self> {
+        Self::with_act(input, hidden, output, n, sigmoid, false, vb)
+    }
+
+    pub fn new_gelu(input: usize, hidden: usize, output: usize, n: usize, sigmoid: bool, vb: VarBuilder) -> Result<Self> {
+        Self::with_act(input, hidden, output, n, sigmoid, true, vb)
+    }
+
+    fn with_act(input: usize, hidden: usize, output: usize, n: usize, sigmoid: bool, gelu: bool, vb: VarBuilder) -> Result<Self> {
         let mut layers = Vec::new();
         for i in 0..n.saturating_sub(2) {
             layers.push(linear(hidden, hidden, vb.pp(format!("layers.{i}")))?);
         }
-        Ok(Self { proj_in: linear(input, hidden, vb.pp("proj_in"))?, layers, proj_out: linear(hidden, output, vb.pp("proj_out"))?, sigmoid })
+        Ok(Self { proj_in: linear(input, hidden, vb.pp("proj_in"))?, layers, proj_out: linear(hidden, output, vb.pp("proj_out"))?, sigmoid, gelu })
+    }
+
+    fn act(&self, x: &Tensor) -> Result<Tensor> {
+        Ok(if self.gelu { x.gelu_erf()? } else { x.relu()? })
     }
 
     pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        let mut x = self.proj_in.forward(x)?.relu()?;
+        let mut x = self.act(&self.proj_in.forward(x)?)?;
         for l in &self.layers {
-            x = l.forward(&x)?.relu()?;
+            x = self.act(&l.forward(&x)?)?;
         }
         let x = self.proj_out.forward(&x)?;
         Ok(if self.sigmoid { candle_nn::ops::sigmoid(&x)? } else { x })
     }
+}
+
+/// CLIP's `quick_gelu(x) = x * sigmoid(1.702 * x)`.
+pub fn quick_gelu(x: &Tensor) -> Result<Tensor> {
+    Ok((x * candle_nn::ops::sigmoid(&(x * 1.702)?)?)?)
+}
+
+/// Keys bicubic kernel (`a = -0.75`) used by PyTorch `interpolate(..., mode="bicubic", align_corners=False)`.
+fn cubic_weights(t: f64) -> [f64; 4] {
+    const A: f64 = -0.75;
+    let c1 = |s: f64| ((A + 2.0) * s - (A + 3.0)) * s * s + 1.0;
+    let c2 = |s: f64| (((A * s - 5.0 * A) * s + 8.0 * A) * s) - 4.0 * A;
+    [c2(1.0 + t), c1(t), c1(1.0 - t), c2(2.0 - t)]
+}
+
+/// Resize an `[channels, sh, sw]` NCHW buffer to `[channels, dh, dw]` using PyTorch's
+/// `bicubic` (`align_corners = false`, `antialias = false`) interpolation.
+pub fn bicubic_resize_nchw(src: &[f32], channels: usize, sh: usize, sw: usize, dh: usize, dw: usize) -> Vec<f32> {
+    if sh == 0 || sw == 0 || dh == 0 || dw == 0 {
+        return Vec::new();
+    }
+    if sh == dh && sw == dw {
+        return src.to_vec();
+    }
+    let axis = |src_len: usize, dst_len: usize| -> Vec<([usize; 4], [f64; 4])> {
+        let scale = src_len as f64 / dst_len as f64;
+        (0..dst_len)
+            .map(|o| {
+                let real = (o as f64 + 0.5) * scale - 0.5;
+                let base = real.floor() as isize;
+                let t = real - base as f64;
+                let idx = [
+                    (base - 1).clamp(0, src_len as isize - 1) as usize,
+                    base.clamp(0, src_len as isize - 1) as usize,
+                    (base + 1).clamp(0, src_len as isize - 1) as usize,
+                    (base + 2).clamp(0, src_len as isize - 1) as usize,
+                ];
+                (idx, cubic_weights(t))
+            })
+            .collect()
+    };
+    let wx = axis(sw, dw);
+    let wy = axis(sh, dh);
+    let mut tmp = vec![0f64; channels * sh * dw];
+    let mut out = vec![0f32; channels * dh * dw];
+    for c in 0..channels {
+        let src_c = &src[c * sh * sw..(c + 1) * sh * sw];
+        let tmp_c = &mut tmp[c * sh * dw..(c + 1) * sh * dw];
+        for y in 0..sh {
+            let row = &src_c[y * sw..(y + 1) * sw];
+            for (ox, (ix, wt)) in wx.iter().enumerate() {
+                tmp_c[y * dw + ox] =
+                    f64::from(row[ix[0]]) * wt[0] + f64::from(row[ix[1]]) * wt[1] + f64::from(row[ix[2]]) * wt[2] + f64::from(row[ix[3]]) * wt[3];
+            }
+        }
+        let out_c = &mut out[c * dh * dw..(c + 1) * dh * dw];
+        for (oy, (iy, wt)) in wy.iter().enumerate() {
+            for ox in 0..dw {
+                let v =
+                    tmp_c[iy[0] * dw + ox] * wt[0] + tmp_c[iy[1] * dw + ox] * wt[1] + tmp_c[iy[2] * dw + ox] * wt[2] + tmp_c[iy[3] * dw + ox] * wt[3];
+                out_c[oy * dw + ox] = v as f32;
+            }
+        }
+    }
+    out
 }
 
 /// `nn.GroupNorm` followed by ReLU (the pixel decoder's), fused on the CPU.

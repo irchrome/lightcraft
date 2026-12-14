@@ -35,6 +35,7 @@ mod settings_hash;
 mod source;
 
 pub use cache::DenoiseIndex;
+pub(crate) use cache::chosen_lens;
 #[cfg(test)]
 pub(crate) use cache::rendered_budget;
 pub use quick::{QuickJob, QuickSource, content_key, lens_key, source_info};
@@ -88,6 +89,8 @@ pub struct MediaCache {
     pub denoise: DenoiseIndex,
     /// Imported camera profiles by id ([`crate::cmd::dcp_profiles`]), handed to the decoder of photos using them.
     pub camera_profiles: std::collections::HashMap<String, LoadedCameraProfile>,
+    /// Saved default debayer settings per camera model or serial (`debayer.setCameraDefault`).
+    pub camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
 }
 
 /// An imported camera profile ready for the decoder, with a fingerprint of its file: decoded sources and cached renders

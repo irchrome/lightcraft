@@ -651,7 +651,13 @@ pub(crate) fn reload_ops(
         // Copies share the source file but may have independently edited metadata. Repair only
         // recognizable legacy shutter values, not every missing field on the copy.
         let shutter_op = repair_legacy_shutter(&mut meta, &info.meta).then(|| Op::SetMeta { id: c.id, meta: Box::new(meta) });
-        let mut theirs: Vec<Op> = content.into_iter().chain(shutter_op).chain(lens).chain(as_shot_wb_op(c.id, c, info)).collect();
+        let mut theirs: Vec<Op> = content
+            .into_iter()
+            .chain(fill_missing_meta(c.id, c, info))
+            .chain(shutter_op)
+            .chain(lens)
+            .chain(as_shot_wb_op(c.id, c, info))
+            .collect();
         let has_changes = !theirs.is_empty();
         theirs.extend(stamp);
         if !theirs.is_empty() {

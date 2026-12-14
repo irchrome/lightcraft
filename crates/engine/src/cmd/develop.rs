@@ -344,16 +344,22 @@ pub fn specs() -> Vec<CommandSpec> {
                 let angle = vals.iter().any(|(k, _)| k == CROP_ANGLE);
                 let apply = |d: &mut DevelopSettings, info: &lightcraft_pipeline::SourceInfo, dims: (f64, f64)| {
                     let before = d.crop.geometry;
-                    if vals.iter().any(|(k, _)| k == "wb.temp" || k == "wb.tint") {
+                    let has_kelvin_wb = vals.iter().any(|(k, _)| k == "wb.temp" || k == "wb.tint");
+                    let has_ir_wb = vals.iter().any(|(k, _)| k == "wb.irTemp" || k == "wb.irTint");
+                    if has_kelvin_wb || has_ir_wb {
                         lightcraft_pipeline::local::normalize_wb(d, info);
-                        if d.wb.mode == WbMode::AsShot {
+                        if d.wb.mode == WbMode::AsShot || (has_ir_wb && !has_kelvin_wb) {
                             d.wb.temp = info.as_shot_temp;
                             d.wb.tint = info.as_shot_tint;
+                        }
+                        if has_kelvin_wb && !has_ir_wb {
+                            d.wb.ir_temp = 0.0;
+                            d.wb.ir_tint = 0.0;
                         }
                     }
                     for (k, v) in &vals {
                         controls::set(d, k, *v);
-                        if k == "wb.temp" || k == "wb.tint" {
+                        if k == "wb.temp" || k == "wb.tint" || k == "wb.irTemp" || k == "wb.irTint" {
                             d.wb.mode = WbMode::Custom;
                         }
                     }
@@ -396,6 +402,13 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.temp = info.as_shot_temp;
                         d.wb.tint = info.as_shot_tint;
                     }
+                    d.wb.ir_temp = 0.0;
+                    d.wb.ir_tint = 0.0;
+                    d.wb.mode = WbMode::Custom;
+                } else if c == "wb.irTemp" || c == "wb.irTint" {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    d.wb.temp = info.as_shot_temp;
+                    d.wb.tint = info.as_shot_tint;
                     d.wb.mode = WbMode::Custom;
                 }
                 let v = controls::get(d, &c).unwrap_or(spec.default);
@@ -486,7 +499,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Section",
             [],
             None,
-            "{section: profile|light|curve|color|mixer|grading|effects|vignette|grain|detail|optics|geometry}",
+            "{section: profile|debayer|monoFilm|light|curve|color|mixer|grading|effects|vignette|grain|detail|optics|geometry}",
             has_active,
             |s, p| {
                 let sec = section_param(p, "develop.resetSection")?;
@@ -766,8 +779,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 edit(s, "develop.wb", "White Balance", |d| {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
                     d.wb.mode = mode;
-                    d.wb.temp = t.clamp(2000.0, 50000.0);
+                    d.wb.temp = t.clamp(controls::WB_MIN_TEMP, 50000.0);
                     d.wb.tint = tint.clamp(-150.0, 150.0);
+                    if mode != WbMode::Custom {
+                        d.wb.ir_temp = 0.0;
+                        d.wb.ir_tint = 0.0;
+                    }
                     Ok(())
                 })?;
                 Ok(json!({"temp": t, "tint": tint}))
@@ -779,16 +796,45 @@ pub fn specs() -> Vec<CommandSpec> {
             let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad("develop.wbPick", e))?;
             let info = s.source_info(id);
             let d = s.develop_of(id).unwrap_or_default();
-            let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample_point(&src, &d, x, y));
-            let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
-            edit(s, "develop.wbPick", "White Balance", |d| {
-                lightcraft_pipeline::local::normalize_wb(d, &info);
-                d.wb.mode = WbMode::Custom;
-                d.wb.temp = t;
-                d.wb.tint = tint;
-                Ok(())
-            })?;
-            Ok(json!({"temp": t, "tint": tint}))
+            let use_ir_wb = info.raw && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
+            if use_ir_wb {
+                let sample = sample_point(&src, &d, x, y);
+                let target_sample = if d.section_enabled("channelMixer") && !d.channel_mixer.is_identity() {
+                    let rows = d.channel_mixer.rows().map(|r| r.map(|v| v.clamp(-200.0, 200.0) / 100.0));
+                    lightcraft_color::Mat3(rows)
+                        .inverse()
+                        .map(|mi| mi.apply([1.0, 1.0, 1.0]))
+                        .filter(|u| u.iter().all(|v| v.is_finite() && *v > 1e-6))
+                        .map(|u| [sample[0] / u[0] as f32, sample[1] / u[1] as f32, sample[2] / u[2] as f32])
+                        .unwrap_or(sample)
+                } else {
+                    sample
+                };
+                let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, target_sample);
+                edit(s, "develop.wbPick", "White Balance", |d| {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    d.wb.mode = WbMode::Custom;
+                    d.wb.temp = info.as_shot_temp;
+                    d.wb.tint = info.as_shot_tint;
+                    d.wb.ir_temp = ir_temp;
+                    d.wb.ir_tint = ir_tint;
+                    Ok(())
+                })?;
+                Ok(json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint}))
+            } else {
+                let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample_point(&src, &d, x, y));
+                let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
+                edit(s, "develop.wbPick", "White Balance", |d| {
+                    lightcraft_pipeline::local::normalize_wb(d, &info);
+                    d.wb.mode = WbMode::Custom;
+                    d.wb.temp = t;
+                    d.wb.tint = tint;
+                    d.wb.ir_temp = 0.0;
+                    d.wb.ir_tint = 0.0;
+                    Ok(())
+                })?;
+                Ok(json!({"temp": t, "tint": tint}))
+            }
         }),
         cmd!(
             "develop.mixerNeutralPick",
@@ -815,31 +861,34 @@ pub fn specs() -> Vec<CommandSpec> {
                 // region. The channel mixer itself keeps its own eye (below): `effective()` never
                 // resets it.
                 let sample = sample_point(&src, &d, x, y);
-                let c = lightcraft_pipeline::local::wb_matrix_for(&info, &d.effective()).map_or(sample, |m| {
-                    [
-                        m[0][0] * sample[0] + m[0][1] * sample[1] + m[0][2] * sample[2],
-                        m[1][0] * sample[0] + m[1][1] * sample[1] + m[1][2] * sample[2],
-                        m[2][0] * sample[0] + m[2][1] * sample[1] + m[2][2] * sample[2],
-                    ]
-                });
-                // The pick means the mixer, even with its section's eye off: instead of computing from
-                // the identity (nine values the render would never show), the same undo step switches
-                // the section on and the pick computes from the stored mixer — the one that will
-                // render once the section is on.
+                let c = lightcraft_pipeline::local::apply_white_balance_pixel(&info, &d.effective(), sample);
                 let section_off = !d.section_enabled("channelMixer");
-                let current = d.channel_mixer;
-                // the calibration the render will apply after the mixer (the pick keeps the mixer
-                // neutral through it: it is white-preserving), gated by its own section's eye; the
-                // spot comes out at its own brightness with no mix, through the calibration, so the
-                // result doesn't depend on the mix the pick starts from (testers of the PR: aiming
-                // for the mixed brightness blew infrared photos out). The calibration's shadow tint
-                // comes after the colour matrix and touches only dark tones; it is not modelled, so
-                // a dark spot with a shadow tint set may keep a little of it.
                 let calib = if d.section_enabled("calibration") {
                     lightcraft_pipeline::colorops::calibration_matrix(&d.calibration).map(|m| m.map(|r| r.map(f64::from)))
                 } else {
                     None
                 };
+                if let (Some(spec), Some(state)) = (lightcraft_pipeline::ir_swap::active_hub_ir_mix(&d), d.ir_mix.clone()) {
+                    let (new_base, base_scaled) = lightcraft_pipeline::colorops::mixer_neutral(&state.base, c.map(f64::from), calib)
+                        .map_err(|e| bad("develop.mixerNeutralPick", e))?;
+                    let (mixer, spec_darker) =
+                        lightcraft_pipeline::ir_swap::apply_srgb_matrix(spec.rows_unit, &new_base).map_err(|e| bad("develop.mixerNeutralPick", e))?;
+                    let total_scaled = base_scaled * 2f64.powf(-spec_darker);
+                    edit(s, "develop.mixerNeutralPick", "Channel Mixer Neutral", |d| {
+                        if section_off {
+                            d.set_section_enabled("channelMixer", true);
+                        }
+                        d.channel_mixer = mixer;
+                        d.ir_mix = Some(lightcraft_develop::IrMixState { base: new_base, mix: state.mix, foliage: state.foliage });
+                        Ok(())
+                    })?;
+                    return Ok(json!({
+                        "scaled": total_scaled,
+                        "darker": if total_scaled < 1.0 { -total_scaled.log2() } else { 0.0 },
+                        "mixer": mixer,
+                    }));
+                }
+                let current = d.channel_mixer;
                 let (mixer, scaled) = lightcraft_pipeline::colorops::mixer_neutral(&current, c.map(f64::from), calib)
                     .map_err(|e| bad("develop.mixerNeutralPick", e))?;
                 // A mixer scaled down to fit the ±200 % sliders is a gain lost: the photo comes out
@@ -907,9 +956,20 @@ pub fn specs() -> Vec<CommandSpec> {
             if s.lut_profiles.iter().any(|x| x.id == id) && lightcraft_pipeline::lut::get(&id).is_none() {
                 return Err(bad("develop.profile", format!("LUT profile `{id}` can't be used: its file is missing or damaged")));
             }
+            crate::ir_profiles::refuse_unfit(s, "develop.profile", &id, active(s, "develop.profile")?)?;
             edit(s, "develop.profile", "Profile", |d| {
+                let old_id = d.profile.id.clone();
+                let changed = old_id != id;
                 d.profile.id = id.clone();
                 d.profile.amount = f64_or(p, "amount", d.profile.amount).clamp(0.0, 200.0);
+                if changed {
+                    crate::cmd::ir::reset_swap_on_profile_change(d);
+                    if crate::cmd::dcp_profiles::is_dcp_id(&old_id) != crate::cmd::dcp_profiles::is_dcp_id(&id) {
+                        d.wb.mode = WbMode::AsShot;
+                        d.wb.ir_temp = 0.0;
+                        d.wb.ir_tint = 0.0;
+                    }
+                }
                 Ok(())
             })?;
             s.note_profile_used(&id);

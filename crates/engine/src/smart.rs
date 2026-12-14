@@ -116,6 +116,8 @@ struct SmartFacts {
     legacy_relative_wb: bool,
     lens: Option<lightcraft_develop::EmbeddedLens>,
     camera_color: Option<lightcraft_pipeline::CameraColor>,
+    #[serde(default)]
+    develop_matrix: Option<lightcraft_color::Mat3>,
     local_tone: Option<lightcraft_pipeline::local_tone::LocalTone>,
     /// Apple ProRAW's profile curve for Lightroom's tone chain (absent before version 4: such a
     /// proxy renders ProRAW on the camera-curve path, retaining V16 behavior).
@@ -252,6 +254,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             legacy_relative_wb: i.legacy_relative_wb,
             lens: i.lens,
             camera_color: i.camera_color.as_deref().cloned(),
+            develop_matrix: i.develop_matrix,
             local_tone: i.local_tone.as_deref().cloned(),
             proraw: i.proraw.as_deref().cloned(),
             mattes: matte_list,
@@ -301,11 +304,14 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         legacy_relative_wb: f.legacy_relative_wb,
         lens: f.lens,
         camera_color: f.camera_color.map(Arc::new),
+        develop_matrix: f.develop_matrix,
         camera_tone: tone,
+        profile_look: None,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
         local_tone: f.local_tone.map(Arc::new),
         proraw: f.proraw.map(Arc::new),
         native_long: None,
+        ..Default::default()
     });
     Ok((img, tone, info))
 }
@@ -679,6 +685,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         camera_profile: None,
         outliers: false,
         lens: None,
+        debayer: Default::default(),
         from_proxy: true,
         reduced: false,
     })

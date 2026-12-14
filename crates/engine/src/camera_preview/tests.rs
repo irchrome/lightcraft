@@ -4651,3 +4651,58 @@ fn camera_vignetting_amount_follows_a_cr3_proxys_framing() {
         }
     }
 }
+
+/// Fork (irchrome/lightcraft): infrared raws with custom in-camera IR WB (low B/G for IR Chrome,
+/// low R/G for 590/720 nm, or off-locus tint) skip per-photo JPEG look fitting so `starting_colour`
+/// uses clean spectral camera matrices, while normal visible-light and synthetic uniform raws keep
+/// JPEG fitting unchanged.
+#[test]
+fn extreme_ir_wb_skips_jpeg_look_fit_while_normal_daylight_keeps_it() {
+    // Nikon Z f IR Chrome preset WB (B/G < 0.85, spectral temp 50000 K)
+    let mut zf_chrome = raw_of(RawFormat::Nef, "NIKON CORPORATION", "NIKON Z f", Default::default());
+    zf_chrome.wb_multipliers = Some([2.40, 1.0, 0.65]);
+    assert!(is_extreme_ir_wb(&zf_chrome));
+
+    // 590/720 nm custom grass WB (R/G < 0.85)
+    let mut zf_590 = raw_of(RawFormat::Nef, "NIKON CORPORATION", "NIKON Z f", Default::default());
+    zf_590.wb_multipliers = Some([0.55, 1.0, 1.90]);
+    assert!(is_extreme_ir_wb(&zf_590));
+
+    // Off-locus custom IR preset (extreme negative tint on measured camera)
+    let mut zf_off_locus = raw_of(RawFormat::Nef, "NIKON CORPORATION", "NIKON Z f", Default::default());
+    zf_off_locus.wb_multipliers = Some([1.072, 1.0, 1.180]);
+    assert!(is_extreme_ir_wb(&zf_off_locus));
+
+    // Normal visible-light daylight WB on Nikon Z f keeps JPEG fitting
+    let mut zf_daylight = raw_of(RawFormat::Nef, "NIKON CORPORATION", "NIKON Z f", Default::default());
+    zf_daylight.wb_multipliers = Some([2.0, 1.0, 1.5]);
+    assert!(!is_extreme_ir_wb(&zf_daylight));
+
+    // Synthetic uniform multipliers `[1, 1, 1]` keep JPEG fitting
+    let mut synth = raw_of(RawFormat::Arw, "SONY", "ILCE-7M4", Default::default());
+    synth.wb_multipliers = Some([1.0, 1.0, 1.0]);
+    assert!(!is_extreme_ir_wb(&synth));
+}
+
+/// Fork (irchrome/lightcraft): `fit_matrix` rejects strongly non-neutral / ill-conditioned matrices
+/// (such as narrowband 590 nm JPEGs that collapse the blue channel and push red row sum past 3×),
+/// while accepting normal well-conditioned visible-light colour transforms.
+#[test]
+fn fit_matrix_rejects_degenerate_ir_channel_collapse() {
+    let degenerate = Mat3([[0.96, 0.16, 2.21], [0.01, 0.94, -0.78], [0.07, -0.004, 0.10]]);
+    let mut bad_pairs = Vec::new();
+    for i in 0..300 {
+        let x = [0.2 + (i % 7) as f64 * 0.08, 0.25 + (i % 11) as f64 * 0.05, 0.15 + (i % 5) as f64 * 0.09];
+        let y = degenerate.apply(x).map(|v| v.max(0.01));
+        bad_pairs.push((x, y));
+    }
+    assert!(fit_matrix(&bad_pairs, false).is_none(), "collapsed-channel matrix must be rejected");
+
+    let sane = Mat3([[1.8, -0.4, -0.1], [-0.2, 1.5, -0.1], [-0.05, -0.3, 1.7]]);
+    let mut good_pairs = Vec::new();
+    for i in 0..300 {
+        let x = [0.2 + (i % 7) as f64 * 0.08, 0.25 + (i % 11) as f64 * 0.05, 0.15 + (i % 5) as f64 * 0.09];
+        good_pairs.push((x, sane.apply(x)));
+    }
+    assert!(fit_matrix(&good_pairs, false).is_some(), "normal colour matrix must be accepted");
+}

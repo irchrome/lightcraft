@@ -48,7 +48,7 @@ fn three_raws() -> (Session, [PhotoId; 3]) {
     raw_as_shot(&mut s, b, 3300.0, -12.0, false, 1.4);
     raw_as_shot(&mut s, c, 6100.0, 8.0, true, 0.7);
     let mut d = (*s.develop_of(c).unwrap()).clone();
-    d.wb = WhiteBalance { mode: WbMode::Custom, temp: 7000.0, tint: 0.0, scale: WbScale::Legacy };
+    d.wb = WhiteBalance { mode: WbMode::Custom, temp: 7000.0, tint: 0.0, scale: WbScale::Legacy, ..Default::default() };
     s.catalog.apply(lightcraft_catalog::Op::SetDevelop { id: c, settings: std::sync::Arc::new(d), label: "x".into(), edited: None }).unwrap();
     s.execute("library.select", &json!({"ids": [a.0, b.0, c.0], "active": a.0})).unwrap();
     s.execute("develop.autoSync", &json!({"on": true})).unwrap();

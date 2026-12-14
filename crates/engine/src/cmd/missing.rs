@@ -129,22 +129,19 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     // its size, dimensions and preview-only state follow it
     let mut ops = vec![relink_op(id, &abs)];
     let probed = if s.media.file_probe.is_some() { crate::import::probe_paths(s, std::slice::from_ref(&abs)).pop() } else { None };
-    let (content, confirmed) = match (probed, s.catalog.photo(id)) {
-        (Some(Ok(info)), Some(ph)) => {
-            let same = info.content_hash.is_some() && !crate::cmd::convert::file_changed(ph, &info);
-            (crate::cmd::convert::content_op(id, ph, info), same)
-        }
-        _ => (None, false),
-    };
-    // a lens lookup remembered against the old file ([`lightcraft_catalog::Photo::lens_checked`]) says
-    // nothing about the replacement: a later sweep reads it. Only a successful probe that finds the same
-    // content hash (the usual moved-file relink) keeps the stamp; a replacement that could not be read, or
-    // whose content is unknown, has not been shown to match, so its stamp goes too. The photos that refer to
-    // the same file (the original and its copies) were looked up against it as one, so theirs go with it.
-    if !confirmed {
-        ops.extend(crate::cmd::convert::clear_lens_stamps(&s.catalog, [id]));
+    let mut confirmed = false;
+    if let (Some(Ok(info)), Some(ph)) = (probed, s.catalog.photo(id)) {
+        confirmed = info.content_hash.is_some() && !crate::cmd::convert::file_changed(ph, &info);
+        let mut changed = Vec::new();
+        crate::cmd::convert::reload_ops(&s.catalog, id, &info, &mut ops, &mut changed);
     }
-    ops.extend(content);
+    if !confirmed {
+        for op in crate::cmd::convert::clear_lens_stamps(&s.catalog, [id]) {
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        }
+    }
     let op = match <[Op; 1]>::try_from(ops) {
         Ok([op]) => op,
         Err(ops) => Op::Batch { ops },

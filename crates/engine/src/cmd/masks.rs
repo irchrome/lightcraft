@@ -86,6 +86,8 @@ enum Later {
     Clicks(Vec<Point>, Vec<Point>),
     /// Background mode: the Describe selection is computed first; the mask is added when found.
     Text(String),
+    /// Background mode: Subject / Sky / Background computed via AI before adding the mask/component.
+    Auto(crate::segment::AutoKind),
 }
 
 /// Compute the segmentation of a new AI shape (Object with clicks, Prompt) — or, in background
@@ -126,6 +128,25 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
         MaskShape::Prompt { text, seg, .. } => {
             let found = segment(s, |s| s.segment_text(id, text))?;
             *seg = Some(found.ok_or_else(|| ai_err(format!("nothing matching “{text}” was found in this photo")))?);
+        }
+        MaskShape::Subject | MaskShape::Sky | MaskShape::Background if s.segmenter.installed() || s.segmenter.remote_endpoint().is_some() => {
+            let auto = match shape {
+                MaskShape::Subject => crate::segment::AutoKind::Subject,
+                MaskShape::Sky => crate::segment::AutoKind::Sky,
+                MaskShape::Background => crate::segment::AutoKind::Background,
+                _ => return Ok(Later::Nothing),
+            };
+            if background {
+                s.segmenter.require_model()?;
+                return Ok(Later::Auto(auto));
+            }
+            let found = segment(s, |s| s.segment_auto(id, auto))?;
+            let missing_msg = match auto {
+                crate::segment::AutoKind::Sky => "no sky was found in this photo",
+                crate::segment::AutoKind::Subject | crate::segment::AutoKind::Background => "no subject was found in this photo",
+            };
+            let seg = found.ok_or_else(|| ai_err(missing_msg))?;
+            *shape = MaskShape::Prompt { text: auto.prompt_text().to_string(), seg: Some(seg), detail: vec![], edge: 0.0 };
         }
         _ => {}
     }
@@ -268,6 +289,20 @@ pub fn specs() -> Vec<CommandSpec> {
                     segment(s, |s| s.segment_text_later(id, None, "add", name, text))?;
                     return Ok(json!({"pending": true}));
                 }
+                if let Later::Auto(auto) = later {
+                    let id = s.active().ok_or_else(|| bad("mask.add", "no active photo"))?;
+                    segment(s, |s| s.segment_auto_later(id, None, "add", name, auto))?;
+                    return Ok(json!({"pending": true}));
+                }
+                let mut comp_name = str_param(p, "componentName").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+                if comp_name.is_none() && matches!(&shape, MaskShape::Prompt { .. }) {
+                    comp_name = match kind.as_str() {
+                        "subject" => Some("Subject".into()),
+                        "sky" => Some("Sky".into()),
+                        "background" => Some("Background".into()),
+                        _ => None,
+                    };
+                }
                 let next = s.active().and_then(|id| s.develop_of(id)).map(|d| d.next_mask_id()).unwrap_or(1);
                 // the effect last applied to a mask of this kind
                 let adjust = super::mask_effects::new_mask_adjust(s, &kind);
@@ -275,7 +310,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     masks.push(Mask {
                         id: next,
                         name: name.unwrap_or_else(|| format!("Mask {next}")),
-                        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }],
+                        components: vec![MaskComponent { name: comp_name, op: MaskOp::Add, invert: false, shape }],
                         adjust,
                         ..Default::default()
                     });
@@ -309,10 +344,24 @@ pub fn specs() -> Vec<CommandSpec> {
                     segment(s, |s| s.segment_text_later(id, Some(mid), op, None, text))?;
                     return Ok(json!({"pending": true}));
                 }
+                if let Later::Auto(auto) = later {
+                    let op = p.get("op").and_then(Value::as_str).unwrap_or("add");
+                    segment(s, |s| s.segment_auto_later(id, Some(mid), op, None, auto))?;
+                    return Ok(json!({"pending": true}));
+                }
+                let mut comp_name = str_param(p, "componentName").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+                if comp_name.is_none() && matches!(&shape, MaskShape::Prompt { .. }) {
+                    comp_name = match kind.as_str() {
+                        "subject" => Some("Subject".into()),
+                        "sky" => Some("Sky".into()),
+                        "background" => Some("Background".into()),
+                        _ => None,
+                    };
+                }
                 let mut comp = 0;
                 let out = masks_edit(s, "mask.addComponent", "Edit Mask", |masks, _| {
                     let i = find(masks, mid, "mask.addComponent")?;
-                    masks[i].components.push(MaskComponent { name: None, op, invert: bool_or(p, "invert", false), shape });
+                    masks[i].components.push(MaskComponent { name: comp_name, op, invert: bool_or(p, "invert", false), shape });
                     comp = masks[i].components.len() - 1;
                     Ok(())
                 })?;
@@ -590,6 +639,7 @@ pub fn specs() -> Vec<CommandSpec> {
             super::always,
             |s, _| {
                 let g = &s.segmenter;
+                let (license, license_url, size_bytes) = g.active_license();
                 Ok(json!({
                     "available": crate::segment::Segmenter::AVAILABLE,
                     "installed": g.installed(),
@@ -600,9 +650,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     "analyzing": g.analyzing(),
                     "runOn": g.run_on().name(),
                     "backend": g.backend(),
-                    "sizeBytes": crate::segment::MODEL_BYTES,
-                    "license": crate::segment::LICENSE_NAME,
-                    "licenseUrl": crate::segment::LICENSE_URL,
+                    "sizeBytes": size_bytes,
+                    "license": license,
+                    "licenseUrl": license_url,
                     "mirrors": g.mirrors().len(),
                     "download": g.download_status(),
                 }))
@@ -634,13 +684,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let c = "segment.model.download";
                 if p.get("acknowledged").and_then(Value::as_bool) != Some(true) {
+                    let (license, license_url, size_bytes) = s.segmenter.active_license();
+                    let label = if s.segmenter.uses_open_stack() { "AI mask models (SAM 2.1 + BEN2 + EoMT + OWLv2)" } else { "SAM 3 model" };
                     return Err(bad(
                         c,
                         format!(
-                            "the SAM 3 model is a {:.1} GB download under Meta's {} ({}): pass `acknowledged: true` once the user has agreed to download it",
-                            crate::segment::MODEL_BYTES as f64 / 1e9,
-                            crate::segment::LICENSE_NAME,
-                            crate::segment::LICENSE_URL
+                            "the {label} is a {:.1} GB download under {license} ({license_url}): pass `acknowledged: true` once the user has agreed to download it",
+                            size_bytes as f64 / 1e9,
                         ),
                     ));
                 }

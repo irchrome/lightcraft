@@ -51,6 +51,9 @@ pub mod fonts;
 pub mod guard;
 pub mod import;
 mod import_move;
+mod ir_lightroom_meta;
+pub mod ir_profiles;
+pub use lightcraft_raw::HAS_NIKON_HE;
 pub mod lens_profiles;
 pub mod lensfun_download;
 pub mod library;
@@ -67,6 +70,7 @@ pub mod media;
 pub mod memory;
 pub mod merge;
 mod model_download;
+pub mod mono_presets;
 pub mod open_path;
 pub mod originals;
 mod pdf;
@@ -1592,6 +1596,7 @@ impl Session {
     pub fn develop_op(&self, id: PhotoId, settings: DevelopSettings, label: &str) -> Option<Op> {
         self.catalog.photo(id)?;
         let mut settings = settings;
+        ir_profiles::keep_own_camera_profile(self, id, label, &mut settings);
         self.pin_denoiser(id, &mut settings);
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:
         // masks this edit kept, under the photo's settings before it (a geometry edit then moves
