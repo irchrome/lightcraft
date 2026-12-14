@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
 // Generate visually distinct macOS .icns and 512x512 Dock PNG icons for LightCraft IR
-// side-by-side test builds (`sam`, `super-blue`, `irchrome`, `mono`, `dev`) from the
+// side-by-side builds (`alpha`, `sam`, `super-blue`, `irchrome`, `mono`, `dev`) from the
 // fork's clean-room `assets/app-icon/lightcraft-ir-1024.png` artwork.
 //
 // Usage:
@@ -22,6 +22,15 @@ struct FlavorSpec {
 
 func specFor(_ flavor: String) -> FlavorSpec {
     switch flavor.lowercased() {
+    case "alpha", "0.23-alpha", "0.23.0-ir.1-alpha.1":
+        return FlavorSpec(
+            badge: "0.23\u{03B1}",
+            rgbGain: (1.22, 0.96, 0.56),
+            contrast: 1.08,
+            monochrome: false,
+            borderRGB: (0.961, 0.620, 0.043),   // Amber #F59E0B
+            pillFillRGB: (0.471, 0.208, 0.059)  // Deep Amber #78350F
+        )
     case "sam", "sam2", "sam3":
         return FlavorSpec(
             badge: "SAM",
