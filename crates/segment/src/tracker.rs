@@ -9,7 +9,6 @@ use candle_core::{DType, Device, IndexOp, Module, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig, LayerNorm, VarBuilder};
 
 use crate::nn::{Attention, FeedForward, TORCH_LN_EPS, ln, ln_channels};
-use crate::vit::{GRID, IMAGE};
 use crate::{Result, nn::to_vec};
 
 const HIDDEN: usize = 256;
@@ -98,6 +97,7 @@ impl TwoWayBlock {
 
 pub struct Tracker {
     device: Device,
+    image_size: usize,
     point_pe: Fourier,
     image_pe: Tensor,
     point_embed: Tensor,
@@ -121,21 +121,37 @@ fn read_vec(vb: &VarBuilder, shape: (usize, usize), name: &str) -> Result<Vec<f3
     to_vec(&vb.get(shape, name)?)
 }
 
+/// How [`Tracker::predict_prompt`] selects among SAM's 4 mask tokens (`0` single, `1..4` subpart/part/whole).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickMode {
+    /// Single-mask token `0` with SAM 2's ±0.05 stability fallback to `BestMulti`.
+    Single,
+    /// Best predicted IoU among multimask tokens `1..4`.
+    BestMulti,
+    /// Prefer the whole-object mask among tokens `1..4` whose IoU is close to the best and covers ≤ 40% of the frame.
+    WholeObject,
+}
+
 impl Tracker {
-    /// `vb` at `tracker_model`.
+    /// `vb` at `tracker_model` (SAM 3 defaults: `1008 × 1008`, `72 × 72`).
     pub fn new(vb: VarBuilder) -> Result<Self> {
+        Self::with_dims(vb, crate::vit::IMAGE, crate::vit::GRID)
+    }
+
+    /// Load a SAM 2 / SAM 3 tracker head for a given `(image_size, grid)` input geometry.
+    pub fn with_dims(vb: VarBuilder, image_size: usize, grid: usize) -> Result<Self> {
         let device = vb.device().clone();
         let pe = vb.pp("prompt_encoder");
         let md = vb.pp("mask_decoder");
         let image_fourier = Fourier { pe: read_vec(&vb, (2, HIDDEN / 2), "shared_image_embedding.positional_embedding")? };
-        // image-wide positional embedding: pixel centres of the 72 × 72 grid
-        let mut grid = Vec::with_capacity(GRID * GRID * HIDDEN);
-        for r in 0..GRID {
-            for c in 0..GRID {
-                grid.extend(image_fourier.encode((c as f32 + 0.5) / GRID as f32, (r as f32 + 0.5) / GRID as f32));
+        // image-wide positional embedding: pixel centres of the `grid × grid` feature map
+        let mut grid_pe = Vec::with_capacity(grid * grid * HIDDEN);
+        for r in 0..grid {
+            for c in 0..grid {
+                grid_pe.extend(image_fourier.encode((c as f32 + 0.5) / grid as f32, (r as f32 + 0.5) / grid as f32));
             }
         }
-        let image_pe = Tensor::from_vec(grid, (1, GRID * GRID, HIDDEN), &device)?;
+        let image_pe = Tensor::from_vec(grid_pe, (1, grid * grid, HIDDEN), &device)?;
         let t = md.pp("transformer");
         let mut blocks = Vec::new();
         for i in 0..2 {
@@ -163,6 +179,7 @@ impl Tracker {
         let up = ConvTranspose2dConfig { stride: 2, ..Default::default() };
         let one = Conv2dConfig::default();
         Ok(Self {
+            image_size,
             point_pe: Fourier { pe: read_vec(&pe, (2, HIDDEN / 2), "shared_embedding.positional_embedding")? },
             image_pe,
             point_embed: pe.get((4, HIDDEN), "point_embed.weight")?.to_device(&Device::Cpu)?,
@@ -192,26 +209,40 @@ impl Tracker {
         Ok(Features { image: l2.clone(), s0: self.conv_s0.forward(l0)?, s1: self.conv_s1.forward(l1)? })
     }
 
-    /// Sparse prompt embeddings `[1, n + 1, 256]` (a padding point closes the list).
-    fn embed_clicks(&self, clicks: &[Click]) -> Result<Tensor> {
+    /// Sparse prompt embeddings (`points`, optional `[x0, y0, x1, y1]` normalized box, and a trailing
+    /// `not_a_point` padding token, matching Hugging Face `Sam2PromptEncoder`).
+    fn embed_prompts(&self, clicks: &[Click], box_xyxy: Option<[f32; 4]>) -> Result<Tensor> {
         let point_embed = to_vec(&self.point_embed)?;
         let not_a_point = to_vec(&self.not_a_point)?;
-        let mut rows = Vec::with_capacity((clicks.len() + 1) * HIDDEN);
-        for c in clicks {
-            // the reference shifts pixel coordinates (in the 1008² input) by half a pixel
-            let (x, y) = ((c.x * IMAGE as f32 + 0.5) / IMAGE as f32, (c.y * IMAGE as f32 + 0.5) / IMAGE as f32);
+        let n_tokens = clicks.len() + if box_xyxy.is_some() { 2 } else { 0 } + 1;
+        let mut rows = Vec::with_capacity(n_tokens * HIDDEN);
+        let img = self.image_size as f32;
+        let encode_corner = |rows: &mut Vec<f32>, nx: f32, ny: f32, embed_row: usize| {
+            // the reference shifts pixel coordinates (in the input square) by half a pixel
+            let (x, y) = ((nx * img + 0.5) / img, (ny * img + 0.5) / img);
             let e = self.point_pe.encode(x, y);
-            let label = usize::from(c.positive);
-            rows.extend(e.iter().enumerate().map(|(i, v)| v + point_embed.get(label * HIDDEN + i).copied().unwrap_or(0.0)));
+            rows.extend(e.iter().enumerate().map(|(i, v)| v + point_embed.get(embed_row * HIDDEN + i).copied().unwrap_or(0.0)));
+        };
+        for c in clicks {
+            encode_corner(&mut rows, c.x, c.y, usize::from(c.positive));
+        }
+        if let Some([x0, y0, x1, y1]) = box_xyxy {
+            encode_corner(&mut rows, x0, y0, 2);
+            encode_corner(&mut rows, x1, y1, 3);
         }
         rows.extend_from_slice(&not_a_point);
-        Ok(Tensor::from_vec(rows, (1, clicks.len() + 1, HIDDEN), &self.device)?)
+        Ok(Tensor::from_vec(rows, (1, n_tokens, HIDDEN), &self.device)?)
     }
 
     /// Predict masks for `clicks`. `multimask`: the three alternatives (best by predicted IoU is
     /// returned), else the single-mask output with SAM 2's stability fallback.
     pub fn predict(&self, f: &Features, clicks: &[Click], multimask: bool) -> Result<Prediction> {
-        let sparse = self.embed_clicks(clicks)?;
+        self.predict_prompt(f, clicks, None, if multimask { PickMode::BestMulti } else { PickMode::Single })
+    }
+
+    /// Predict masks for optional `clicks` and optional normalized `[x0, y0, x1, y1]` `box_xyxy`.
+    pub fn predict_prompt(&self, f: &Features, clicks: &[Click], box_xyxy: Option<[f32; 4]>, mode: PickMode) -> Result<Prediction> {
+        let sparse = self.embed_prompts(clicks, box_xyxy)?;
         let tokens = Tensor::cat(&[self.output_tokens.unsqueeze(0)?, sparse], 1)?; // [1, T, 256]
         let image = f.image.broadcast_add(&self.no_mask)?; // dense prompt: "no mask"
         let (b, c, h, w) = image.dims4()?;
@@ -227,7 +258,7 @@ impl Tracker {
         let image = k.transpose(1, 2)?.reshape((b, c, h, w))?;
         let up = (self.up1.forward(&image)? + &f.s1)?;
         let up = ln_channels(&up, &self.up_ln)?.gelu_erf()?;
-        let up = (self.up2.forward(&up)? + &f.s0)?.gelu_erf()?; // [1, 32, 288, 288]
+        let up = (self.up2.forward(&up)? + &f.s0)?.gelu_erf()?; // [1, 32, S, S]
         let (_, uc, uh, uw) = up.dims4()?;
         let hyper = (0..MASK_TOKENS)
             .map(|i| self.hyper.get(i).map_or(Err(crate::Error::Model("hypernetwork".into())), |m| m.forward(&q.i((.., 2 + i, ..))?)))
@@ -240,14 +271,35 @@ impl Tracker {
             Ok(Prediction { logits: to_vec(&masks.i((0, i))?)?, iou: iou.get(i).copied().unwrap_or(0.0), object_score })
         };
         let best_multi = || (1..MASK_TOKENS).max_by(|a, b| iou.get(*a).partial_cmp(&iou.get(*b)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(1);
-        if multimask {
-            return pick(best_multi());
+        match mode {
+            PickMode::BestMulti => pick(best_multi()),
+            PickMode::WholeObject => {
+                let best_i = best_multi();
+                let best_iou = iou.get(best_i).copied().unwrap_or(0.0);
+                let floor = (best_iou - 0.10).max(0.72);
+                let mut preds: Vec<(usize, Prediction, f32)> = Vec::with_capacity(MASK_TOKENS - 1);
+                for i in 1..MASK_TOKENS {
+                    let p = pick(i)?;
+                    let area = if p.logits.is_empty() { 0.0 } else { p.logits.iter().filter(|&&v| v > 0.0).count() as f32 / p.logits.len() as f32 };
+                    preds.push((i, p, area));
+                }
+                let chosen = preds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, p, area))| p.iou >= floor && *area <= 0.40 && *area > 0.0)
+                    .max_by(|(_, (_, _, a)), (_, (_, _, b))| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(best_i - 1);
+                Ok(preds.swap_remove(chosen).1)
+            }
+            PickMode::Single => {
+                // single-mask output unless it is unstable (area changes > 2 % when the threshold moves ±0.05)
+                let single = masks.i((0, 0))?;
+                let inter = single.gt(0.05)?.to_dtype(DType::F32)?.sum_all()?.to_scalar::<f32>()?;
+                let union = single.gt(-0.05)?.to_dtype(DType::F32)?.sum_all()?.to_scalar::<f32>()?;
+                let stability = if union > 0.0 { inter / union } else { 1.0 };
+                if stability >= 0.98 { pick(0) } else { pick(best_multi()) }
+            }
         }
-        // single-mask output unless it is unstable (area changes > 2 % when the threshold moves ±0.05)
-        let single = masks.i((0, 0))?;
-        let inter = single.gt(0.05)?.to_dtype(DType::F32)?.sum_all()?.to_scalar::<f32>()?;
-        let union = single.gt(-0.05)?.to_dtype(DType::F32)?.sum_all()?.to_scalar::<f32>()?;
-        let stability = if union > 0.0 { inter / union } else { 1.0 };
-        if stability >= 0.98 { pick(0) } else { pick(best_multi()) }
     }
 }

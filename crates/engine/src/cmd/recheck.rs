@@ -31,8 +31,18 @@ pub fn stale(s: &mut Session, all: bool) -> Vec<Stale> {
     let ids = s
         .catalog
         .photos()
-        .filter(|p| p.library_file().is_some() || (all && p.local && !p.deleted && p.format.eq_ignore_ascii_case("orf")))
-        .filter(|p| p.preview_only_stale() || (all && (p.preview_only.is_some() || p.format.eq_ignore_ascii_case("orf"))))
+        .filter(|p| {
+            p.library_file().is_some()
+                || (all && p.local && !p.deleted && (p.format.eq_ignore_ascii_case("orf") || p.format.eq_ignore_ascii_case("nef")))
+        })
+        .filter(|p| {
+            p.preview_only_stale()
+                || (p.kind == lightcraft_catalog::MediaKind::Raw
+                    && p.preview_only.is_none()
+                    && p.preview_checked.is_empty()
+                    && p.meta.camera.trim().is_empty())
+                || (all && (p.preview_only.is_some() || p.format.eq_ignore_ascii_case("orf") || p.format.eq_ignore_ascii_case("nef")))
+        })
         .map(|p| p.id)
         .collect();
     plan(s, ids)

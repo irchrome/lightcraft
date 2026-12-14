@@ -27,14 +27,54 @@ fn weights(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct NormSpec {
+    pad: [f32; 3],
+    mean: [f32; 3],
+    std: [f32; 3],
+}
+
 /// An 8-bit RGB image (`w × h`, row-major) stretched to `side × side`, scaled to −1..1 and laid
 /// out channel-first (`[3, side, side]`), as SAM 3's processor does.
 pub fn preprocess(rgb: &[u8], w: usize, h: usize, side: usize) -> Result<Vec<f32>> {
+    let spec = NormSpec { pad: [0.0; 3], mean: [0.5; 3], std: [0.5; 3] };
+    preprocess_norm(rgb, (w, h), (side, side), side, spec)
+}
+
+/// An 8-bit RGB image (`w × h`, row-major) stretched to `side × side`, ImageNet-normalized and
+/// laid out channel-first (`[3, side, side]`), as SAM 2.1 and BEN2 processors do.
+pub fn preprocess_imagenet(rgb: &[u8], w: usize, h: usize, side: usize) -> Result<Vec<f32>> {
+    let spec = NormSpec { pad: [0.0; 3], mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225] };
+    preprocess_norm(rgb, (w, h), (side, side), side, spec)
+}
+
+/// Resize `rgb` preserving aspect ratio so the longer edge equals `side`, normalize with `(mean, std)`,
+/// and bottom-right pad to `side × side` with `pad_rgb_unit` (e.g. `0.0` for EoMT, `0.5` for OWLv2).
+/// Returns `(chw_tensor_data, valid_w, valid_h)`.
+pub fn preprocess_padded(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    side: usize,
+    pad_rgb_unit: [f32; 3],
+    mean: [f32; 3],
+    std: [f32; 3],
+) -> Result<(Vec<f32>, usize, usize)> {
+    let long = w.max(h).max(1) as f64;
+    let sw = ((w as f64 * side as f64 / long).round() as usize).clamp(1, side);
+    let sh = ((h as f64 * side as f64 / long).round() as usize).clamp(1, side);
+    let spec = NormSpec { pad: pad_rgb_unit, mean, std };
+    let data = preprocess_norm(rgb, (w, h), (sw, sh), side, spec)?;
+    Ok((data, sw, sh))
+}
+
+fn preprocess_norm(rgb: &[u8], (w, h): (usize, usize), (dw, dh): (usize, usize), pad_side: usize, spec: NormSpec) -> Result<Vec<f32>> {
+    let (pad_rgb_unit, mean, std) = (spec.pad, spec.mean, spec.std);
     let n = w.checked_mul(h).and_then(|n| n.checked_mul(3)).ok_or_else(|| Error::Model("image too large".into()))?;
     if w == 0 || h == 0 || rgb.len() < n {
         return Err(Error::Model(format!("image buffer of {} bytes for {w} × {h}", rgb.len())));
     }
-    // The horizontal pass keeps every source row (h × side samples): for a strip far taller than
+    // The horizontal pass keeps every source row (h × dw samples): for a strip far taller than
     // it is wide that is many times the image itself, so such an image is resampled transposed
     // (its rows become columns) and the result transposed back.
     if h > w.saturating_mul(4) {
@@ -46,12 +86,14 @@ pub fn preprocess(rgb: &[u8], w: usize, h: usize, side: usize) -> Result<Vec<f32
                 }
             }
         }
-        let o = preprocess(&t, h, w, side)?;
+        let o = preprocess_norm(&t, (h, w), (dh, dw), pad_side, spec)?;
         let mut out = vec![0f32; o.len()];
         for c in 0..3 {
-            for oy in 0..side {
-                for ox in 0..side {
-                    if let (Some(d), Some(v)) = (out.get_mut((c * side + oy) * side + ox), o.get((c * side + ox) * side + oy)) {
+            let pad_v = (pad_rgb_unit[c] - mean[c]) / std[c];
+            out[c * pad_side * pad_side..(c + 1) * pad_side * pad_side].fill(pad_v);
+            for oy in 0..dh {
+                for ox in 0..dw {
+                    if let (Some(d), Some(v)) = (out.get_mut((c * pad_side + oy) * pad_side + ox), o.get((c * pad_side + ox) * pad_side + oy)) {
                         *d = *v;
                     }
                 }
@@ -59,9 +101,9 @@ pub fn preprocess(rgb: &[u8], w: usize, h: usize, side: usize) -> Result<Vec<f32
         }
         return Ok(out);
     }
-    let (wx, wy) = (weights(w, side), weights(h, side));
-    // horizontal pass: h rows × side columns × 3
-    let mut tmp = vec![0f32; h * side * 3];
+    let (wx, wy) = (weights(w, dw), weights(h, dh));
+    // horizontal pass: h rows × dw columns × 3
+    let mut tmp = vec![0f32; h * dw * 3];
     for y in 0..h {
         for (ox, (lo, ws)) in wx.iter().enumerate() {
             let mut acc = [0f32; 3];
@@ -71,26 +113,30 @@ pub fn preprocess(rgb: &[u8], w: usize, h: usize, side: usize) -> Result<Vec<f32
                     *a += wt * f32::from(rgb.get(i + c).copied().unwrap_or(0));
                 }
             }
-            if let Some(dst) = tmp.get_mut((y * side + ox) * 3..(y * side + ox) * 3 + 3) {
+            if let Some(dst) = tmp.get_mut((y * dw + ox) * 3..(y * dw + ox) * 3 + 3) {
                 dst.copy_from_slice(&acc);
             }
         }
     }
-    let mut out = vec![0f32; 3 * side * side];
+    let mut out = vec![0f32; 3 * pad_side * pad_side];
+    for c in 0..3 {
+        let pad_v = (pad_rgb_unit[c] - mean[c]) / std[c];
+        out[c * pad_side * pad_side..(c + 1) * pad_side * pad_side].fill(pad_v);
+    }
     for (oy, (lo, ws)) in wy.iter().enumerate() {
-        for ox in 0..side {
+        for ox in 0..dw {
             let mut acc = [0f32; 3];
             for (k, wt) in ws.iter().enumerate() {
-                let i = ((lo + k) * side + ox) * 3;
+                let i = ((lo + k) * dw + ox) * 3;
                 for (c, a) in acc.iter_mut().enumerate() {
                     *a += wt * tmp.get(i + c).copied().unwrap_or(0.0);
                 }
             }
             for (c, a) in acc.iter().enumerate() {
-                // Pillow rounds to 8 bits; then /255 and (x − 0.5) / 0.5
+                // Pillow rounds to 8 bits; then /255 and (x − mean) / std
                 let v = a.round().clamp(0.0, 255.0) / 255.0;
-                if let Some(d) = out.get_mut((c * side + oy) * side + ox) {
-                    *d = (v - 0.5) / 0.5;
+                if let Some(d) = out.get_mut((c * pad_side + oy) * pad_side + ox) {
+                    *d = (v - mean[c]) / std[c];
                 }
             }
         }

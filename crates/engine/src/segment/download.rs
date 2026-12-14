@@ -63,6 +63,13 @@ fn lock(m: &Mutex<Text>) -> std::sync::MutexGuard<'_, Text> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// One model's file list, mirrors, and target folder inside a multi-model download.
+pub struct Batch {
+    pub files: &'static [fetch::FileSpec<'static>],
+    pub mirrors: Vec<String>,
+    pub dir: PathBuf,
+}
+
 impl Downloader {
     pub fn status(&self) -> Status {
         let s = &self.shared;
@@ -103,13 +110,18 @@ impl Downloader {
     /// `name` (its ✕ cancels like [`Downloader::cancel`]). False when one is already running.
     pub fn start(
         &self,
-        files: &'static [fetch::FileSpec],
+        files: &'static [fetch::FileSpec<'static>],
         mirrors: Vec<String>,
         dir: PathBuf,
         opts: Options,
         activity: &Activity,
         name: &str,
     ) -> Result<bool, String> {
+        self.start_multi(vec![Batch { files, mirrors, dir }], opts, activity, name)
+    }
+
+    /// Download multiple model batches sequentially under one unified progress indicator.
+    pub fn start_multi(&self, batches: Vec<Batch>, opts: Options, activity: &Activity, name: &str) -> Result<bool, String> {
         let s = self.shared.clone();
         if s.running.swap(true, Ordering::SeqCst) {
             return Ok(false);
@@ -117,41 +129,51 @@ impl Downloader {
         s.cancel.store(false, Ordering::SeqCst);
         s.finished.store(false, Ordering::SeqCst);
         s.done.store(0, Ordering::SeqCst);
-        s.total.store(files.iter().filter_map(|f| f.size).sum(), Ordering::SeqCst);
+        let grand_total: u64 = batches.iter().flat_map(|b| b.files.iter()).filter_map(|f| f.size).sum();
+        s.total.store(grand_total, Ordering::SeqCst);
         // nothing else runs while `running` was false
         *lock(&s.text) = Text::default();
         *lock(&self.last) = Text::default();
         let task = activity.start("download", "Downloading model", Cancel::Flag(s.cancel.clone()));
         task.set_unit(Unit::Bytes);
         task.detail(name);
-        task.progress(0, s.total.load(Ordering::SeqCst));
+        task.progress(0, grand_total);
         let guard = Running(s.clone());
         let spawned = std::thread::Builder::new().name("sam3-download".into()).spawn(move || {
             let s = guard.0.clone();
             let mut last_file = String::new();
-            let mut on_progress = |p: &Progress| {
-                s.done.store(p.done, Ordering::SeqCst);
-                s.total.store(p.total, Ordering::SeqCst);
-                task.progress(p.done, p.total);
-                if p.file != last_file {
-                    last_file.clone_from(&p.file);
-                    lock(&s.text).file.clone_from(&p.file);
+            let mut completed_before = 0u64;
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), fetch::DownloadError> {
+                for batch in &batches {
+                    let batch_total: u64 = batch.files.iter().filter_map(|f| f.size).sum();
+                    let mut on_progress = |p: &Progress| {
+                        let done = completed_before.saturating_add(p.done);
+                        let total = grand_total.max(completed_before.saturating_add(p.total));
+                        s.done.store(done, Ordering::SeqCst);
+                        s.total.store(total, Ordering::SeqCst);
+                        task.progress(done, total);
+                        if p.file != last_file {
+                            last_file.clone_from(&p.file);
+                            lock(&s.text).file.clone_from(&p.file);
+                        }
+                    };
+                    fetch::download(batch.files, &batch.mirrors, &batch.dir, &opts, &s.cancel, &mut on_progress)?;
+                    completed_before = completed_before.saturating_add(batch_total);
                 }
-            };
-            let r =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch::download(files, &mirrors, &dir, &opts, &s.cancel, &mut on_progress)));
+                Ok(())
+            }));
             let cancelled = matches!(r, Ok(Err(fetch::DownloadError::Cancelled)));
             let error = match r {
                 Ok(Ok(())) => {
                     s.finished.store(true, Ordering::SeqCst);
-                    log::info!("SAM 3 model downloaded to {}", dir.display());
+                    log::info!("AI mask model download finished");
                     None
                 }
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(_) => Some("the download failed unexpectedly".to_string()),
             };
             if let Some(e) = &error {
-                log::warn!("SAM 3 download: {e}");
+                log::warn!("AI mask download: {e}");
             }
             let mut text = lock(&s.text);
             text.cancelled = cancelled;

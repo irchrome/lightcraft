@@ -168,6 +168,13 @@ impl crate::Session {
         } else {
             (self.media.source_ref(&p, level), self.media.denoise_salt(id, &settings))
         };
+        let info = if before {
+            let mut q = (*p).clone();
+            q.develop = settings.clone();
+            self.header_source_info(&q)
+        } else {
+            self.header_source_info(&p)
+        };
         let request = RenderRequest { apply_crop, ..RenderRequest::fit(max_w, max_h) };
         // the photo id is part of the key: two photos with the same settings and size must not
         // share a result (a view slot showing photo A would otherwise look current for photo B)
@@ -183,6 +190,7 @@ impl crate::Session {
         let ai_defringe = if before { None } else { self.aidefringe_for_render(&p, &settings, false).ok().flatten() };
         let salt = denoise_salt ^ ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
         let profile_salt = self.media.camera_profile_salt(&p, &settings.profile.id);
+        let debayer_salt = self.media.debayer_salt(&p, &settings);
         let lens = super::quick::lens_key(&p);
         let smart_wb = self.source_wb_key(&p, Some(&source));
         let key = settings_hash
@@ -197,7 +205,8 @@ impl crate::Session {
             ^ fold_salt(profile_salt).rotate_left(29)
             ^ lens.rotate_left(37)
             ^ decoder.rotate_left(43)
-            ^ smart_wb.rotate_left(47);
+            ^ smart_wb.rotate_left(47)
+            ^ debayer_salt.rotate_left(51);
         let thumb_key = |b: usize| {
             let mut k = Hasher128::new();
             k.str(&content_key).u64(settings_hash).u64(b as u64).u64(RENDER_CACHE_VERSION);
@@ -214,6 +223,9 @@ impl crate::Session {
             }
             if decoder != 0 {
                 k.str("decoder").u64(decoder);
+            }
+            if debayer_salt != 0 {
+                k.str("debayer").u64(debayer_salt);
             }
             k.finish()
         };
@@ -238,7 +250,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: self.media.with_profiles_for(&p, source_info(&p)),
+            info: self.media.with_profiles_for(&p, info),
             settings,
             request,
             key,
@@ -262,17 +274,19 @@ impl crate::Session {
     /// temporary preview while hovering a preset or profile; nothing is committed or cached).
     pub fn preview_job(&mut self, id: PhotoId, max_w: usize, max_h: usize, apply_crop: bool, settings: &DevelopSettings) -> Option<RenderJob> {
         let mut job = self.render_job(id, max_w, max_h, false, apply_crop)?;
-        // the source as these settings develop it: another camera profile (or none) decodes anew
+        // the source as these settings develop it: another camera profile (or none) or debayer mode decodes anew
         let mut p = (**self.catalog.photo(id)?).clone();
         job.settings = Arc::new(settings.clone());
         let (source, denoise_salt) = self.snapshot_source(&p, &job.settings, job.level, true);
         job.source = source;
         p.develop = job.settings.clone();
         job.source_key = Some(super::quick::source_identity(&p, settings));
+        job.info = self.media.with_profiles_for(&p, self.header_source_info(&p));
         job.ai_defringe = self.aidefringe_for_render(&p, settings, false).ok().flatten();
         // (the imported camera profile's file is in the key, as in `render_job`'s: a profile file replaced under the
         // same id is a new picture)
         let profile_salt = self.media.camera_profile_salt(&p, &settings.profile.id);
+        let debayer_salt = self.media.debayer_salt(&p, settings);
         // (the photo's database lens profile stays part of it: a profile looked up again renders afresh)
         let lens = self.catalog.photo(id).map_or(0, |p| super::quick::lens_key(p));
         let decoder = render_interpretation(&p, settings);
@@ -288,6 +302,7 @@ impl crate::Session {
             ^ lens.rotate_left(37)
             ^ decoder.rotate_left(43)
             ^ self.smart_wb_key(&p).rotate_left(47)
+            ^ debayer_salt.rotate_left(51)
             ^ job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
         Some(job)
     }
@@ -359,7 +374,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: self.media.with_profile_for(&p, &settings.profile.id, source_info(&p)),
+            info: self.media.with_profile_for(&p, &settings.profile.id, self.header_source_info(&p)),
             settings,
             request: RenderRequest { apply_crop: true, ..RenderRequest::fit(edge, edge) },
             key: (ck.0 as u64) ^ ((ck.0 >> 64) as u64) ^ self.denoise.texture_epoch(denoise_salt),
@@ -429,7 +444,7 @@ impl crate::Session {
             level,
             source,
             origin: p.source.clone(),
-            info: self.media.with_profiles_for(&p, source_info(&p)),
+            info: self.media.with_profiles_for(&p, self.header_source_info(&p)),
             settings: Arc::new(settings),
             request: RenderRequest { apply_crop: true, ..RenderRequest::fit(edge, edge) },
             key: (ck.0 as u64) ^ ((ck.0 >> 64) as u64),
@@ -519,6 +534,10 @@ impl crate::Session {
         let decoder = render_interpretation(p, &p.develop);
         if decoder != 0 {
             k.str("decoder").u64(decoder);
+        }
+        let debayer_salt = self.media.debayer_salt(p, &p.develop);
+        if debayer_salt != 0 {
+            k.str("debayer").u64(debayer_salt);
         }
         k.finish()
     }
@@ -1026,6 +1045,16 @@ impl crate::Session {
         Ok(job)
     }
 
+    fn header_source_info(&self, p: &Photo) -> SourceInfo {
+        let mut info = source_info(p);
+        if info.raw && info.relative_wb && self.media.camera_profile_of(p).is_some_and(|(_, prof)| lightcraft_raw::color::has_matrix(&prof.color)) {
+            info.relative_wb = false;
+            info.legacy_relative_wb = true;
+            (info.as_shot_temp, info.as_shot_tint) = p.as_shot_wb.unwrap_or((5500.0, 0.0));
+        }
+        info
+    }
+
     /// Prefer decoder facts to header-only metadata for pixel-statistics commands.
     pub fn source_info(&self, id: PhotoId) -> SourceInfo {
         self.catalog.photo(id).map_or_else(SourceInfo::default, |p| self.source_info_of(p))
@@ -1035,7 +1064,7 @@ impl crate::Session {
     fn source_info_of(&self, photo: &Photo) -> SourceInfo {
         let profile = self.media.camera_profile_of(photo).map(|(tag, _)| tag);
         let lens = super::cache::chosen_lens(photo);
-        let facts = self.media.source_facts(photo, source_info(photo), profile.as_deref(), lens.as_deref());
+        let facts = self.media.source_facts(photo, self.header_source_info(photo), profile.as_deref(), lens.as_deref());
         self.media.with_profiles_for(photo, facts)
     }
 

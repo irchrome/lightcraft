@@ -38,14 +38,14 @@ use hue_sat::{MIN_LUMINANCE_KEPT, NO_LUMINANCE_KEPT, fit_hue_sat, hue_saturation
 #[cfg(test)]
 use look_fit::{
     FIT_PREVIEW_MAX_PIXELS, ProxyFrame, SENSOR_CLIP, at_most, camera_vignetting_amount, clips_more, correct_vignetting, fit_dng_tone, fit_look,
-    fit_look_with, fit_preview, fit_preview_with, measured_colour, sony_dro_off_tone, vignetting_gains, with_dro_off_tone, with_pooled_tone,
-    with_profile_colour, without_clipped,
+    fit_look_with, fit_preview, fit_preview_with, is_extreme_ir_wb, measured_colour, sony_dro_off_tone, vignetting_gains, with_dro_off_tone,
+    with_pooled_tone, with_profile_colour, without_clipped,
 };
 #[cfg(test)]
 use mono::{fit_dark_tone, fit_tone_only, monochrome, monochrome_look, to_prophoto};
 #[cfg(test)]
 use pairs::{
-    Attempt, FitPolicy, Pairs, TONE_FITS, ToneExtras, collect_pairs, colour_pair, displayed, fit_attempt, fit_pairs, fit_pairs_ordered,
+    Attempt, FitPolicy, Pairs, TONE_FITS, ToneExtras, collect_pairs, colour_pair, displayed, fit_attempt, fit_matrix, fit_pairs, fit_pairs_ordered,
     fit_pairs_with, fit_partial, fit_partial_on, fit_partial_with, fit_tone_choices, fit_tone_with_shadows, jpeg_clipped, luma,
     rank_correlation_ties, search_ordered,
 };

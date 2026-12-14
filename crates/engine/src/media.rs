@@ -124,6 +124,8 @@ pub struct MediaCache {
     /// ([`crate::cmd::lut_profiles`]): this session's own catalogue. Each render job takes a snapshot of it
     /// ([`MediaCache::with_profiles`]) for its pixels and its cache keys alike.
     pub imported_profiles: lightcraft_pipeline::imported::ImportedProfiles,
+    /// Saved default debayer settings per camera model or serial (`debayer.setCameraDefault`).
+    pub camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
 }
 
 /// An imported camera profile ready for the decoder, with a fingerprint of its file: decoded sources and cached renders

@@ -695,6 +695,9 @@ pub fn builtin() -> Vec<Preset> {
             json!({"treatment": "bw", "grading": {"shadows": {"hue": 32.0, "sat": 22.0, "lum": 0.0}, "highlights": {"hue": 42.0, "sat": 18.0, "lum": 0.0}}, "curve": {"shadows": 10.0}}),
         ),
     ]
+    .into_iter()
+    .chain(crate::mono_presets::built_in_presets())
+    .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -857,11 +860,7 @@ impl Session {
     /// [`Self::imported_profiles`] as the profile menu and browser offer them for the active photo: without those
     /// made for another camera than its own.
     pub fn offered_profiles(&self) -> Vec<(String, String, String)> {
-        let mut imported = self.imported_profiles();
-        if let Some(photo) = self.menu_photo() {
-            imported.retain(|(id, _, _)| self.profile_fits_photo(id, photo));
-        }
-        imported
+        self.imported_profiles_for(self.menu_photo())
     }
 
     /// The profiles of `ids` (the favourites or the recent ones) the profile menu and browser offer for the active
@@ -917,9 +916,7 @@ impl Session {
         lut_groups.dedup();
         // the camera profiles' group once, last (a LUT group of the same name joins it rather than showing twice)
         lut_groups.retain(|g| *g != crate::cmd::dcp_profiles::DCP_GROUP);
-        if imported.iter().any(|p| p.2 == crate::cmd::dcp_profiles::DCP_GROUP) {
-            lut_groups.push(crate::cmd::dcp_profiles::DCP_GROUP);
-        }
+        crate::ir_profiles::append_dcp_groups(&imported, &mut lut_groups);
         for g in lut_groups {
             let profiles: Vec<Value> = imported.iter().filter(|p| p.2 == g).map(imported_item).collect();
             groups.push(json!({"name": g, "profiles": profiles, "imported": true}));

@@ -5,6 +5,52 @@ use super::proxy::{CLIP_TOLERANCE, Cr3Framing, LensGeometry, MIN_PREVIEW_FRACTIO
 use super::tone::FitContext;
 use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, Rgb32f, ToneMap, luminance_2020};
 
+/// Fork (irchrome/lightcraft): true when the raw's as-shot white balance sits far outside normal
+/// visible-light photography (e.g. in-camera custom IR WB for 590/720 nm or dual-band IR Chrome).
+///
+/// Fitting a per-photo 3×3 matrix and pre-WB `hue_sat` table to an infrared camera JPEG bakes
+/// non-linear, frame-dependent colour distortion before wide IR WB (`wb.irTemp`/`wb.irTint`) runs
+/// and strips `develop_matrix` so WB falls back from camera sensor RGB to diagonal Rec.2020.
+/// Returning `true` lets [`super::colour::starting_colour_with`] fall straight through to the
+/// camera's measured spectral matrices (or clean neutral fallback), keeping neutrals uniform
+/// across the frame and keeping `Temp`/`Tint` orthogonal in sensor space.
+pub(super) fn is_extreme_ir_wb(raw: &RawImage) -> bool {
+    let Some([r, g, b]) = raw.wb_multipliers else {
+        return false;
+    };
+    if ![r, g, b].into_iter().all(|v| v.is_finite() && v > 0.0) {
+        return false;
+    }
+    let rg = f64::from(r) / f64::from(g);
+    let bg = f64::from(b) / f64::from(g);
+    // Synthetic test raws often use uniform `[1.0, 1.0, 1.0]` multipliers.
+    if (rg - 1.0).abs() < 1e-4 && (bg - 1.0).abs() < 1e-4 {
+        return false;
+    }
+    // Normal visible-light Bayer/X-Trans cameras peak in Green (`R/G >= 1`, `B/G >= 1`);
+    // custom IR WB drives R/G (590/720 nm) or B/G (IR Chrome) well below 1.0.
+    if rg < 0.85 || bg < 0.85 {
+        return true;
+    }
+    let xy = raw.metadata.model.as_deref().and_then(|model| {
+        let make = raw.metadata.make.as_deref();
+        if let Some(cam) = lightcraft_raw::spectral::find(make, model) {
+            lightcraft_raw::spectral::as_shot_white_through(cam, &raw.color, raw.wb_multipliers)
+        } else if lightcraft_raw::kelvin_presets::covers(make, model) {
+            lightcraft_raw::kelvin_presets::as_shot_white(&raw.color, raw.wb_multipliers)
+        } else {
+            None
+        }
+    });
+    if let Some(xy) = xy {
+        let (temp, tint) = lightcraft_color::cct::xy_to_temp_tint(xy);
+        if temp <= 2100.0 || temp >= 18000.0 || tint.abs() >= 60.0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// The look fitted to the file's camera JPEG, and whether that JPEG is black and white ([`monochrome`]).
 /// `embedded`: the file's embedded lens correction, whose vignetting the render applies ([`look_proxies`]).
 pub(super) fn fit_preview(
@@ -30,7 +76,7 @@ pub(super) fn fit_preview_with(
     profile: Option<&crate::camera_profiles::CameraProfile>,
     policy: FitPolicy,
 ) -> (Option<CameraLook>, bool) {
-    if !transform.matrix_is_fallback || !file_local_look(raw.format) {
+    if !transform.matrix_is_fallback || !file_local_look(raw.format) || is_extreme_ir_wb(raw) {
         return (None, false);
     }
     let Some((sensor, reference, clipped, jpeg_space)) = look_proxies(raw, bytes, transform, lens, embedded) else { return (None, false) };

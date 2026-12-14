@@ -361,6 +361,8 @@ struct SmartFacts {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_fact")]
     lens_attenuation: Option<lightcraft_develop::EmbeddedVignette>,
     camera_color: Option<lightcraft_pipeline::CameraColor>,
+    #[serde(default)]
+    develop_matrix: Option<lightcraft_color::Mat3>,
     local_tone: Option<lightcraft_pipeline::local_tone::LocalTone>,
     /// `SourceInfo::default_tone`. Smart previews are built without the photo's camera profile, so this is `None` for
     /// them today and an offline photo renders on its stored camera tone (`docs/default-tone.md`); recorded so a
@@ -549,6 +551,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             lens,
             lens_attenuation,
             camera_color: i.camera_color.as_deref().cloned(),
+            develop_matrix: i.develop_matrix,
             local_tone: i.local_tone.as_deref().cloned(),
             default_tone: i.default_tone,
             proraw: i.proraw.as_deref().cloned(),
@@ -623,15 +626,18 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         legacy_relative_wb: f.legacy_relative_wb,
         lens: f.lens,
         camera_color: f.camera_color.map(Arc::new),
+        develop_matrix: f.develop_matrix,
         camera_tone: tone,
         camera_tone_rgb: f.camera_tone_rgb,
         default_tone: f.default_tone,
+        profile_look: None,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
         local_tone: f.local_tone.map(Arc::new),
         proraw: f.proraw.map(Arc::new),
         native_long: None,
         native_size: None,
         profiles: Default::default(),
+        ..Default::default()
     });
     Ok((img, tone, info))
 }
@@ -1026,6 +1032,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         outliers: false,
         infrared: false,
         lens: None,
+        debayer: Default::default(),
         from_proxy: true,
         reduced: false,
     })

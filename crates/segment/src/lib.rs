@@ -32,20 +32,30 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod ben2;
+#[cfg(not(target_arch = "wasm32"))]
 mod clip;
 #[cfg(not(target_arch = "wasm32"))]
 mod cpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod detector;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod eomt;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hiera;
 pub mod mask;
 #[cfg(not(target_arch = "wasm32"))]
 mod neck;
 #[cfg(not(target_arch = "wasm32"))]
 mod nn;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod owlv2;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sam2;
 pub mod tokenizer;
 #[cfg(not(target_arch = "wasm32"))]
 mod tracker;
@@ -672,6 +682,93 @@ pub use detector::Output as DetectorOutput;
 /// Wait for queued GPU work to finish (benchmarks).
 pub fn sync(model: &Sam3) -> Result<()> {
     Ok(model.device.synchronize()?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Whether all models of the open Apache-2.0 / MIT stack (`SAM 2.1 Large` + `BEN2` + `EoMT` + `OWLv2`)
+/// are present on disk.
+pub fn is_open_dir(sam2_dir: &Path, ben2_dir: &Path, eomt_dir: &Path, owlv2_dir: &Path) -> bool {
+    sam2::is_sam2_dir(sam2_dir) && ben2::is_ben2_dir(ben2_dir) && eomt::is_eomt_dir(eomt_dir) && owlv2::is_owlv2_dir(owlv2_dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Lazy container for the open Apache-2.0 / MIT AI mask stack (`SAM 2.1 Large`, `BEN2`, `EoMT`, `OWLv2`),
+/// loading each model only when first needed.
+pub struct OpenMasks {
+    sam2_dir: PathBuf,
+    ben2_dir: PathBuf,
+    eomt_dir: PathBuf,
+    owlv2_dir: PathBuf,
+    device: Device,
+    sam2: Option<sam2::Sam2>,
+    ben2: Option<ben2::Ben2>,
+    eomt: Option<eomt::Eomt>,
+    owlv2: Option<owlv2::Owlv2>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenMasks {
+    pub fn new(sam2_dir: PathBuf, ben2_dir: PathBuf, eomt_dir: PathBuf, owlv2_dir: PathBuf, device: Device) -> Self {
+        Self { sam2_dir, ben2_dir, eomt_dir, owlv2_dir, device, sam2: None, ben2: None, eomt: None, owlv2: None }
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn sam2(&mut self) -> Result<&sam2::Sam2> {
+        if self.sam2.is_none() {
+            self.sam2 = Some(sam2::Sam2::load_on(&self.sam2_dir, self.device.clone())?);
+        }
+        self.sam2.as_ref().ok_or_else(|| Error::Model("SAM 2.1 failed to load".into()))
+    }
+
+    pub fn ben2(&mut self) -> Result<&ben2::Ben2> {
+        if self.ben2.is_none() {
+            self.ben2 = Some(ben2::Ben2::load_on(&self.ben2_dir, self.device.clone())?);
+        }
+        self.ben2.as_ref().ok_or_else(|| Error::Model("BEN2 failed to load".into()))
+    }
+
+    pub fn eomt(&mut self) -> Result<&eomt::Eomt> {
+        if self.eomt.is_none() {
+            self.eomt = Some(eomt::Eomt::load_on(&self.eomt_dir, self.device.clone())?);
+        }
+        self.eomt.as_ref().ok_or_else(|| Error::Model("EoMT failed to load".into()))
+    }
+
+    pub fn owlv2(&mut self) -> Result<&owlv2::Owlv2> {
+        if self.owlv2.is_none() {
+            self.owlv2 = Some(owlv2::Owlv2::load_on(&self.owlv2_dir, self.device.clone())?);
+        }
+        self.owlv2.as_ref().ok_or_else(|| Error::Model("OWLv2 failed to load".into()))
+    }
+
+    pub fn sam2_and_owlv2(&mut self) -> Result<(&sam2::Sam2, &owlv2::Owlv2)> {
+        if self.sam2.is_none() {
+            self.sam2 = Some(sam2::Sam2::load_on(&self.sam2_dir, self.device.clone())?);
+        }
+        if self.owlv2.is_none() {
+            self.owlv2 = Some(owlv2::Owlv2::load_on(&self.owlv2_dir, self.device.clone())?);
+        }
+        match (&self.sam2, &self.owlv2) {
+            (Some(s), Some(o)) => Ok((s, o)),
+            _ => Err(Error::Model("SAM 2.1 / OWLv2 failed to load".into())),
+        }
+    }
+
+    pub fn sam2_and_eomt(&mut self) -> Result<(&sam2::Sam2, &eomt::Eomt)> {
+        if self.sam2.is_none() {
+            self.sam2 = Some(sam2::Sam2::load_on(&self.sam2_dir, self.device.clone())?);
+        }
+        if self.eomt.is_none() {
+            self.eomt = Some(eomt::Eomt::load_on(&self.eomt_dir, self.device.clone())?);
+        }
+        match (&self.sam2, &self.eomt) {
+            (Some(s), Some(e)) => Ok((s, e)),
+            _ => Err(Error::Model("SAM 2.1 / EoMT failed to load".into())),
+        }
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

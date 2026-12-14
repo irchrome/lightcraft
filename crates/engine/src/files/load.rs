@@ -15,7 +15,7 @@ pub fn load_bytes(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, SourceInfo),
 
 /// [`load_bytes`] developing a raw file with an imported camera profile (`dcp`) in place of its own colour model.
 pub fn load_bytes_with(bytes: &[u8], max_edge: usize, dcp: Option<&DcpProfile>) -> Result<(Rgb32f, SourceInfo), String> {
-    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, ..RawDecode::default() })
+    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, outliers: false, debayer: Default::default(), ..Default::default() })
 }
 
 /// [`load_bytes`] decoding a raw file as `with` says.
@@ -104,6 +104,62 @@ fn load_bytes_now(
             }
             Err(Err(e)) => return Err(e),
         };
+        // Embedded lens corrections are applied by the pipeline ("Enable Profile Corrections"), not baked in
+        // (removed before the camera look's binned sensor proxy too, which needs an empty `OpcodeList3`).
+        let info = raw.info();
+        let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
+
+        let mono_mode = match with.debayer.mode {
+            lightcraft_develop::DebayerMode::Auto if raw.cpp == 1 && raw.cfa.is_none() => {
+                Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoRaw)
+            }
+            lightcraft_develop::DebayerMode::MonoRaw => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoRaw),
+            lightcraft_develop::DebayerMode::MonoEqualized => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoEqualized),
+            lightcraft_develop::DebayerMode::MonoSuperpixel => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoSuperpixel),
+            lightcraft_develop::DebayerMode::MonoChannelR => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelR),
+            lightcraft_develop::DebayerMode::MonoChannelG => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelG),
+            lightcraft_develop::DebayerMode::MonoChannelB => Some(lightcraft_raw::mono_debayer::MonoDebayerMode::MonoChannelB),
+            _ => None,
+        };
+        if let Some(mode) = mono_mode {
+            raw.opcodes.list3.retain(|op| !op.is_lens_correction());
+            let equalize = match with.debayer.equalize {
+                lightcraft_develop::EqualizeMethod::Off => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Off,
+                lightcraft_develop::EqualizeMethod::Global => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Global,
+                lightcraft_develop::EqualizeMethod::Adaptive => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Adaptive,
+            };
+            let opts = lightcraft_raw::mono_debayer::MonoDecodeOptions {
+                mode,
+                equalize,
+                equalize_strength: (with.debayer.equalize_strength as f32 / 100.0).clamp(0.0, 1.0),
+                phase_gains: with.debayer.phase_gains.as_array_f32(),
+                hot_pixels: with.debayer.mono_hot_pixels,
+                dead_pixels: with.debayer.mono_dead_pixels,
+                auto_meter: with.debayer.auto_meter,
+                preview_max_edge: (max_edge < usize::MAX).then_some(max_edge),
+            };
+            let (img, diag) = lightcraft_raw::mono_debayer::develop_mono(&raw, &opts).map_err(|e| e.to_string())?;
+            drop(bytes);
+            let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
+            let img = img.into_oriented(raw.orientation);
+            return Ok((
+                img,
+                None,
+                SourceInfo {
+                    raw: true,
+                    as_shot_temp: 6500.0,
+                    as_shot_tint: 0.0,
+                    lens,
+                    relative_wb: true,
+                    legacy_relative_wb: false,
+                    is_mono_source: true,
+                    mono_diagnostics: Some(Arc::new(diag)),
+                    ..Default::default()
+                },
+                used_reduced,
+            ));
+        }
+
         // single outlier photosites, replaced in the mosaic before anything is developed from it (#1345)
         if with.outliers {
             let t = web_time::Instant::now();
@@ -112,10 +168,6 @@ fn load_bytes_now(
                 eprintln!("[profile] raw outliers: {n} photosites replaced in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             }
         }
-        // Embedded lens corrections are applied by the pipeline ("Enable Profile Corrections"), not baked in
-        // (removed before the camera look's binned sensor proxy too, which needs an empty `OpcodeList3`).
-        let info = raw.info();
-        let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
         // the camera look is fitted with the profile the render applies: one chosen by hand over one looked up here, as a
         // looked-up one would be (the share its camera JPEG shows); a file's own correction is what that JPEG shows, so
         // it stays (issue #1049)
@@ -152,9 +204,9 @@ fn load_bytes_now(
         };
         // An imported camera profile replaces the file's colour model (its matrices and look; the shot's white stays), so
         // the starting colour and the white balance scale below come from it, not from a fitted or built-in look.
-        // (the white balance stays on the scale the file and its camera give, the one the catalog's
-        // `Photo::relative_wb` and the quick previews use: a profile's matrices must not turn a relative white balance
-        // into Kelvin, which would read existing edits as absolute temperatures)
+        // When the DCP supplies colour matrices (`own_matrix`), Kelvin WB and camera-space matrix rebalancing are
+        // unlocked even for cameras without built-in matrices (`keeping_classification_of`), preserving `legacy_relative`
+        // so existing relative-scale edits (6500 K / 0 = as shot) map cleanly onto the DCP's Kelvin scale.
         let own_scale = dcp.map(|_| WbScaleOf::new(raw.format, &raw.color, raw.wb_multipliers, &raw.metadata));
         if let Some(p) = dcp {
             raw.color = p.applied_to(&raw.color);
@@ -179,7 +231,8 @@ fn load_bytes_now(
         // Previews and thumbnails bin the mosaic straight to (about) the size they need; only
         // larger levels (exports, 1:1) demosaic the whole sensor.
         let t0 = web_time::Instant::now();
-        let bin = bin_factor(&raw, max_edge);
+        let force_color = matches!(with.debayer.mode, lightcraft_develop::DebayerMode::ColorAhd | lightcraft_develop::DebayerMode::ColorBilinear);
+        let bin = if force_color { None } else { bin_factor(&raw, max_edge) };
         // (binned: block means, and which colours had a clipped sample in each block)
         let binned = match bin {
             Some(k) => raw.develop_binned_masked(k, HIGHLIGHT_CLIP).map_err(|e| e.to_string())?,
@@ -190,7 +243,12 @@ fn load_bytes_now(
         let (img, clip_mask) = match binned {
             Some((img, mask)) => (img, Some(mask)),
             None => {
-                let method = if max_edge <= 600 { lightcraft_raw::Method::Bilinear } else { lightcraft_raw::Method::Ahd };
+                let method = match with.debayer.mode {
+                    lightcraft_develop::DebayerMode::ColorAhd => lightcraft_raw::Method::Ahd,
+                    lightcraft_develop::DebayerMode::ColorBilinear => lightcraft_raw::Method::Bilinear,
+                    _ if max_edge <= 600 => lightcraft_raw::Method::Bilinear,
+                    _ => lightcraft_raw::Method::Ahd,
+                };
                 // demosaiced white balanced (the as-shot white the colour model below applies), camera RGB after it
                 // (demosaiced on the sensor's own scale, neutral edges get coloured outlines), and which channels
                 // were interpolated from clipped samples (issue #1328)
@@ -203,7 +261,14 @@ fn load_bytes_now(
         raw.data = lightcraft_raw::RawData::U16(Vec::new());
         let hue_sat = camera_look.as_ref().and_then(|p| p.hue_sat.as_ref()).and_then(crate::camera_preview::HueSat::new);
         // A DNG's own profile look (hue/saturation map, look table), DNG spec chapter 6.
-        let tables = lightcraft_raw::profile::ProfileTables::new(&raw.color.profile, lightcraft_raw::color::illuminant_weight(&raw.color, xy));
+        // Defer HueSatMap / LookTable until after WB for both imported DCPs and DNGs carrying
+        // embedded profile tables so large WB shifts (especially infrared WB eyedropper picks)
+        // are not warped non-linearly across value slices by tables baked at as-shot WB.
+        let has_profile_tables = raw.color.profile.hue_sat_map.iter().any(Option::is_some) || raw.color.profile.look_table.is_some();
+        let defer_profile_look = has_profile_tables;
+        let tables = (!defer_profile_look)
+            .then(|| lightcraft_raw::profile::ProfileTables::new(&raw.color.profile, lightcraft_raw::color::illuminant_weight(&raw.color, xy)))
+            .flatten();
         let colour = CameraColourModel {
             wb: t.wb,
             matrix: camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix),
@@ -216,9 +281,30 @@ fn load_bytes_now(
         // Unbinned denoised twins are already RGB (the product's cell-protected representation). The
         // ordinary demosaic's sensor mask does not describe them; applying it would put Bayer-pattern
         // colour into a uniform protected cell. Binned twins keep the existing block mask.
-        let finish = |mut img: Rgb32f, use_mask: bool| {
+        let finish = |mut img: Rgb32f, use_mask: bool, record_clip: bool| {
             let mut stages = vec![("develop", t0.elapsed())];
             stages.push(("transform", t0.elapsed()));
+            let sat_count = if record_clip {
+                use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R};
+                let mask = if use_mask { clip_mask.as_deref() } else { None };
+                let mut any = false;
+                let counts: Vec<u8> = img
+                    .data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let m = mask.and_then(|m| m.get(i).copied()).unwrap_or(0);
+                        let n = ((p[0] >= HIGHLIGHT_CLIP || (m & (CLIPPED_R | FROM_CLIPPED_R)) != 0) as u8)
+                            + ((p[1] >= HIGHLIGHT_CLIP || (m & (CLIPPED_G | FROM_CLIPPED_G)) != 0) as u8)
+                            + ((p[2] >= HIGHLIGHT_CLIP || (m & (CLIPPED_B | FROM_CLIPPED_B)) != 0) as u8);
+                        any |= n > 0;
+                        n
+                    })
+                    .collect();
+                any.then_some(counts)
+            } else {
+                None
+            };
             match (use_mask, &clip_mask) {
                 (true, Some(mask)) => colour.rebuild_highlights_masked(&mut img, mask),
                 _ => colour.rebuild_highlights(&mut img),
@@ -226,14 +312,22 @@ fn load_bytes_now(
             stages.push(("highlights", t0.elapsed()));
             colour.apply(&mut img);
             stages.push(("colour", t0.elapsed()));
+            let (src_w, src_h) = (img.width, img.height);
+            let clip_weights = sat_count.and_then(|sat| build_highlight_clip_weights(&img.data, &sat));
             // a full-size render keeps the picture (fitting it to its own size would copy it, ~390 MB at 33 MP)
             let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
             stages.push(("fit", t0.elapsed()));
+            let (dst_w, dst_h) = (img.width, img.height);
+            let highlight_clip = clip_weights.map(|weights| {
+                let scaled = if (dst_w, dst_h) == (src_w, src_h) { weights } else { box_downsample_u8(&weights, src_w, src_h, dst_w, dst_h) };
+                let map = lightcraft_raster::Image { width: dst_w, height: dst_h, data: scaled }.into_oriented(raw.orientation);
+                Arc::new(lightcraft_pipeline::HighlightClipMap(map))
+            });
             let img = img.into_oriented(raw.orientation);
             stages.push(("orient", t0.elapsed()));
-            (img, stages)
+            (img, highlight_clip, stages)
         };
-        let (img, stages) = finish(img, true);
+        let (img, highlight_clip, stages) = finish(img, true, true);
         if lightcraft_pipeline::profiling() {
             let mut prev = std::time::Duration::ZERO;
             let parts: Vec<String> = stages
@@ -246,7 +340,7 @@ fn load_bytes_now(
                 .collect();
             eprintln!("[profile] raw source {}×{} (max {max_edge}, ms after decode): {}", img.width, img.height, parts.join(", "));
         }
-        let twin = twin.map(|picture| finish(picture, use_twin_mask).0);
+        let twin = twin.map(|picture| finish(picture, use_twin_mask, false).0);
         // White balance re-evaluates the file's own colour model (when it has one and no file-local look matrix sits
         // on top of it). A model's measured matrices never do: they only give the Kelvin scale its numbers, and the
         // picture is adapted from the as-shot white as every fitted look is (so settings from before that scale
@@ -271,6 +365,8 @@ fn load_bytes_now(
             let m = &raw.metadata;
             lightcraft_pipeline::default_tone::camera_ev(m.make.as_deref().unwrap_or(""), m.model.as_deref().unwrap_or(""))
         });
+        let has_fitted_colour_look = raw.format != lightcraft_raw::RawFormat::Dng
+            && camera_look.as_ref().is_some_and(|p| p.hue_sat.is_some() || p.matrix.0 != lightcraft_color::Mat3::IDENTITY.0);
         let (temp, tint) = scale.as_shot(balanced_white(&raw.color, xy));
         return Ok((
             img,
@@ -283,9 +379,12 @@ fn load_bytes_now(
                 relative_wb: scale.relative,
                 legacy_relative_wb: scale.legacy_relative,
                 camera_color,
+                develop_matrix: (!has_fitted_colour_look).then_some(colour.matrix),
                 camera_tone,
                 camera_tone_rgb,
                 default_tone,
+                profile_look: defer_profile_look
+                    .then(|| Arc::new(lightcraft_raw::profile::ProfileLook { tone_curve: None, gain_table_map: None, ..raw.color.profile.clone() })),
                 mattes,
                 local_tone,
                 proraw,
@@ -294,6 +393,9 @@ fn load_bytes_now(
                 native_size: None,
                 // (the render job's snapshot: `MediaCache::with_profiles`)
                 profiles: Default::default(),
+                is_mono_source: false,
+                mono_diagnostics: None,
+                highlight_clip,
             },
             used_reduced,
         ));
@@ -358,11 +460,19 @@ impl WbScaleOf {
         WbScaleOf { own_matrix, relative: fitted && !covered, legacy_relative: fitted && covered, scale_white, camera }
     }
 
-    /// This scale (a raw's, with an imported camera profile's colour model) on the white-balance scale `own` (the
-    /// same raw's with its own colour) gives: relative, or Kelvin edited on the relative scale before. The matrices,
-    /// and so the colour and the as-shot reading, stay this scale's.
+    /// Combine a profile-applied scale (`self`) with the raw's own scale (`own`).
+    ///
+    /// Fork (irchrome/lightcraft): when an imported DCP supplies colour matrices (`self.own_matrix`),
+    /// unlock the Kelvin white-balance scale and camera-space rebalancing (`relative = false`) even
+    /// for cameras without built-in spectral matrices or Kelvin presets; set `legacy_relative = true`
+    /// when the raw was previously relative so existing `WbScale::Legacy` edits (6500 K / 0 = as shot)
+    /// compose cleanly onto the DCP's Kelvin scale via `legacy_to_kelvin`.
     pub(super) fn keeping_classification_of(self, own: &WbScaleOf) -> Self {
-        WbScaleOf { relative: own.relative, legacy_relative: own.legacy_relative, ..self }
+        if self.own_matrix {
+            WbScaleOf { relative: false, legacy_relative: own.relative || own.legacy_relative, ..self }
+        } else {
+            WbScaleOf { relative: own.relative, legacy_relative: own.legacy_relative, ..self }
+        }
     }
 
     /// What a DNG of this raw's camera RGB declares so that it shows the white balance as this scale does: the
@@ -527,6 +637,59 @@ fn with_dng_lens_ops<R, L, T>(
     out
 }
 
+fn build_highlight_clip_weights(pixels: &[[f32; 3]], sat: &[u8]) -> Option<Vec<u8>> {
+    let mut any = false;
+    let weights: Vec<u8> = pixels
+        .iter()
+        .zip(sat.iter().copied())
+        .map(|(p, n_sat)| {
+            let w = match n_sat {
+                0 => 0,
+                3 => 255,
+                1 | 2 => {
+                    let hi = p[0].max(p[1]).max(p[2]);
+                    let lo = p[0].min(p[1]).min(p[2]).max(0.0);
+                    let ratio = if hi > 1e-6 && hi.is_finite() { lo / hi } else { 0.0 };
+                    let (lo_edge, hi_edge) = if n_sat == 2 { (0.25, 0.55) } else { (0.35, 0.62) };
+                    let t = ((ratio - lo_edge) / (hi_edge - lo_edge)).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    (s * 255.0).round() as u8
+                }
+                _ => 0,
+            };
+            any |= w > 0;
+            w
+        })
+        .collect();
+    any.then_some(weights)
+}
+
+fn box_downsample_u8(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; dst_w * dst_h];
+    if dst_w == 0 || dst_h == 0 || src_w == 0 || src_h == 0 {
+        return out;
+    }
+    for dy in 0..dst_h {
+        let y0 = dy * src_h / dst_h;
+        let y1 = ((dy + 1) * src_h / dst_h).max(y0 + 1).min(src_h);
+        for dx in 0..dst_w {
+            let x0 = dx * src_w / dst_w;
+            let x1 = ((dx + 1) * src_w / dst_w).max(x0 + 1).min(src_w);
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            for sy in y0..y1 {
+                let row = sy * src_w;
+                for sx in x0..x1 {
+                    sum += u32::from(src[row + sx]);
+                    count += 1;
+                }
+            }
+            out[dy * dst_w + dx] = ((sum + count / 2) / count.max(1)) as u8;
+        }
+    }
+    out
+}
+
 /// The tone a raw's starting look gets from its camera: `look` (the tone of the look fitted to the camera JPEG),
 /// `curve` (the colour model's own tone curve: the file's, or with an imported camera profile, the profile's) and
 /// `kept` (the photo's own tone, kept for a profile without a curve). With a camera profile (`profile`), its curve
@@ -557,12 +720,11 @@ mod camera_tone_tests {
 mod wb_scale_tests {
     use super::WbScaleOf;
 
-    /// CodeRabbit on #1063: a raw edited on the relative white-balance scale (no colour matrices, none measured for
-    /// its camera) turned to Kelvin once an imported camera profile's matrices replaced its colour, so its existing
-    /// edits (6500 K / 0 = as shot) were read as absolute temperatures, and the catalog and quick previews still
-    /// used the relative scale. The profile's matrices stay; the scale is the file's.
+    /// Fork (irchrome/lightcraft): a matrix-bearing DCP unlocks Kelvin white balance and camera-space matrix
+    /// rebalancing on a relative-WB raw (marking `legacy_relative = true` so prior 6500/0 edits stay as shot),
+    /// whereas a DCP without matrices keeps the raw on the relative scale.
     #[test]
-    fn a_camera_profile_keeps_a_relative_white_balance_relative() {
+    fn a_matrix_dcp_unlocks_kelvin_wb_while_a_matrixless_dcp_stays_relative() {
         let format = lightcraft_raw::RawFormat::Cr3;
         let meta = lightcraft_meta::Metadata::default();
         let own_color = lightcraft_raw::ColorData::default();
@@ -571,10 +733,17 @@ mod wb_scale_tests {
         let m = lightcraft_color::Mat3([[0.9, 0.1, 0.0], [0.1, 0.8, 0.1], [0.0, 0.2, 0.8]]);
         let profiled = lightcraft_raw::ColorData { illuminant: [21, 0], color_matrix: [Some(m), None], ..Default::default() };
         let with = WbScaleOf::new(format, &profiled, Some([2.0, 1.0, 1.5]), &meta);
-        assert!(!with.relative, "the profile's matrices alone would make it Kelvin");
+        assert!(!with.relative, "the profile's matrices unlock Kelvin WB");
         let kept = with.keeping_classification_of(&own);
-        assert!(kept.relative && !kept.legacy_relative && kept.own_matrix, "relative, with the profile's matrices");
-        assert_eq!(kept.as_shot(lightcraft_color::Xy { x: 0.3127, y: 0.329 }), (6500.0, 0.0));
+        assert!(!kept.relative && kept.legacy_relative && kept.own_matrix, "Kelvin, legacy-relative, with the profile's matrices");
+        let d65 = lightcraft_color::Xy { x: 0.3127, y: 0.329 };
+        let (as_t, _) = kept.as_shot(lightcraft_color::cct::temp_tint_to_xy(4200.0, 0.0));
+        assert!((as_t - 4200.0).abs() < 2.0, "expected DCP Kelvin as-shot (~4200 K), got {as_t}");
+
+        let without_matrices = WbScaleOf::new(format, &own_color, Some([2.0, 1.0, 1.5]), &meta);
+        let kept_rel = without_matrices.keeping_classification_of(&own);
+        assert!(kept_rel.relative && !kept_rel.legacy_relative && !kept_rel.own_matrix);
+        assert_eq!(kept_rel.as_shot(d65), (6500.0, 0.0));
     }
 }
 
