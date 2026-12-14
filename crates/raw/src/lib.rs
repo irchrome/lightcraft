@@ -39,9 +39,12 @@ pub mod dngwrite;
 pub mod gaintable;
 pub mod highlight;
 mod hotpixel;
+mod ir_olympus12;
+mod ir_raw;
 pub mod kelvin_builtin;
 pub mod kelvin_presets;
 pub use craft_raw::lens_metadata;
+pub mod mono_debayer;
 pub mod opcodes;
 pub mod profile;
 mod saturation;
@@ -58,6 +61,7 @@ pub use craft_raw::{
 pub use demosaic::{Method, demosaic};
 pub use dngwrite::{DngCompression, DngWriteOptions, write_dng, write_dng_with_size, write_rendered_dng};
 pub use hotpixel::HOT_PIXEL_MAX_SHARE;
+pub use ir_raw::HAS_NIKON_HE;
 pub use lens_metadata::LensMetadata;
 pub use lightcraft_color::Mat3;
 pub use lightcraft_geom::Orientation;
@@ -301,7 +305,7 @@ impl RawImage {
         self.check(true)
     }
 
-    fn check(&self, samples: bool) -> Result<()> {
+    pub(crate) fn check(&self, samples: bool) -> Result<()> {
         if self.width == 0 || self.height == 0 || !(1..=4).contains(&self.cpp) {
             return Err(RawError::Corrupt("bad dimensions".into()));
         }
