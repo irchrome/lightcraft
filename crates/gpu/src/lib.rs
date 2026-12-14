@@ -932,6 +932,10 @@ fn run(
             return Err(Fallback::NotTried);
         }
         let s = &*lightcraft_pipeline::settings_for(s, req);
+        // monochrome film look stages (halation, H&D curve, mono NR, custom gamma, toners) run on the CPU
+        if !s.mono.is_default() && s.section_enabled("monoFilm") {
+            return Err(Fallback::NotTried);
+        }
         // in flight until this returns; not tried once the process is ending (issue #620)
         let _work = exit::enter().ok_or(Fallback::NotTried)?;
         let gpu = device().ok_or(Fallback::NotTried)?;

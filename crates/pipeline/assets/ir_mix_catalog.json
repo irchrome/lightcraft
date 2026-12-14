@@ -1,0 +1,1653 @@
+{
+  "_generated_from": "ir-profiles-hub",
+  "clean_room": true,
+  "space": "linear_srgb",
+  "entries": [
+    {
+      "id": "lc-swap-rb",
+      "ir_mix_id": "swapRB",
+      "name": "Red <-> Blue",
+      "family": "swap",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-swap-rg",
+      "ir_mix_id": "swapRG",
+      "name": "Red <-> Green",
+      "family": "swap",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-swap-gb",
+      "ir_mix_id": "swapGB",
+      "name": "Green <-> Blue",
+      "family": "swap",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          100,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-rotate-rgb",
+      "ir_mix_id": "rotateRGB",
+      "name": "Rotate R -> G -> B",
+      "family": "swap",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-rotate-rbg",
+      "ir_mix_id": "rotateRBG",
+      "name": "Rotate R -> B -> G",
+      "family": "swap",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          100,
+          0,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-swap-rb-70",
+      "ir_mix_id": "swapRB70",
+      "name": "Red <-> Blue 70 %",
+      "family": "swap-variant",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          30,
+          0,
+          70
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          70,
+          0,
+          30
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-swap-rb-30",
+      "ir_mix_id": "swapRB30",
+      "name": "Red <-> Blue 30 %",
+      "family": "swap-variant",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          70,
+          0,
+          30
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          30,
+          0,
+          70
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "lc-mono-red",
+      "ir_mix_id": "monoRed",
+      "name": "Mono from Red (IR)",
+      "family": "mono",
+      "source": "builtin",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "course-swap-neutral-green",
+      "ir_mix_id": null,
+      "name": "IR Swap Neutral Green",
+      "family": "swap",
+      "source": "course",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          50,
+          0,
+          50
+        ],
+        [
+          100,
+          0,
+          0
+        ]
+      ],
+      "filters": [
+        "720"
+      ]
+    },
+    {
+      "id": "course-swap-vivid",
+      "ir_mix_id": null,
+      "name": "IR Swap Vivid",
+      "family": "swap",
+      "source": "course",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          50,
+          0,
+          50
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "course-mono-swap",
+      "ir_mix_id": null,
+      "name": "IR Mono Swap BW",
+      "family": "mono",
+      "source": "course",
+      "rows_percent": [
+        [
+          -35,
+          25,
+          110
+        ],
+        [
+          -35,
+          25,
+          110
+        ],
+        [
+          -35,
+          25,
+          110
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "course-swap-boost",
+      "ir_mix_id": null,
+      "name": "IR Swap Boost",
+      "family": "swap",
+      "source": "course",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "course-swap-intense",
+      "ir_mix_id": null,
+      "name": "IR Swap Intense",
+      "family": "swap",
+      "source": "course",
+      "rows_percent": [
+        [
+          -50,
+          0,
+          150
+        ],
+        [
+          50,
+          0,
+          50
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "own-swap-amber",
+      "ir_mix_id": null,
+      "name": "IR Swap Amber",
+      "family": "swap",
+      "source": "own",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          75,
+          0,
+          25
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665"
+      ]
+    },
+    {
+      "id": "own-swap-lime",
+      "ir_mix_id": null,
+      "name": "IR Swap Lime",
+      "family": "swap",
+      "source": "own",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          25,
+          0,
+          75
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665"
+      ]
+    },
+    {
+      "id": "own-swap-boost-soft-sky",
+      "ir_mix_id": null,
+      "name": "IR Swap Boost Soft Sky",
+      "family": "swap",
+      "source": "own",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          150,
+          0,
+          -50
+        ]
+      ],
+      "filters": [
+        "590",
+        "665"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-standard",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Standard",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          110,
+          -8,
+          -2
+        ],
+        [
+          -4,
+          99,
+          5
+        ],
+        [
+          2,
+          -2,
+          100
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-lite",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Lite",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104,
+          0,
+          -4
+        ],
+        [
+          -1,
+          89,
+          12
+        ],
+        [
+          0,
+          2,
+          98
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-compat",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Compatible",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          118,
+          -14,
+          -4
+        ],
+        [
+          -10,
+          102,
+          8
+        ],
+        [
+          6,
+          -14,
+          108
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-portrait",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Portrait",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          95,
+          5,
+          0
+        ],
+        [
+          -2,
+          98,
+          4
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-80a-aerochrome-match",
+      "ir_mix_id": null,
+      "name": "80A to Aerochrome E-6",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          130,
+          -22,
+          -8
+        ],
+        [
+          -28,
+          120,
+          8
+        ],
+        [
+          22,
+          -38,
+          116
+        ]
+      ],
+      "filters": [
+        "80a"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-soviet",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — Balanced Red-IR Band",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104,
+          -4,
+          0
+        ],
+        [
+          -2,
+          104,
+          -2
+        ],
+        [
+          2,
+          -4,
+          102
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "own-aerochrome-e6-aerored",
+      "ir_mix_id": null,
+      "name": "IR Chrome Classic E-6 — High-Red Low-Blue Band",
+      "family": "chrome",
+      "source": "own",
+      "rows_percent": [
+        [
+          104,
+          -4,
+          0
+        ],
+        [
+          -2,
+          101,
+          1
+        ],
+        [
+          0,
+          -4,
+          104
+        ]
+      ],
+      "filters": [
+        "irchrome"
+      ]
+    },
+    {
+      "id": "panel-swap-soft-green",
+      "ir_mix_id": null,
+      "name": "IR Swap Soft Green",
+      "family": "swap",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          75,
+          75,
+          -50
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "panel-swap-mixer-6",
+      "ir_mix_id": null,
+      "name": "IR Swap Mixer 6",
+      "family": "swap",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          85,
+          -15,
+          30
+        ],
+        [
+          160,
+          -30,
+          -30
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-swap-mixer-4b",
+      "ir_mix_id": null,
+      "name": "IR Swap Mixer 4b",
+      "family": "swap",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          77,
+          15,
+          8
+        ],
+        [
+          200,
+          0,
+          -100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-swap-mixer-5b",
+      "ir_mix_id": null,
+      "name": "IR Swap Mixer 5b",
+      "family": "swap",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          190,
+          0,
+          -90
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-550-mixer",
+      "ir_mix_id": null,
+      "name": "IR Swap 550 Mixer",
+      "family": "swap",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          200,
+          0,
+          -100
+        ],
+        [
+          0,
+          200,
+          -100
+        ]
+      ],
+      "filters": [
+        "550"
+      ]
+    },
+    {
+      "id": "panel-red-look-alt",
+      "ir_mix_id": null,
+      "name": "IR Red Look Alt",
+      "family": "creative",
+      "source": "panel",
+      "rows_percent": [
+        [
+          102,
+          -2,
+          0
+        ],
+        [
+          -15,
+          25,
+          90
+        ],
+        [
+          29,
+          22,
+          49
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-cmp-two-strip",
+      "ir_mix_id": null,
+      "name": "IR Two Strip",
+      "family": "creative",
+      "source": "panel",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-cmp-half-blue",
+      "ir_mix_id": null,
+      "name": "IR Half Blue",
+      "family": "creative",
+      "source": "panel",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          50,
+          50
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-bw-green",
+      "ir_mix_id": null,
+      "name": "IR Mono Green Filter",
+      "family": "mono",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-bw-blue",
+      "ir_mix_id": null,
+      "name": "IR Mono Blue Filter",
+      "family": "mono",
+      "source": "panel",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-bw-yellow",
+      "ir_mix_id": null,
+      "name": "IR Mono Yellow Filter",
+      "family": "mono",
+      "source": "panel",
+      "rows_percent": [
+        [
+          34,
+          66,
+          0
+        ],
+        [
+          34,
+          66,
+          0
+        ],
+        [
+          34,
+          66,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-bw-orange",
+      "ir_mix_id": null,
+      "name": "IR Mono Orange Filter",
+      "family": "mono",
+      "source": "panel",
+      "rows_percent": [
+        [
+          50,
+          50,
+          0
+        ],
+        [
+          50,
+          50,
+          0
+        ],
+        [
+          50,
+          50,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "panel-bw-ir",
+      "ir_mix_id": null,
+      "name": "IR Mono IR Filter",
+      "family": "mono",
+      "source": "panel",
+      "rows_percent": [
+        [
+          -70,
+          200,
+          -30
+        ],
+        [
+          -70,
+          200,
+          -30
+        ],
+        [
+          -70,
+          200,
+          -30
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "sb-cobalt-gold",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Cobalt Gold",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          120,
+          0,
+          -20
+        ],
+        [
+          -15,
+          90,
+          25
+        ],
+        [
+          -10,
+          20,
+          90
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-vivid-gold",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Vivid Gold",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          135,
+          -5,
+          -30
+        ],
+        [
+          -10,
+          90,
+          20
+        ],
+        [
+          -25,
+          20,
+          105
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-autumn-amber",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Autumn Amber",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          135,
+          0,
+          -35
+        ],
+        [
+          -25,
+          95,
+          30
+        ],
+        [
+          -15,
+          25,
+          90
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-snow-cobalt",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Snow Cobalt",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          85,
+          25,
+          -10
+        ],
+        [
+          -5,
+          85,
+          20
+        ],
+        [
+          15,
+          10,
+          75
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-coral-azure",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Coral Azure",
+      "family": "creative",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          150,
+          -15,
+          -35
+        ],
+        [
+          -40,
+          90,
+          50
+        ],
+        [
+          -15,
+          20,
+          95
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-neutral-tame",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Neutral Film",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          105,
+          5,
+          -10
+        ],
+        [
+          -10,
+          85,
+          25
+        ],
+        [
+          10,
+          25,
+          65
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-mono-wood",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Mono Wood",
+      "family": "mono",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          110,
+          5,
+          -15
+        ],
+        [
+          110,
+          5,
+          -15
+        ],
+        [
+          110,
+          5,
+          -15
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-mono-soft",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Mono Soft",
+      "family": "mono",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          85,
+          20,
+          -5
+        ],
+        [
+          85,
+          20,
+          -5
+        ],
+        [
+          85,
+          20,
+          -5
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "sb-vivid-orange",
+      "ir_mix_id": null,
+      "name": "IR SuperBlue Vivid Orange",
+      "family": "tone",
+      "source": "superblue",
+      "rows_percent": [
+        [
+          200,
+          0,
+          -100
+        ],
+        [
+          -30,
+          105,
+          25
+        ],
+        [
+          -90,
+          20,
+          170
+        ]
+      ],
+      "filters": [
+        "superblue"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-minus-blue",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Minus Blue",
+      "family": "swap",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          175,
+          0,
+          -75
+        ],
+        [
+          0,
+          175,
+          -75
+        ]
+      ],
+      "filters": [
+        "Tiffen 12 + DB850",
+        "Tiffen 12"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-minus-blue-20",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Minus Blue 20",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          120,
+          0,
+          -20
+        ],
+        [
+          0,
+          120,
+          -20
+        ]
+      ],
+      "filters": [
+        "TB550/660/850",
+        "DB850 + orange"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-minus-blue-40",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Minus Blue 40",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          140,
+          0,
+          -40
+        ],
+        [
+          0,
+          140,
+          -40
+        ]
+      ],
+      "filters": [
+        "TB550/660/850",
+        "DB850 + orange"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-minus-blue-60",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Minus Blue 60",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          160,
+          0,
+          -60
+        ],
+        [
+          0,
+          160,
+          -60
+        ]
+      ],
+      "filters": [
+        "TB550/660/850",
+        "DB850 + orange"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-sub-g40-b30",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Green -40 Blue -30",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          140,
+          0,
+          -40
+        ],
+        [
+          0,
+          130,
+          -30
+        ]
+      ],
+      "filters": [
+        "orange + Hoya X1"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-sub-g40",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Green -40 Blue 0",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          140,
+          0,
+          -40
+        ],
+        [
+          0,
+          100,
+          0
+        ]
+      ],
+      "filters": [
+        "orange + DB850"
+      ]
+    },
+    {
+      "id": "uvf-purple-gold",
+      "ir_mix_id": null,
+      "name": "IR Purple and Gold",
+      "family": "creative",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          42,
+          100,
+          -42
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": [
+        "Hoya X1"
+      ]
+    },
+    {
+      "id": "uvf-cyclic-boosted",
+      "ir_mix_id": null,
+      "name": "IR Cyclic Swap Boosted",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          -20,
+          120
+        ],
+        [
+          120,
+          0,
+          -20
+        ],
+        [
+          -20,
+          120,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-warp-r-from-g",
+      "ir_mix_id": null,
+      "name": "IR Warp R from G",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-warp-r-from-b",
+      "ir_mix_id": null,
+      "name": "IR Warp R from B",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-warp-g-from-r",
+      "ir_mix_id": null,
+      "name": "IR Warp G from R",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-warp-g-from-b",
+      "ir_mix_id": null,
+      "name": "IR Warp G from B",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-warp-b-from-r",
+      "ir_mix_id": null,
+      "name": "IR Warp B from R",
+      "family": "swap-variant",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          0,
+          100,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ]
+      ],
+      "filters": []
+    },
+    {
+      "id": "uvf-green-half-red",
+      "ir_mix_id": null,
+      "name": "IR Green Half Red",
+      "family": "creative",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          50,
+          50,
+          0
+        ],
+        [
+          0,
+          0,
+          100
+        ]
+      ],
+      "filters": [
+        "Hoya X1",
+        "Lee blue (not named in the excerpt)"
+      ]
+    },
+    {
+      "id": "uvf-fit-gold-foliage-blue-sky",
+      "ir_mix_id": null,
+      "name": "IR Fit Gold Foliage Blue Sky",
+      "family": "fit",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          -16.2,
+          0,
+          116.2
+        ],
+        [
+          -3,
+          98,
+          5
+        ],
+        [
+          121.8,
+          0.4,
+          -22.2
+        ]
+      ],
+      "filters": [
+        "590",
+        "665",
+        "720"
+      ]
+    },
+    {
+      "id": "uvf-fit-pink-foliage-deep-sky",
+      "ir_mix_id": null,
+      "name": "IR Fit Pink Foliage Deep Sky",
+      "family": "fit",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          -2.3,
+          -1.4,
+          103.7
+        ],
+        [
+          92,
+          -2.4,
+          10.4
+        ],
+        [
+          -11.7,
+          99.9,
+          11.8
+        ]
+      ],
+      "filters": [
+        "TB550/660/850",
+        "DB850 + Tiffen 12"
+      ]
+    },
+    {
+      "id": "uvf-fit-rose-foliage-teal-sky",
+      "ir_mix_id": null,
+      "name": "IR Fit Rose Foliage Teal Sky",
+      "family": "fit",
+      "source": "uvforum",
+      "rows_percent": [
+        [
+          0,
+          0,
+          100
+        ],
+        [
+          82,
+          2.6,
+          15.4
+        ],
+        [
+          -25.3,
+          100.3,
+          25
+        ]
+      ],
+      "filters": [
+        "TB550/660/850",
+        "DB850 + Tiffen 12"
+      ]
+    }
+  ]
+}

@@ -20,21 +20,23 @@ pub use craft_develop::local::{
 
 /// White balance (relative to the source's as-shot white) and exposure, in place.
 pub fn scene_linear_pre(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings) {
-    wb_gain(img, info, s, 2f32.powf(s.light.exposure as f32), false);
+    wb_gain(img, info, s, 2f32.powf(s.light.exposure as f32), false, None);
 }
 
 /// White balance only (exposure is applied by the per-pixel stage, see [`crate::Prepared`]).
 pub fn white_balance(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings) {
-    wb_gain(img, info, s, 1.0, false);
+    wb_gain(img, info, s, 1.0, false, None);
 }
 
-/// Keep the negative half of the sensor noise until the joint colour filter has averaged it.
-pub(crate) fn white_balance_for_nr(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, retain_signed: bool) {
-    if retain_signed {
-        wb_gain(img, info, s, 1.0, true);
-    } else {
-        white_balance(img, info, s);
-    }
+/// White balance only, using `frame` to sample [`SourceInfo::highlight_clip`] in output geometry.
+pub fn white_balance_in(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: Option<&Frame>) {
+    wb_gain(img, info, s, 1.0, false, frame);
+}
+
+/// Keep the negative half of the sensor noise until the joint colour filter has averaged it,
+/// sampling [`SourceInfo::highlight_clip`] through `frame`.
+pub(crate) fn white_balance_for_nr_in(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, retain_signed: bool, frame: Option<&Frame>) {
+    wb_gain(img, info, s, 1.0, retain_signed, frame);
 }
 
 /// The colour filter operates on signed samples, but stages after it still take nonnegative RGB.
@@ -47,11 +49,44 @@ pub(crate) fn clamp_after_nr(img: &mut Rgb32f) {
     });
 }
 
-fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, retain_signed: bool) {
+/// Deferred DCP `ProfileHueSatMap` / `ProfileLookTable` for `(info, s)` interpolated at the active WB.
+fn profile_tables_for(info: &SourceInfo, s: &DevelopSettings) -> Option<lightcraft_raw::profile::ProfileTables> {
+    let look = info.profile_look.as_deref()?;
+    let weight = match info.camera_color.as_deref() {
+        Some(cc) => {
+            let (t, tint) = effective_wb(info, s);
+            let xy = lightcraft_color::cct::temp_tint_to_xy(t, tint);
+            lightcraft_raw::color::illuminant_weight(&cc.tags, xy)
+        }
+        None => 0.5,
+    };
+    lightcraft_raw::profile::ProfileTables::new(look, weight)
+}
+
+/// White balance + deferred DCP profile tables for a single sample pixel (used by `mixerNeutralPick`).
+pub fn apply_white_balance_pixel(info: &SourceInfo, s: &DevelopSettings, sample: [f32; 3]) -> [f32; 3] {
+    let mut c = sample;
+    if let Some(m) = wb_matrix_for(info, s) {
+        c = [
+            m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2],
+            m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2],
+            m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2],
+        ];
+    }
+    if let Some(tables) = profile_tables_for(info, s) {
+        c = tables.apply(c, 1.0);
+    }
+    c.map(|v| if v.is_finite() { v } else { 0.0 })
+}
+
+fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, retain_signed: bool, frame: Option<&Frame>) {
     let m = wb_matrix_for(info, s);
-    let w = img.width;
-    crate::for_rows(&mut img.data, w, |_, row| {
-        for p in row.iter_mut() {
+    let tables = profile_tables_for(info, s);
+    let clip = m.as_ref().and(info.highlight_clip.as_deref());
+    let (w, h) = (img.width, img.height);
+    let geom = frame.map(|f| (f, f.ow.max(1e-9), f.oh.max(1e-9), f.out_to_oriented(w, h), f.orient.inverse()));
+    crate::for_rows(&mut img.data, w, |y, row| {
+        for (x, p) in row.iter_mut().enumerate() {
             let mut c = *p;
             if let Some(m) = &m {
                 c = [
@@ -59,6 +94,32 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, 
                     m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2],
                     m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2],
                 ];
+            }
+            if let Some(clip) = clip {
+                let clip_w = match &geom {
+                    Some((f, ow, oh, o2t, user)) => {
+                        let pt = match &f.warp {
+                            Some(wp) => wp.frame(o2t, x, y).map(|(_, s)| s),
+                            None => Some(o2t.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5))),
+                        };
+                        match pt {
+                            Some(s) => {
+                                let (u, v) = user.map(s.x / *ow, s.y / *oh, 1.0, 1.0);
+                                clip.sample(u, v)
+                            }
+                            None => 0.0,
+                        }
+                    }
+                    None if (w, h) == (clip.0.width, clip.0.height) => clip.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0),
+                    None => clip.sample((x as f64 + 0.5) / w.max(1) as f64, (y as f64 + 0.5) / h.max(1) as f64),
+                };
+                if clip_w > 0.0 {
+                    let luma = (c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593).max(0.0);
+                    c = [c[0] + (luma - c[0]) * clip_w, c[1] + (luma - c[1]) * clip_w, c[2] + (luma - c[2]) * clip_w];
+                }
+            }
+            if let Some(tables) = &tables {
+                c = tables.apply(c, 1.0).map(|v| if v.is_finite() { v } else { 0.0 });
             }
             *p = if retain_signed { c.map(|v| v * gain) } else { c.map(|v| (v * gain).max(0.0)) };
         }
@@ -76,9 +137,198 @@ pub(crate) fn smooth_wb_tint(s: &DevelopSettings) -> bool {
     s.process.process() >= Process::V26
 }
 
+const IR_WB_MAX: f64 = lightcraft_develop::controls::IR_WB_MAX;
+// Quadratic-in-magnitude log-gain curve: fine control near 0 (~1% per unit),
+// symmetric wide IR reach at ±200 under all channel permutations (R/B up to e^9 ≈ 8100×,
+// G/√(RB) up to e^6.5 ≈ 665× so swapping R/G/B never clamps Tint or Temp).
+const IR_ALPHA_C1: f64 = 1.0;
+const IR_ALPHA_C2: f64 = 3.5;
+const IR_BETA_C1: f64 = 1.0;
+const IR_BETA_C2: f64 = 5.5;
+
+fn ir_slider_to_log(val: f64, c1: f64, c2: f64) -> f64 {
+    let s = (val / IR_WB_MAX).clamp(-1.0, 1.0);
+    let a = s.abs();
+    (c1 * a + c2 * a * a).copysign(s)
+}
+
+fn ir_log_to_slider(y: f64, c1: f64, c2: f64) -> f64 {
+    if !y.is_finite() {
+        return 0.0;
+    }
+    let ay = y.abs();
+    let s = ((-c1 + (c1 * c1 + 4.0 * c2 * ay).sqrt()) / (2.0 * c2)).min(1.0);
+    (s * IR_WB_MAX).copysign(y)
+}
+
+fn mat_inf_norm(m: &lightcraft_color::Mat3) -> f64 {
+    m.0.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max)
+}
+
+fn sensor_basis(info: &SourceInfo) -> Option<(lightcraft_color::Mat3, lightcraft_color::Mat3, [f64; 3])> {
+    let m = info.develop_matrix?;
+    if !m.0.iter().flatten().all(|v| v.is_finite()) || m.determinant() <= 1e-6 {
+        return None;
+    }
+    let m_inv = m.inverse()?;
+    if !m_inv.0.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Overfitted JPEG look matrices can have high infinity-norm condition numbers or negative
+    // determinants, causing diagonal sensor WB conjugated through M * D * M^-1 to drive sky
+    // highlights negative in one channel; fall back to diagonal linear Rec.2020 WB.
+    let cond = mat_inf_norm(&m) * mat_inf_norm(&m_inv);
+    if !cond.is_finite() || cond > 8.0 {
+        return None;
+    }
+    let u = m_inv.apply([1.0, 1.0, 1.0]);
+    u.iter().all(|v| v.is_finite() && *v > 1e-6).then_some((m, m_inv, u))
+}
+
+/// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
+/// wide-range infrared shifts (`ir_temp`, `ir_tint` in `-200..+200`), operating in sensor RGB
+/// space (`M * D * M^-1`) when `info.develop_matrix` is available.
+pub fn ir_wb_matrix_for(info: &SourceInfo, ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
+    if !ir_temp.is_finite() || !ir_tint.is_finite() || (ir_temp.abs() < 1e-9 && ir_tint.abs() < 1e-9) {
+        return None;
+    }
+    let alpha = ir_slider_to_log(ir_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta = ir_slider_to_log(ir_tint, IR_BETA_C1, IR_BETA_C2);
+    let g_r = (alpha + beta / 3.0).exp();
+    let g_g = (-2.0 * beta / 3.0).exp();
+    let g_b = (-alpha + beta / 3.0).exp();
+    let d = lightcraft_color::Mat3::diag(g_r, g_g, g_b);
+    let raw_m = match sensor_basis(info) {
+        Some((m, m_inv, _)) => m.mul(&d).mul(&m_inv),
+        None => d,
+    };
+    let g = raw_m.apply([1.0, 1.0, 1.0]);
+    let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
+    if y.is_finite() && y.abs() > 1e-12 { Some(raw_m.mul(&lightcraft_color::Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y))) } else { Some(raw_m) }
+}
+
+/// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
+/// wide-range infrared shifts (`ir_temp`, `ir_tint` in `-200..+200`).
+pub fn ir_wb_matrix(ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
+    ir_wb_matrix_for(&SourceInfo::default(), ir_temp, ir_tint)
+}
+
+/// Compute `(ir_temp, ir_tint)` slider values that neutralize `sample` (linear Rec.2020) via
+/// [`ir_wb_matrix_for`], unwinding `info.develop_matrix` into sensor RGB space when available.
+pub fn ir_wb_for_sample_with(info: &SourceInfo, sample: [f32; 3]) -> (f64, f64) {
+    let clean = sample.map(|v| if v.is_finite() { f64::from(v) } else { 0.0 });
+    let work = match sensor_basis(info) {
+        Some((_, m_inv, u)) => {
+            let cam = m_inv.apply(clean);
+            [cam[0] / u[0], cam[1] / u[1], cam[2] / u[2]]
+        }
+        None => clean,
+    };
+    let mx = work[0].max(work[1]).max(work[2]);
+    if mx <= 1e-7 {
+        return (0.0, 0.0);
+    }
+    let floor = (mx * 1e-3).max(1e-6);
+    let (r, g, b) = (work[0].max(floor), work[1].max(floor), work[2].max(floor));
+    let alpha = 0.5 * (b / r).ln();
+    let beta = (g / (r * b).sqrt()).ln();
+    let t = (ir_log_to_slider(alpha, IR_ALPHA_C1, IR_ALPHA_C2) * 10.0).round() / 10.0;
+    let ti = (ir_log_to_slider(beta, IR_BETA_C1, IR_BETA_C2) * 10.0).round() / 10.0;
+    (t.clamp(-IR_WB_MAX, IR_WB_MAX), ti.clamp(-IR_WB_MAX, IR_WB_MAX))
+}
+
+/// Compute `(ir_temp, ir_tint)` slider values that neutralize `sample` (linear Rec.2020) via [`ir_wb_matrix`].
+pub fn ir_wb_for_sample(sample: [f32; 3]) -> (f64, f64) {
+    ir_wb_for_sample_with(&SourceInfo::default(), sample)
+}
+
+/// Dominant input-channel permutation `[in_for_r, in_for_g, in_for_b]` of the active sRGB/Rec.2020
+/// channel mixer when all 3 output channels map to distinct input channels, else `[0, 1, 2]`.
+pub fn active_channel_permutation(s: &DevelopSettings) -> [usize; 3] {
+    if !s.section_enabled("channelMixer") || s.channel_mixer.is_identity() {
+        return [0, 1, 2];
+    }
+    let srgb_rows = if let Some(spec) = crate::ir_swap::active_hub_ir_mix(s) {
+        if spec.family == "mono" {
+            return [0, 1, 2];
+        }
+        spec.rows_unit
+    } else {
+        let p = lightcraft_color::SRGB.to_space(&lightcraft_color::REC2020);
+        let Some(p_inv) = p.inverse() else {
+            return [0, 1, 2];
+        };
+        let m2020 = lightcraft_color::Mat3(s.channel_mixer.rows().map(|r| r.map(|v| v * 0.01)));
+        p_inv.mul(&m2020).mul(&p).0
+    };
+    let mut perm = [0usize; 3];
+    let mut used = [false; 3];
+    for (out_c, row) in srgb_rows.iter().enumerate() {
+        let (mut best_col, mut best_val) = (0usize, f64::NEG_INFINITY);
+        for (col, &v) in row.iter().enumerate() {
+            if v > best_val {
+                best_val = v;
+                best_col = col;
+            }
+        }
+        if !best_val.is_finite() || best_val <= 0.45 || used[best_col] {
+            return [0, 1, 2];
+        }
+        used[best_col] = true;
+        perm[out_c] = best_col;
+    }
+    perm
+}
+
+/// Projects sensor-space `(ir_temp, ir_tint)` into post-permutation perceptual `(Temp, Tint)`
+/// so the Blue↔Yellow (`Temp`) and Green↔Magenta (`Tint`) sliders match the visible output axes
+/// when a channel-permuting mix (`SwapGB`, `SwapRG`, `RotateRGB`, `RotateRBG`, `SwapRB`) is active.
+pub fn ir_wb_to_display(ir_temp: f64, ir_tint: f64, perm: [usize; 3]) -> (f64, f64) {
+    if perm == [0, 1, 2] {
+        return (ir_temp, ir_tint);
+    }
+    let alpha = ir_slider_to_log(ir_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta = ir_slider_to_log(ir_tint, IR_BETA_C1, IR_BETA_C2);
+    let l_in = [alpha + beta / 3.0, -2.0 * beta / 3.0, -alpha + beta / 3.0];
+    let l_out = [l_in[perm[0]], l_in[perm[1]], l_in[perm[2]]];
+    let alpha_out = 0.5 * (l_out[0] - l_out[2]);
+    let beta_out = -1.5 * l_out[1];
+    (
+        ir_log_to_slider(alpha_out, IR_ALPHA_C1, IR_ALPHA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+        ir_log_to_slider(beta_out, IR_BETA_C1, IR_BETA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+    )
+}
+
+/// Unprojects post-permutation perceptual `(disp_temp, disp_tint)` back into sensor-space `(ir_temp, ir_tint)`.
+pub fn ir_wb_from_display(disp_temp: f64, disp_tint: f64, perm: [usize; 3]) -> (f64, f64) {
+    if perm == [0, 1, 2] {
+        return (disp_temp, disp_tint);
+    }
+    let alpha_out = ir_slider_to_log(disp_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta_out = ir_slider_to_log(disp_tint, IR_BETA_C1, IR_BETA_C2);
+    let l_out = [alpha_out + beta_out / 3.0, -2.0 * beta_out / 3.0, -alpha_out + beta_out / 3.0];
+    let mut l_in = [0.0; 3];
+    l_in[perm[0]] = l_out[0];
+    l_in[perm[1]] = l_out[1];
+    l_in[perm[2]] = l_out[2];
+    let alpha = 0.5 * (l_in[0] - l_in[2]);
+    let beta = -1.5 * l_in[1];
+    (
+        ir_log_to_slider(alpha, IR_ALPHA_C1, IR_ALPHA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+        ir_log_to_slider(beta, IR_BETA_C1, IR_BETA_C2).clamp(-IR_WB_MAX, IR_WB_MAX),
+    )
+}
+
 /// The white-balance matrix (linear Rec.2020) for the settings, or `None` when the as-shot white
 /// is kept.
 pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]; 3]> {
+    if info.is_mono_source {
+        return None;
+    }
+    if let Some(ir) = (s.wb.mode != lightcraft_develop::WbMode::AsShot).then(|| ir_wb_matrix_for(info, s.wb.ir_temp, s.wb.ir_tint)).flatten() {
+        // Wide IR WB supersedes Kelvin Temp/Tint so stale/pasted/clamped Kelvin values never stack on top.
+        return Some(ir.to_f32());
+    }
     let rebalance = |target: craft_color_transform::Xy| {
         let cc = info.camera_color.as_deref()?;
         lightcraft_raw::color::rebalance(&cc.tags, cc.developed_for, crate::bridge::from_craft_xy(target)).map(crate::bridge::to_craft_mat3)

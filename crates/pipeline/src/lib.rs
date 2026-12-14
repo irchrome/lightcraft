@@ -49,6 +49,10 @@ pub mod grading_stage;
 mod grading_stage_model;
 pub mod hs_range;
 pub mod imported;
+pub mod ir_chrome; // IR fork
+pub mod ir_gamut; // IR fork
+pub mod ir_superblue; // IR fork
+pub mod ir_swap;
 pub mod lens_blur;
 pub mod light_v3;
 // generated (`light_v3_params.rs`), kept in its own compact layout
@@ -62,6 +66,7 @@ pub mod masks;
 pub mod mixer_stage;
 #[rustfmt::skip]
 mod mixer_stage_model;
+pub mod mono_look;
 pub mod negative;
 pub mod nrc_joint;
 pub mod optics;
@@ -80,6 +85,34 @@ pub use curve::{PARAM_AMOUNTS, PARAM_LUT, ParametricCurve};
 pub use curve_stage::ParametricGraph;
 pub use output::{DeepImage, DeepSamples, DisplaySpace, OutputDepth, OutputSpace, OutputTrc, Proof, ProofLut, proof_profile, register_proof_profile};
 pub use visualize::{MaskView, Overlay};
+
+/// Per-pixel mask (oriented decoded source resolution, `0..=255` -> `0.0..=1.0`) marking
+/// saturated highlights rebuilt toward as-shot neutral so subsequent white-balance shifts
+/// keep them neutral instead of casting them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightClipMap(pub lightcraft_raster::Image<u8>);
+
+impl HighlightClipMap {
+    /// Bilinear sample at normalized oriented source coordinates `(u, v)` in `0..=1`, returning `0.0..=1.0`.
+    pub fn sample(&self, u: f64, v: f64) -> f32 {
+        let (w, h) = (self.0.width, self.0.height);
+        if w == 0 || h == 0 || !u.is_finite() || !v.is_finite() || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return 0.0;
+        }
+        let fx = (u * w as f64 - 0.5).clamp(0.0, (w - 1) as f64);
+        let fy = (v * h as f64 - 0.5).clamp(0.0, (h - 1) as f64);
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = (fx - x0 as f64) as f32;
+        let ty = (fy - y0 as f64) as f32;
+        let g = |x: usize, y: usize| self.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0);
+        let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
+        let bot = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
+        top + (bot - top) * ty
+    }
+}
 
 use lightcraft_develop::DevelopSettings;
 use std::any::Any;
@@ -139,6 +172,9 @@ pub struct SourceInfo {
     /// The camera's colour model (raw files with a colour matrix); `None`: white balance adapts
     /// the developed pixels (Bradford, linear Rec.2020).
     pub camera_color: Option<Arc<CameraColor>>,
+    /// Camera RGB -> linear Rec.2020 matrix applied when decoding the raw source (`colour.matrix`),
+    /// allowing wide-range IR WB shifts to operate in positive sensor RGB space.
+    pub develop_matrix: Option<lightcraft_color::Mat3>,
     pub camera_tone: Option<tone::CameraTone>,
     /// `camera_tone` is an imported DNG camera profile's (`.dcp`) `ProfileToneCurve`: the tone map
     /// then runs per channel in linear ProPhoto RGB, as Adobe applies a profile's curve (DNG SDK
@@ -149,6 +185,10 @@ pub struct SourceInfo {
     /// with the scene shifted by this many stops, the camera's measured exposure offset
     /// ([`default_tone`]; 0 for a camera not measured). `None`: the profile has its own curve, or no profile.
     pub default_tone: Option<f32>,
+    /// Imported DCP profile hue/saturation map and look table applied after white balance
+    /// (DNG spec ch. 6) so extreme WB shifts (e.g. infrared RAWs) are not corrupted by tables
+    /// baked at as-shot WB.
+    pub profile_look: Option<Arc<lightcraft_raw::profile::ProfileLook>>,
     /// Segmentation mattes stored in the file (DNG semantic masks): AI masks use them.
     pub mattes: Option<Arc<masks::Mattes>>,
     /// The raw's own local tone mapping (DNG `ProfileGainTableMap`), rendered only when the
@@ -170,6 +210,13 @@ pub struct SourceInfo {
     /// imported profile's LUT and look only from here, so what the session holds later (another
     /// library, the profile imported again) changes neither the job's pixels nor its cache keys.
     pub profiles: imported::ImportedProfiles,
+    /// True when the decoded source came from a monochrome debayer mode (native mono or stripped
+    /// sensor): white-balance matrices are skipped.
+    pub is_mono_source: bool,
+    /// Sensor diagnostics measured during monochrome debayering (2×2 phase ratios, hot/dead fixes).
+    pub mono_diagnostics: Option<Arc<lightcraft_raw::mono_debayer::MonoDiagnostics>>,
+    /// Per-pixel mask of saturated highlights rebuilt toward as-shot neutral during decode.
+    pub highlight_clip: Option<Arc<HighlightClipMap>>,
 }
 
 impl Default for SourceInfo {
@@ -182,15 +229,20 @@ impl Default for SourceInfo {
             relative_wb: false,
             legacy_relative_wb: false,
             camera_color: None,
+            develop_matrix: None,
             camera_tone: None,
             camera_tone_rgb: false,
             default_tone: None,
+            profile_look: None,
             mattes: None,
             local_tone: None,
             proraw: None,
             native_long: None,
             native_size: None,
             profiles: Default::default(),
+            is_mono_source: false,
+            mono_diagnostics: None,
+            highlight_clip: None,
         }
     }
 }
@@ -725,6 +777,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     };
     let geo = hash_of((format!("{frame:?}"), w, h));
     let (wb_t, wb_tint) = local::effective_wb(info, s);
+    let (ir_t, ir_tint) = if s.wb.mode == lightcraft_develop::WbMode::AsShot { (0.0, 0.0) } else { (s.wb.ir_temp, s.wb.ir_tint) };
     let eyes = redeye::resolve(src, s, &frame, w, h, px_per_long);
     let d = &s.detail;
     let signed_nr = info.raw
@@ -733,7 +786,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         && local::nrc_params(s, detail_scale).is_some();
     let pre_nr_key = hash_of((
         geo,
-        [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
+        [wb_t, wb_tint, ir_t, ir_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
         // Updating or undoing the process can switch between legacy, checked and bounded Bradford WB.
         (local::checked_wb(s), local::smooth_wb_tint(s)),
         format!("{:?}", s.spots),
@@ -744,12 +797,16 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         (s.section_enabled("optics"), format!("{:?}", s.optics)),
         // and the local tone mapping
         local_tone::enabled(info, s),
+        // and any deferred DCP hue/sat/look tables or highlight-clip protection mask
+        (
+            info.profile_look.as_ref().map(|p| Arc::as_ptr(p) as usize),
+            info.highlight_clip.as_ref().map(|p| Arc::as_ptr(p) as usize),
+        ),
         // and Convert Negative
         negative::enabled(s).then(|| format!("{:?}", s.negative)),
-        src_long,
         // and the lens blur (after noise reduction, but a draft must not reuse planes without it)
         lens_blur::key(s, masks::max_masks(&frame, w, h)),
-        signed_nr,
+        (src_long, signed_nr),
     ));
     let lin_key = hash_of((
         pre_nr_key,
@@ -831,7 +888,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                 };
                 negative::apply_in(img, s, Some(&tile.frame));
                 local_tone::apply(img, info, &tile);
-                local::white_balance_for_nr(img, info, s, p.signed_nr);
+                local::white_balance_for_nr_in(img, info, s, p.signed_nr, Some(&tile.frame));
                 local::apply_luminance_nr(img, lum, local::nr_contrast_weight(s));
             }
         })
@@ -882,7 +939,7 @@ pub fn black_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<f32>
             };
             negative::apply_in(&mut img, s, Some(&tile.frame));
             local_tone::apply(&mut img, info, &tile);
-            local::white_balance_for_nr(&mut img, info, s, true);
+            local::white_balance_for_nr_in(&mut img, info, s, true, Some(&tile.frame));
             img
         })
         .collect();
@@ -907,7 +964,10 @@ pub fn lin_needs_cpu(s: &DevelopSettings, info: &SourceInfo) -> bool {
 /// tone mapping and Convert Negative are CPU-only and come before the white balance, so the
 /// stages after them cannot be split between the two.
 pub fn lin_needs_cpu_stage(info: &SourceInfo, s: &DevelopSettings) -> bool {
-    local_tone::enabled(info, s) || negative::enabled(s)
+    local_tone::enabled(info, s)
+        || negative::enabled(s)
+        || info.profile_look.is_some()
+        || (info.highlight_clip.is_some() && local::wb_matrix_for(info, s).is_some())
 }
 
 /// The white-balanced, defringed, retouched image (before noise reduction): the CPU part of the
@@ -918,7 +978,7 @@ pub fn lin_cpu(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, black: Option<
     negative::apply_in(img, s, Some(&p.frame));
     // (before the white balance: the gain's input is the as-shot development, as in the file)
     local_tone::apply(img, info, p);
-    local::white_balance_for_nr(img, info, s, p.signed_nr);
+    local::white_balance_for_nr_in(img, info, s, p.signed_nr, Some(&p.frame));
     optics::defringe(img, s, p.px_per_long / optics::DEFRINGE_REF_LONG);
     // (a plan that keeps signed samples heals them signed at its measured noise at black; without a
     // measurement, as before V19)
@@ -942,7 +1002,7 @@ pub fn defringe_tap(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, req: &
     // `lin_cpu` up to the Defringe stage: retouching and red-eye come after it
     negative::apply_in(&mut img, &plan.settings, Some(&plan.frame));
     local_tone::apply(&mut img, info, &plan);
-    local::white_balance(&mut img, info, &plan.settings);
+    local::white_balance_in(&mut img, info, &plan.settings, Some(&plan.frame));
     (img, plan.frame)
 }
 

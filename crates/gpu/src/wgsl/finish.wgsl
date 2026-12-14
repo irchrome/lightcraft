@@ -656,6 +656,64 @@ fn measured_grade(lab: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// IR fork: `ir_gamut::compress` (ACES Reference Gamut Compression towards the largest channel);
+// the constants are `ir_gamut::THRESHOLD`, `LIMIT`, `POWER` (a parity test reads them from here).
+const IR_THRESHOLD: f32 = 0.7;
+const IR_POWER: f32 = 1.2;
+fn ir_compress(c: vec3<f32>) -> vec3<f32> {
+    let ach = max(c.x, max(c.y, c.z));
+    if (!(ach > 0.0)) {
+        return c;
+    }
+    let s = pf(F_IR_GAMUT_S);
+    var out = c;
+    for (var k = 0u; k < 3u; k++) {
+        let d = (ach - c[k]) / ach;
+        if (d >= IR_THRESHOLD) {
+            let n = (d - IR_THRESHOLD) / s;
+            let cd = IR_THRESHOLD + s * n / pow(1.0 + pow(n, IR_POWER), 1.0 / IR_POWER);
+            out[k] = ach - cd * ach;
+        }
+    }
+    return out;
+}
+
+// IR fork: `ir_superblue::apply_foliage_rgb` (single-stage Cartesian OkLab foliage recolouring).
+fn ir_superblue_foliage(rgb: vec3<f32>) -> vec3<f32> {
+    let lab = oklab(rgb);
+    let l = lab.x;
+    let a = lab.y;
+    let b = lab.z;
+    let c = sqrt(a * a + b * b);
+    if (!(c > 0.0)) {
+        return rgb;
+    }
+    let h = atan2(b, a);
+    let h_mid = 58.5 * PI / 180.0;
+    let dh = wrap_angle(h - h_mid);
+    let h_inner = select(43.5 * PI / 180.0, 96.5 * PI / 180.0, dh >= 0.0);
+    let h_outer = select(70.5 * PI / 180.0, 119.5 * PI / 180.0, dh >= 0.0);
+    let wh = 1.0 - sstep(h_inner, h_outer, abs(dh));
+    if (wh <= 0.0) {
+        return rgb;
+    }
+    let w_c_hue = sstep(0.005, 0.014, c);
+    let w_cloud = 1.0 - sstep(0.86, 0.94, l) * (1.0 - sstep(0.019, 0.030, c));
+    let w_blend = wh * w_c_hue * w_cloud;
+    if (w_blend <= 0.0) {
+        return rgb;
+    }
+    let w_sat = sstep(0.012, 0.028, c) * w_cloud;
+    let sat_gain = pf(F_IR_SB_SAT) * (1.0 - sstep(0.06, 0.16, c));
+    let c_tgt = c * (1.0 + w_sat * sat_gain);
+    let h_ref = 60.0 * PI / 180.0;
+    let h_var_max = 40.0 * PI / 180.0;
+    let h_tgt = pf(F_IR_SB_H) + 0.16 * clamp(wrap_angle(h - h_ref), -h_var_max, h_var_max);
+    let a_out = a + w_blend * (c_tgt * cos(h_tgt) - a);
+    let b_out = b + w_blend * (c_tgt * sin(h_tgt) - b);
+    let l_out = max(l + w_blend * w_sat * pf(F_IR_SB_DL), 0.0);
+    return oklab_inv(vec3<f32>(l_out, a_out, b_out));
+}
 // `colorops::calibrate`: primaries matrix, then the shadows tint (luminance kept).
 fn calibrate(c0: vec3<f32>) -> vec3<f32> {
     var c = c0;
@@ -665,7 +723,11 @@ fn calibrate(c0: vec3<f32>) -> vec3<f32> {
             vec3<f32>(pf(F_CALIB_M + 3u), pf(F_CALIB_M + 4u), pf(F_CALIB_M + 5u)),
             vec3<f32>(pf(F_CALIB_M + 6u), pf(F_CALIB_M + 7u), pf(F_CALIB_M + 8u)),
         );
-        c = max(mul3(m, c), vec3<f32>(0.0));
+        var mixed = mul3(m, c);
+        if (pu(F_IR_GAMUT) != 0u) {
+            mixed = ir_compress(mixed); // IR fork
+        }
+        c = max(mixed, vec3<f32>(0.0));
     }
     let st = pf(F_SHADOW_TINT);
     if (st != 0.0) {
@@ -1177,6 +1239,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // --- colour
+    if (pu(F_IR_SB_FOL) != 0u) {
+        d = ir_superblue_foliage(d); // IR fork
+    }
     d = color_ops(d, lt[11], lt[12]);
     if (tint_on) {
         let lab = oklab(d);
@@ -1250,6 +1315,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         r = mul3(mat_at(F_PROOF_OUT), gamut_apply(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), tq, peak));
     } else {
         r = mul3(mat_at(F_OUT_M), d);
+    }
+    if (pu(F_IR_GAMUT) != 0u) {
+        r = ir_compress(r); // IR fork: soft, before the hard map below
     }
     let oy = vec3<f32>(pf(F_OUT_Y), pf(F_OUT_Y + 1u), pf(F_OUT_Y + 2u));
     let tg = gamut_scale(r, oy, peak);

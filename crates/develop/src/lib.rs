@@ -7,11 +7,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod controls;
+pub mod ir_mix;
+pub mod mono;
 pub mod presets;
 pub mod segmask;
 pub mod settings;
 
 pub use controls::{CONTROLS, ControlSpec, KelvinScale, Section, Track};
+pub use ir_mix::IrMixState;
+pub use mono::{DebayerMode, DebayerSettings, EqualizeMethod, MonoFilm, MonoGamma, MonoToner, PhaseGains};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups, preset_settings};
 pub use segmask::{SegMask, with_grid_interner};
 pub use settings::*;
@@ -62,6 +66,10 @@ impl DevelopSettings {
     /// (issue #2158). The stored JSON leaves these defaults out so existing settings keep their hashes.
     pub fn to_json_for_merge(&self) -> Value {
         let mut v = self.to_json();
+        if let Some(wb) = v.get_mut("wb").and_then(Value::as_object_mut) {
+            wb.insert("ir_temp".into(), Value::from(self.wb.ir_temp));
+            wb.insert("ir_tint".into(), Value::from(self.wb.ir_tint));
+        }
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
         }
@@ -89,6 +97,12 @@ impl DevelopSettings {
         }
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.channel_mixer)) {
             o.entry("channel_mixer").or_insert(m);
+        }
+        if let (Some(o), Ok(d)) = (v.as_object_mut(), serde_json::to_value(self.debayer)) {
+            o.entry("debayer").or_insert(d);
+        }
+        if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.mono)) {
+            o.entry("mono").or_insert(m);
         }
         // (Convert Negative is omitted while it is off at its defaults, and its picks and
         // measurement while unset: state them, so a copy from a photo that isn't a negative switches
@@ -207,6 +221,9 @@ impl DevelopSettings {
     /// True if nothing differs from a fresh default, ignoring as-shot white balance, the
     /// rendering process and a denoiser choice on its own.
     pub fn is_unedited(&self) -> bool {
+        if self.wb.ir_temp != 0.0 || self.wb.ir_tint != 0.0 {
+            return false;
+        }
         let mut a = self.clone();
         let d = DevelopSettings::default();
         a.wb = d.wb;
@@ -306,6 +323,9 @@ impl DevelopSettings {
             // the preset, the mode, the picks and the measurement are not controls: the whole
             // conversion goes back to off
             Section::Negative => self.negative = Negative::default(),
+            Section::ChannelMixer => self.ir_mix = None,
+            Section::Debayer => self.debayer = DebayerSettings::default(),
+            Section::MonoFilm => self.mono = MonoFilm::default(),
             _ => {}
         }
     }
@@ -689,11 +709,35 @@ mod tests {
         let mut s = DevelopSettings::default();
         s.wb.temp = 5000.0;
         assert!(s.is_unedited());
+        s.wb.ir_temp = -120.0;
+        assert!(!s.is_unedited());
+        s.reset_section(Section::Color);
+        assert_eq!((s.wb.ir_temp, s.wb.ir_tint), (0.0, 0.0));
+        assert!(s.is_unedited());
         s.light.exposure = 1.0;
         s.light.shadows = 30.0;
         assert!(!s.is_unedited());
         s.reset_section(Section::Light);
         assert!(s.is_unedited());
+    }
+
+    #[test]
+    fn ir_wb_json_omits_zero_and_merges_reset() {
+        let d = DevelopSettings::default();
+        let j = d.to_json();
+        assert!(j["wb"].get("ir_temp").is_none());
+        assert!(j["wb"].get("ir_tint").is_none());
+
+        let mut edited = d.clone();
+        edited.wb.ir_temp = -140.0;
+        edited.wb.ir_tint = 175.0;
+        let ej = edited.to_json();
+        assert_eq!(ej["wb"]["ir_temp"], -140.0);
+        assert_eq!(ej["wb"]["ir_tint"], 175.0);
+
+        let group_patch = presets::extract_groups(&d, &[SettingsGroup::WhiteBalance]);
+        let back = edited.merged(&group_patch).unwrap();
+        assert_eq!((back.wb.ir_temp, back.wb.ir_tint), (0.0, 0.0));
     }
 
     #[test]
