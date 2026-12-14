@@ -7,9 +7,10 @@ Detailed inventory of the fork features and touched upstream files: read [`docs/
 ## Branch & Test-App Architecture
 
 - **`main` (protected upstream mirror):** fast-forward only (`git merge --ff-only upstream/main`). Never commit fork code to `main`.
-- **`ir` (protected product default branch):** carries the clean IR patch stack on top of the current upstream release epoch (e.g. `v0.22.0`). Within an upstream release epoch, feature tracks land into `ir` via linear Pull Requests (squash or rebase merge) gated by `IR Fork CI`; `ir` is force-pushed (`--force-with-lease`) only during planned upstream release migrations (with `ir-pre-sync-<date>` backup tags).
+- **`ir` (protected product default branch):** carries the clean IR patch stack on top of the current upstream release epoch (e.g. `v0.23.0`). Within an upstream release epoch, feature tracks land into `ir` via linear Pull Requests (squash or rebase merge) gated by `IR Fork CI`; `ir` is force-pushed (`--force-with-lease`) only during planned upstream release migrations (with `ir-pre-sync-<date>` backup tags).
 - **Feature tracks (`feat/*` on GitHub, `irchrome/*` local Orca worktrees):** short-lived or parallel feature branches (`feat/sam`, `feat/super-blue`, `feat/irchrome`, `feat/mono`) branched from `ir` and automatically deleted on GitHub after PR merge.
-- **Side-by-side visually distinct macOS test builds (`tools/install-macos-app.sh`):** running `tools/install-macos-app.sh` auto-detects the branch/worktree flavor and **never overwrites `/Applications/LightCraft IR.app`** unless on `ir` (or `--flavor ir` is passed explicitly). Each test build gets its own `.app` bundle, bundle ID, tinted + badged Dock/Finder icon (`tools/gen-flavor-icon.swift`), 3 px topbar accent stripe + clickable header pill (`ir_fork.rs`), and dedicated control port:
+- **Side-by-side visually distinct macOS test builds (`tools/install-macos-app.sh`) & Alpha isolation:** running `tools/install-macos-app.sh` auto-detects the branch/`FORK_VERSION`/worktree flavor and **never overwrites `/Applications/LightCraft IR.app`** unless on `ir` with a non-alpha `FORK_VERSION` (or `--flavor ir` is passed explicitly). `0.23.0-ir.1-alpha.1` (`alpha` flavor) installs to `/Applications/LightCraft IR 0.23 Alpha.app` (`art.irchrome.lightcraft-ir-alpha`) with an amber badge and isolates `Settings/` and `Library/` under `~/Library/Application Support/LightCraft IR 0.23 Alpha/` (`%APPDATA%\LightCraft IR 0.23 Alpha` on Windows, `~/.local/share/lightcraft-ir-alpha` on Linux) so existing `0.22` catalogs are untouched:
+  - `alpha`: `/Applications/LightCraft IR 0.23 Alpha.app` · `art.irchrome.lightcraft-ir-alpha` (Amber `0.23α`)
   - `ir` (master): `/Applications/LightCraft IR.app` · `art.irchrome.lightcraft-ir` · port `18720`
   - `sam`: `/Applications/LightCraft SAM.app` · `art.irchrome.lightcraft-sam` (Emerald `SAM`) · port `18721`
   - `super-blue`: `/Applications/LightCraft SuperBlue.app` · `art.irchrome.lightcraft-superblue` (Cobalt `SB`) · port `18722`
@@ -27,7 +28,8 @@ Detailed inventory of the fork features and touched upstream files: read [`docs/
 - **Sync:** release-epoch migrations via `tools/sync-upstream.sh [upstream-ref]`; tag `ir-pre-sync-<date>` before rebase; `tools/check-ir-fork.sh` + core tests after; push `ir` with `--force-with-lease` only; log every sync in `SYNC-LOG.md`.
 - **Build & run:**
   - `CARGO_TARGET_DIR=target/ir-agent cargo build --release -p lightcraft -p lightcraft-cli --features lightcraft/nikon-he,lightcraft-cli/nikon-he` (omit `--features` on machines without LibRaw).
-  - macOS app / flavor test bundle / public DMG: `tools/install-macos-app.sh [--flavor auto|ir|sam|super-blue|irchrome|mono]`.
+  - macOS app / flavor test bundle / public DMG: `tools/install-macos-app.sh [--flavor auto|alpha|ir|sam|super-blue|irchrome|mono]`.
+  - Linux `.deb` & `.rpm` packages (`nfpm`): `tools/package-linux-ir.sh [--flavor auto|alpha|ir] [--formats "deb rpm"]`.
   - Keep `SDKROOT` pointing to macOS 26.5 SDK in `~/.cargo/config.toml` (27.0 SDK breaks linker on macOS 26.6).
   - Desktop control port: `18720..18724` per flavor (never default `7980`).
 - **Language:** code, commits, and repo docs in English; owner reports in Russian (in IR vault).

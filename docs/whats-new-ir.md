@@ -1,5 +1,17 @@
 # What's new in LightCraft IR
 
+## LightCraft IR 0.23.0-ir.1-alpha.1
+
+### Rebased on upstream LightCraft v0.23.0 with isolated Alpha profile
+- **Full upstream LightCraft v0.23.0 base:** incorporates upstream's Craft UI panels, context menus,
+  keyboard/accessibility improvements, upstream `ChannelMixer` integration, and v0.23.0 catalog
+  and pipeline updates with 100% functional parity to LightCraft IR 0.22.0-ir.1-beta.6.
+- **Side-by-side isolated Alpha install & data directories:** installs as `LightCraft IR 0.23 Alpha`
+  and isolates settings, logs, and default catalogs in a dedicated Alpha folder so existing
+  0.22 Beta installs and catalogs remain untouched.
+- **Linux .deb and .rpm packaging (`nfpm`):** adds side-by-side pure-Rust Debian/Ubuntu `.deb`
+  and Fedora/RHEL/openSUSE `.rpm` package definitions and release workflows.
+
 ## LightCraft IR 0.22.0-ir (Beta)
 
 ### Native MIDI Controller, Wide DCP-Free IR Chrome WB & Legacy DCP Opt-In (beta.6)
