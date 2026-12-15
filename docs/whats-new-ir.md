@@ -1,16 +1,20 @@
 # What's new in LightCraft IR
 
-## LightCraft IR 0.23.0-ir.1-alpha.1
+## LightCraft IR 0.23.0-ir.1-beta.1
 
-### Rebased on upstream LightCraft v0.23.0 with isolated Alpha profile
+### AI Masking Fixes, GPU AI Mask Rendering & M4 Speedups
+- **Automatic AI mask recompute on Copy / Paste / Sync / Preset apply:** pasting or syncing `Subject`, `Sky`, `Background`, or `Describe` masks onto another photo now clears the source photo's baked segmentation raster and automatically recomputes each semantic AI mask for the target photo (including background batch sync for non-active photos), while keeping all local adjustments, edge, refine, invert, and mask names intact. Added a manual **`Update AI Mask`** context-menu action (`mask.recompute`).
+- **GPU-accelerated AI mask evaluation (`eval_seg_gpu`):** `Prompt` and `Object` masks now evaluate their bilinear logit sampling, edge-aware guided filter, sigmoid, and feathering directly on the GPU (`mask.wgsl` / `map.wgsl`) instead of stalling the pipeline for a GPU→CPU `log_l` readback and CPU guided filter on every render.
+- **UI & BEN2 performance improvements:** caches AI mask pin centroids (`seg_center`) instead of decompressing 512×512 `SegMask` blobs on every UI frame, replaces `base64_decode`'s linear scan with an O(1) lookup table, precomputes BEN2 Swin attention masks / relative position biases / sine position grids at load time, and releases BEN2's 512 MB `shallow` feature map immediately after downsampling.
+- **Masking Overlay Opacity fix:** keeps the `Opacity` slider enabled whenever the colored mask overlay is actually shown (including Auto overlay mode on newly created masks and `Show all overlays`), while still disabling it when the overlay is explicitly hidden (`O`).
+- **IR / Aerochrome Reset fix (`develop.irReset`):** the `Reset` button in `AEROCHROME`, `IR-FALSE-COLOR`, `IR-MONO`, and `IR-SUPERBLUE` now resets White Balance back to `As Shot` (clearing wide `irTemp`/`irTint`) together with `Channel Mixer`, active IR mix, and Chrome E-6 finish (`point_colors`) / highlight roll-off curves in one Undo step.
+
+### Rebased on upstream LightCraft v0.23.0 & Linux Packaging
 - **Full upstream LightCraft v0.23.0 base:** incorporates upstream's Craft UI panels, context menus,
-  keyboard/accessibility improvements, upstream `ChannelMixer` integration, and v0.23.0 catalog
-  and pipeline updates with 100% functional parity to LightCraft IR 0.22.0-ir.1-beta.6.
-- **Side-by-side isolated Alpha install & data directories:** installs as `LightCraft IR 0.23 Alpha`
-  and isolates settings, logs, and default catalogs in a dedicated Alpha folder so existing
-  0.22 Beta installs and catalogs remain untouched.
-- **Linux .deb and .rpm packaging (`nfpm`):** adds side-by-side pure-Rust Debian/Ubuntu `.deb`
-  and Fedora/RHEL/openSUSE `.rpm` package definitions and release workflows.
+  keyboard/accessibility improvements, upstream `ChannelMixer` integration (PR #3579 merged upstream),
+  and v0.23.0 catalog and pipeline updates with 100% functional parity to LightCraft IR 0.22.0-ir.1-beta.6.
+- **Cached evaluated masks (`StageCache` / `GpuStages`):** skips redundant mask re-evaluation and GPU readbacks during slider drags.
+- **Linux `.deb` and `.rpm` packaging (`nfpm`):** adds pure-Rust Debian/Ubuntu `.deb` and Fedora/RHEL/openSUSE `.rpm` packages alongside macOS Apple Silicon DMG and Windows x64 portable ZIP.
 
 ## LightCraft IR 0.22.0-ir (Beta)
 

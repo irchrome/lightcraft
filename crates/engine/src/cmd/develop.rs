@@ -775,6 +775,9 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let sec = section_param(p, "develop.resetSection")?;
                 edit_if_changed(s, "develop.resetSection", &format!("Reset {}", sec.label()), sec == Section::Color, false, |d| {
+                    if sec == Section::ChannelMixer {
+                        lightcraft_pipeline::ir_chrome::clear_chrome_finish(d);
+                    }
                     d.reset_section(sec);
                     Ok(())
                 })

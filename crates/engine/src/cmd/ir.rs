@@ -285,6 +285,34 @@ pub fn specs() -> Vec<CommandSpec> {
                 }))
             }
         ),
+        cmd!(
+            "develop.irReset",
+            "Reset IR White Balance & Mix",
+            [],
+            None,
+            "{} — resets White Balance to As Shot (clearing wide IR WB) and resets the Channel Mixer, active IR mix, and Chrome E-6 finish/roll-off in one undo step",
+            has_active,
+            |s, _| {
+                const C: &str = "develop.irReset";
+                let id = active(s, C)?;
+                let info = s.source_info(id);
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                clear_chrome_finish(&mut d);
+                d.channel_mixer = lightcraft_develop::ChannelMixer::default();
+                d.ir_mix = None;
+                d.wb = lightcraft_develop::WhiteBalance {
+                    mode: lightcraft_develop::WbMode::AsShot,
+                    temp: info.as_shot_temp,
+                    tint: info.as_shot_tint,
+                    ir_temp: 0.0,
+                    ir_tint: 0.0,
+                    scale: d.wb.scale,
+                };
+                lightcraft_pipeline::local::normalize_wb(&mut d, &info);
+                s.set_develop(id, d, "Reset IR WB & Mix")?;
+                Ok(json!({"ok": true}))
+            }
+        ),
     ]
 }
 
@@ -581,6 +609,29 @@ mod tests {
         let d = s.develop_of(pid).unwrap();
         assert_eq!(d.profile.id, "lc.vivid");
         assert!(d.channel_mixer.is_identity());
+        assert!(d.point_colors.is_empty());
+        assert!(d.curve.master.is_empty());
+
+        // Resetting channelMixer section clears Chrome finish & roll-off too
+        s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();
+        s.execute("develop.resetSection", &json!({"section": "channelMixer"})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(active_chrome_look(&d), None);
+        assert!(d.channel_mixer.is_identity());
+        assert!(d.point_colors.is_empty());
+        assert!(d.curve.master.is_empty());
+
+        // `develop.irReset` resets WB (including wide IR WB) and Chrome look/finish/roll-off together
+        s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();
+        s.execute("develop.set", &json!({"control": "wb.irTemp", "value": -80.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "wb.irTint", "value": 45.0})).unwrap();
+        s.execute("develop.irReset", &json!({})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.wb.mode, lightcraft_develop::WbMode::AsShot);
+        assert_eq!(d.wb.ir_temp, 0.0);
+        assert_eq!(d.wb.ir_tint, 0.0);
+        assert!(d.channel_mixer.is_identity());
+        assert!(d.ir_mix.is_none());
         assert!(d.point_colors.is_empty());
         assert!(d.curve.master.is_empty());
 

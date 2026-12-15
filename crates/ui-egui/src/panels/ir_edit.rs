@@ -171,10 +171,11 @@ pub(super) fn picker_bar_with_wb_tip(
                 }
             }
             if text_button(ui, reset_id, "Reset", false)
-                .on_hover_text(crate::i18n::tr("Reset the Channel Mixer and active infrared mix back to neutral identity"))
+                .on_hover_text(crate::i18n::tr("Reset White Balance to As Shot and clear the Channel Mixer / active IR look"))
                 .clicked()
             {
-                let _ = app.run("develop.resetSection", json!({"section": reset_section}));
+                let _ = reset_section;
+                let _ = app.run("develop.irReset", json!({}));
             }
         });
     });
