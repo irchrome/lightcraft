@@ -10,9 +10,12 @@
 
 use egui::{CornerRadius, Sense, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_catalog::{MediaKind, PhotoId};
-use lightcraft_develop::DevelopSettings;
+use lightcraft_develop::{ControlSpec, DevelopSettings, Section, Track};
 use lightcraft_engine::cmd::dcp_profiles::is_dcp_id;
-use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look, has_e6_rolloff, preview_chrome_look};
+use lightcraft_pipeline::ir_chrome::{
+    IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount, has_e6_rolloff,
+    preview_chrome_look, preview_chrome_style,
+};
 use serde_json::json;
 
 use super::edit::{control, sub_title};
@@ -20,8 +23,20 @@ use super::ir_edit::{is_chrome_profile, legacy_dcp_profile_block, picker_bar_wit
 use super::ir_mix::run;
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::{flyout_row, one_line, register, text_button};
+use crate::widgets::{flyout_row, one_line, register, slider, text_button};
 use crate::{HoverPreview, LightcraftApp};
+
+const STYLE_AMOUNT_SPEC: ControlSpec = ControlSpec {
+    id: "irChromeStyleAmount",
+    label: "Amount",
+    section: Section::Color,
+    min: 0.0,
+    max: 150.0,
+    default: 100.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Plain,
+};
 
 fn chrome_base_tip(base: IrChromeBase) -> &'static str {
     match base {
@@ -94,6 +109,45 @@ fn chrome_base_row(
     let resp = resp.on_hover_text(format!("{label}\n{}", crate::i18n::tr(chrome_base_tip(base))));
     if resp.clicked() {
         run(app, ui, "develop.irChromeLook", json!({"base": base.id(), "finish": current_finish.id(), "rolloff": current_rolloff}));
+    }
+}
+
+fn chrome_style_chip(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    d: &DevelopSettings,
+    style: IrChromeStyle,
+    active: bool,
+    amount_pct: f64,
+    width: f32,
+) {
+    let t = Tokens::get(ui.ctx());
+    let label = crate::i18n::tr(style.label());
+    let (r, resp) = ui.allocate_exact_size(vec2(width.max(36.0), 24.0), Sense::click());
+    crate::widgets::announce_selected(&resp, label.to_string(), active);
+    register(ui, format!("irChromeStyle:{}", style.id()), r);
+    let fill = if active {
+        t.tool_active
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.inset
+    };
+    let border = if active { t.accent } else { t.button_border };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let text_c = if active { t.text } else { t.text_label };
+    let galley = one_line(p, label, t.font(11.5), text_c, (r.width() - 10.0).max(16.0));
+    p.galley(pos2(r.left() + 6.0, r.center().y - galley.size().y / 2.0), galley, text_c);
+    if resp.hovered() && !active {
+        app.hover_preview = Some(HoverPreview {
+            label: format!("{}: {}", crate::i18n::tr("Look Presets"), label),
+            settings: preview_chrome_style(d, style, amount_pct / 100.0),
+        });
+    }
+    let resp = resp.on_hover_text(format!("{label}\n{}", crate::i18n::tr(style.tip())));
+    if resp.clicked() {
+        run(app, ui, "develop.irChromeStyle", json!({"style": style.id(), "amount": amount_pct}));
     }
 }
 
@@ -219,6 +273,55 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         }
     });
 
+    sub_title(ui, "Look Presets");
+    let active_style = active_chrome_style_with_amount(d);
+    let amt_id = egui::Id::unique("irChromeStyleAmountPct");
+    let drag_id = egui::Id::unique("irChromeStyleAmountDragging");
+    let is_dragging: bool = ui.data(|m| m.get_temp(drag_id)).unwrap_or(false);
+    let amount_pct: f64 = if is_dragging {
+        ui.data(|m| m.get_temp(amt_id)).unwrap_or(100.0)
+    } else if let Some((_, a)) = active_style {
+        (a * 100.0).round()
+    } else {
+        ui.data(|m| m.get_temp(amt_id)).unwrap_or(100.0)
+    };
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let gap = 4.0;
+        let col_w = ((ui.available_width() - gap) * 0.5).max(36.0);
+        for pair in IrChromeStyle::ALL.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &style in pair {
+                    let is_active = active_style.is_some_and(|(s, _)| s == style);
+                    chrome_style_chip(app, ui, d, style, is_active, amount_pct, col_w);
+                }
+            });
+        }
+    });
+    let out = slider(ui, &STYLE_AMOUNT_SPEC, amount_pct, true, None);
+    if out.drag_started {
+        ui.data_mut(|m| m.insert_temp(drag_id, true));
+    }
+    if let Some(v) = out.value {
+        ui.data_mut(|m| m.insert_temp(amt_id, v));
+        if let Some((st, _)) = active_style {
+            if out.drag_stopped {
+                ui.data_mut(|m| m.insert_temp(drag_id, false));
+                run(app, ui, "develop.irChromeStyle", json!({"style": st.id(), "amount": v}));
+            } else {
+                app.hover_preview = Some(HoverPreview {
+                    label: format!("{}: {} ({:.0}%)", crate::i18n::tr("Look Presets"), crate::i18n::tr(st.label()), v),
+                    settings: preview_chrome_style(d, st, v / 100.0),
+                });
+            }
+        } else if out.drag_stopped {
+            ui.data_mut(|m| m.insert_temp(drag_id, false));
+        }
+    } else if out.drag_stopped || out.cancelled {
+        ui.data_mut(|m| m.insert_temp(drag_id, false));
+    }
+
     sub_title(ui, "Color Grading");
     control(app, ui, d, "color.vibrance", true);
     control(app, ui, d, "color.saturation", true);
@@ -265,7 +368,7 @@ mod tests {
 
     use lightcraft_catalog::{MediaKind, Op, Photo, Source};
     use lightcraft_engine::Session;
-    use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome_look};
+    use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_look, active_chrome_style};
     use serde_json::json;
 
     use crate::headless::Headless;
@@ -346,6 +449,13 @@ mod tests {
                 "button:irChromeFinish:portrait",
                 "button:irChromeFinish:coral",
                 "button:irChromeRolloff",
+                "irChromeStyle:true-crimson",
+                "irChromeStyle:faded-vintage",
+                "irChromeStyle:summer-vintage",
+                "irChromeStyle:autumn-vintage",
+                "irChromeStyle:deep-red-cobalt",
+                "irChromeStyle:nuclear-magenta",
+                "slider:irChromeStyleAmount",
                 "flyout:irAeroHsl",
                 "flyout:irAeroCalib",
             ],
@@ -410,6 +520,30 @@ mod tests {
             Some((IrChromeBase::Cooling80ANative, IrChromeFinish::ClassicE6, true))
         );
 
+        assert_look_presets_preview_apply_and_undo(&mut h, pid);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn assert_look_presets_preview_apply_and_undo(h: &mut Headless, pid: lightcraft_catalog::PhotoId) {
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": "irChromeStyle:true-crimson"}), T)["ok"], true);
+        let preview_style = h.app.hover_preview.as_ref().expect("hover preview style");
+        assert_eq!(active_chrome_style(&preview_style.settings), Some(IrChromeStyle::TrueCrimson));
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irChromeStyle:true-crimson"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_eq!(active_chrome_style(&h.app.session.develop_of(pid).unwrap()), Some(IrChromeStyle::TrueCrimson));
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irChromeStyle:nuclear-magenta"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_eq!(active_chrome_style(&h.app.session.develop_of(pid).unwrap()), Some(IrChromeStyle::NuclearMagenta));
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "irChromeStyle:nuclear-magenta"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert_eq!(active_chrome_style(&h.app.session.develop_of(pid).unwrap()), None);
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.settle(SETTLE);
+        assert_eq!(active_chrome_style(&h.app.session.develop_of(pid).unwrap()), Some(IrChromeStyle::NuclearMagenta));
     }
 }
