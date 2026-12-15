@@ -11,24 +11,41 @@ An infrared photography fork of [storytold/lightcraft](https://github.com/storyt
 
 ## Download (macOS, Windows & Linux)
 
-Prebuilt **0.23.0-ir.1-alpha.1** binaries for macOS (Apple Silicon, `aarch64`), Windows (`x64`), and Linux (`x86_64` `.deb` and `.rpm`) are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) ([latest release](https://github.com/irchrome/lightcraft/releases/latest)):
+Two beta tracks are currently available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) — **0.23 Beta** (recommended, rebased on upstream `v0.23.0`) and **0.22 Beta** (previous `v0.22.0` baseline kept available during the transition):
+
+| Release | Upstream base | Platforms | Link |
+|---|---|---|---|
+| **0.23.0-ir.1-beta.1** *(recommended)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.1](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.1) |
+| **0.22.0-ir.1-beta.6** *(previous beta)* | `v0.22.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP) | [Download v0.22.0-ir.1-beta.6](https://github.com/irchrome/lightcraft/releases/tag/v0.22.0-ir.1-beta.6) |
+
+### Differences between 0.23 Beta and 0.22 Beta
+
+| Area | `0.22.0-ir.1-beta.6` | `0.23.0-ir.1-beta.1` |
+|---|---|---|
+| **Upstream base & UI** | Upstream `v0.22.0` (custom fork `ChannelMixer` patch stack) | Upstream `v0.23.0` with merged upstream `ChannelMixer` (PR #3579), Craft UI panels/menus, and v0.23.0 catalog & accessibility updates |
+| **AI Mask Copy / Paste / Sync** | Copies source photo's baked segmentation raster verbatim | Automatically strips source rasters and recomputes `Subject` / `Sky` / `Background` / `Describe` masks for each target photo + adds **`Update AI Mask`** (`mask.recompute`) |
+| **AI Mask & Masking Speed** | CPU readback + CPU guided filter on every render; pin centroid decoded every UI frame | Full GPU shader evaluation for AI masks (`mask.wgsl` / `map.wgsl`), cached mask planes (`StageCache`/`GpuStages`), cached pin centroids, LUT base64 decode, and BEN2 Metal mask/grid caching & lower peak VRAM |
+| **Masking Overlay Opacity** | Opacity slider disabled in `Auto` overlay mode until `O` is toggled | Opacity slider stays active whenever the colored overlay is visible (`Auto` mode, `Show all overlays`, or `O`) |
+| **IR / Aerochrome Reset** | `Reset` cleared only `Channel Mixer`, leaving WB, E-6 finish, and roll-off curves behind | `Reset` (`develop.irReset`) resets WB to `As Shot`, `Channel Mixer`, active IR mix, and Chrome E-6 finish / roll-off in one Undo step |
+| **Linux Packaging** | Build from source only | Prebuilt pure-Rust `.deb` (Debian/Ubuntu) and `.rpm` (Fedora/RHEL/openSUSE) packages |
+| **IR Workflows & MIDI** | Full IR-False-Color, IR-Mono, Aerochrome, SuperBlue, Mono/Debayer, Open AI Masks, X-Touch Mini MIDI | 100% parity with all `0.22` IR features, profiles, and X-Touch Mini MIDI controller |
 
 **macOS (Apple Silicon, `aarch64`):**
 1. Download `LightCraft-IR-*-macos-aarch64.dmg` (pure Rust, `MIT OR Apache-2.0`, without LibRaw).
-2. Open the DMG and drag **`LightCraft IR 0.23 Alpha.app`** (or **`LightCraft IR.app`** on stable builds) into `/Applications`. Alpha builds keep isolated settings and catalog folders under `~/Library/Application Support/LightCraft IR 0.23 Alpha/` so existing `0.22` Beta installs are untouched.
+2. Open the DMG and drag **`LightCraft IR.app`** into `/Applications`.
 3. Because community fork builds are ad-hoc signed, on first launch run:
    ```sh
-   xattr -dr com.apple.quarantine "/Applications/LightCraft IR 0.23 Alpha.app"
+   xattr -dr com.apple.quarantine "/Applications/LightCraft IR.app"
    ```
    *(or allow it in **System Settings → Privacy & Security → Open Anyway**).*
 
 **Windows (`x64`, portable):**
 1. Download `LightCraft-IR-*-windows-x64-portable.zip` (pure Rust, `MIT OR Apache-2.0`, static CRT — no VC++ redistributable required).
-2. Extract the archive and run **`LightCraft-IR-Alpha.exe`** (or **`LightCraft-IR.exe`**; CLI `lightcraft-cli.exe` is also included).
+2. Extract the archive and run **`LightCraft-IR.exe`** (CLI `lightcraft-cli.exe` is also included).
 
-**Linux (`x86_64`, `.deb` / `.rpm`):**
-1. Download `lightcraft-ir-alpha_*.deb` (Debian/Ubuntu) or `lightcraft-ir-alpha-*.rpm` (Fedora/RHEL/openSUSE) — pure Rust (`MIT OR Apache-2.0`).
-2. Alpha packages install side-by-side (`lightcraft-ir-alpha` / `lightcraft-ir-alpha-cli`) with isolated storage under `~/.local/share/lightcraft-ir-alpha/`, without conflicting with stable `lightcraft-ir`.
+**Linux (`x86_64`, `.deb` / `.rpm` — `0.23` Beta):**
+1. Download `lightcraft-ir_*.deb` (Debian/Ubuntu) or `lightcraft-ir-*.rpm` (Fedora/RHEL/openSUSE) — pure Rust (`MIT OR Apache-2.0`).
+2. Install with `sudo apt install ./lightcraft-ir_*.deb` or `sudo dnf install ./lightcraft-ir-*.rpm`.
 
 > **Note:** Prebuilt releases are pure Rust (`MIT OR Apache-2.0`) and do **not** bundle LibRaw. If you need Nikon High Efficiency NEF (`HE` / `HE★`) decoding, build locally with `--features lightcraft/nikon-he,lightcraft-cli/nikon-he` against a local LibRaw build (see [`IR-FORK.md`](IR-FORK.md)).
 
