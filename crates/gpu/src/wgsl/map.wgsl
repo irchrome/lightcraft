@@ -134,6 +134,23 @@ fn xguided_ab(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     dst[2u * i + 1u] = mp - k * mi;
 }
 
+// Coefficients (a, b, edge) for AI segmentation guided filtering (`masks::sample_seg`).
+@compute @workgroup_size(256)
+fn xguided_seg_ab(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let mi = a[2u * i];
+    let mp = a[2u * i + 1u];
+    let v = max(b[2u * i + 1u] - mi * mi, 0.0);
+    let denom = v + pf(1u);
+    let k = (b[2u * i] - mi * mp) / denom;
+    dst[3u * i] = k;
+    dst[3u * i + 1u] = mp - k * mi;
+    dst[3u * i + 2u] = v / denom;
+}
+
 // q = clamp(a·guide + b, 0, 1) (a: guide, b: blurred coefficients, c: the input p), then
 // P[1] = 0: max(p, q) (Auto Mask strokes); 1: p + (q − p)·P[2] (Refine Edges).
 @compute @workgroup_size(256)

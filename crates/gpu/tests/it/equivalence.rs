@@ -2954,3 +2954,145 @@ fn mono_film_bypasses_gpu_cleanly_and_default_keeps_parity() {
     let cpu = render(&src, &info, &s, &req).image;
     assert_eq!((cpu.width, cpu.height), (160, 120));
 }
+
+#[test]
+fn cached_masks_with_warp_and_on_photo_match_cpu_across_edits() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 192, 128);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.optics.distortion = -12.0;
+    s.masks = vec![
+        Mask {
+            id: 1,
+            name: "Subject".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Subject }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: 0.4, clarity: 25.0, ..Default::default() },
+        },
+        Mask {
+            id: 2,
+            name: "Radial".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Radial { center: Point::new(0.45, 0.5), rx: 0.3, ry: 0.25, angle: 20.0, feather: 50.0, invert: false },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { highlights: -35.0, ..Default::default() },
+        },
+        Mask {
+            id: 3,
+            name: "Background".into(),
+            visible: true,
+            invert: true,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: true, shape: MaskShape::Background }],
+            adjust: lightcraft_develop::LocalAdjustments { shadows: 20.0, ..Default::default() },
+        },
+        Mask {
+            id: 4,
+            name: "Luma".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: false,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::LuminanceRange { lo: 0.2, hi: 0.8, lo_feather: 0.1, hi_feather: 0.1 },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { saturation: 15.0, ..Default::default() },
+        },
+    ];
+    let req = RenderRequest::fit(192, 128);
+    let cache = StageCache::default();
+    let verify = |label: &str, settings: &DevelopSettings, r: &RenderRequest| {
+        let cpu = render(&src, &info, settings, r).image;
+        let fresh = lightcraft_gpu::try_render(&src, &info, settings, r, None).expect("fresh gpu").image;
+        let cached = lightcraft_gpu::try_render(&src, &info, settings, r, Some(&cache)).expect("cached gpu").image;
+        assert_eq!(cached, fresh, "{label}: cached GPU render drifted from fresh GPU render");
+        let (mean, max, _) = diff(&cpu, &cached);
+        assert!(mean < MEAN_LSB && max <= MAX_LSB, "{label}: mean {mean:.3}, max {max}");
+    };
+
+    verify("initial", &s, &req);
+    s.light.exposure = 0.7;
+    s.light.highlights = -40.0;
+    s.masks[0].adjust.exposure = -0.2;
+    verify("exposure+highlights", &s, &req);
+    s.masks[2].adjust.amount = 135.0;
+    verify("mask amount", &s, &req);
+    s.wb.mode = WbMode::Custom;
+    s.wb.temp = 6800.0;
+    verify("wb change", &s, &req);
+    let overlay_one =
+        RenderRequest { overlay: lightcraft_pipeline::Overlay::Mask { id: 1, view: Default::default(), color: [230, 30, 40], opacity: 50 }, ..req };
+    verify("single mask overlay", &s, &overlay_one);
+    let overlay_all =
+        RenderRequest { overlay: lightcraft_pipeline::Overlay::AllMasks { view: Default::default(), color: [230, 30, 40], opacity: 50 }, ..req };
+    verify("all masks overlay", &s, &overlay_all);
+}
+
+#[test]
+fn ai_seg_masks_match_cpu() {
+    use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, SegMask};
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 192, 128);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let side = 32usize;
+    let logits: Vec<f32> = (0..side * side)
+        .map(|i| {
+            let x = (i % side) as f32 / side as f32 - 0.5;
+            let y = (i / side) as f32 / side as f32 - 0.5;
+            if x * x + y * y < 0.08 { 6.0 } else { -6.0 }
+        })
+        .collect();
+    let coarse = SegMask::from_logits(side, &logits);
+    let patch = SegMask::from_logits_in(16, &vec![5.0; 16 * 16], [0.35, 0.35, 0.65, 0.65]);
+
+    for (label, edge, invert, with_patch) in
+        [("seg default", 0.0, false, false), ("seg hard edge", -60.0, false, true), ("seg feathered inverted", 40.0, true, false)]
+    {
+        let mut s = DevelopSettings::default();
+        s.masks.push(Mask {
+            id: 1,
+            name: label.into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent {
+                name: Some("Subject".into()),
+                op: MaskOp::Add,
+                invert,
+                shape: MaskShape::Prompt {
+                    text: "subject".into(),
+                    seg: Some(coarse.clone()),
+                    detail: if with_patch { vec![patch.clone()] } else { vec![] },
+                    edge,
+                },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: 0.6, saturation: 20.0, ..Default::default() },
+        });
+        let req = RenderRequest::fit(192, 128);
+        let cpu = render(&src, &info, &s, &req).image;
+        let gpu = lightcraft_gpu::try_render(&src, &info, &s, &req, None).expect("gpu render").image;
+        let (mean, max, _) = diff(&cpu, &gpu);
+        // Full-res GPU guided filter vs CPU subsampled fast guided filter can differ slightly along steep high-contrast edges.
+        assert!(mean < 0.5 && max <= 32, "{label}: mean {mean:.3}, max {max}");
+    }
+}

@@ -2154,6 +2154,113 @@ fn guided_cross(cx: &mut Cx<'_>, guide: &Buf, p: &Buf, w: usize, h: usize, sigma
     q
 }
 
+/// Evaluate an AI segmentation (`MaskShape::Object` / `MaskShape::Prompt`) on the GPU: bilinearly
+/// sample `coarse` and `detail` logit grids, guided-filter logits by `log_l` when the grid is
+/// coarser than the output (`masks::sample_seg`), apply sigmoid, optional feathering (`edge > 0`),
+/// and `invert`. Avoids the GPU→CPU readback of `log_l` and CPU guided filter on every render.
+#[allow(clippy::too_many_arguments)]
+fn eval_seg_gpu(
+    cx: &mut Cx<'_>,
+    lin: &Buf,
+    log_l: &Buf,
+    alpha: &Buf,
+    seg: Option<&lightcraft_develop::SegMask>,
+    detail: &[lightcraft_develop::SegMask],
+    edge: f64,
+    invert: bool,
+    frame: &lightcraft_pipeline::geometry::Frame,
+    w: usize,
+    h: usize,
+) -> Buf {
+    let n = w * h;
+    let decode = |s: &lightcraft_develop::SegMask| -> Option<(Vec<f32>, usize, [f64; 4])> { Some((s.logits()?, s.side as usize, s.bounds()?)) };
+    let patches: Vec<_> = detail.iter().take(lightcraft_develop::segmask::MAX_DETAIL).filter_map(decode).collect();
+    let coarse = seg.and_then(decode);
+    if coarse.is_none() && patches.is_empty() {
+        let z = cx.zeroed(n);
+        if invert {
+            cx.run("finalize", &[n as u32, 0, 0, 1, 1f32.to_bits()], &[None, None, None, Some(log_l), Some(&z)], groups1(n));
+        }
+        return z;
+    }
+
+    let e = (edge / 100.0).clamp(-1.0, 1.0) as f32;
+    let gain = if e < 0.0 { 1.0 - 7.0 * e } else { 1.0 };
+
+    let total_grids = patches.len() + usize::from(coarse.is_some());
+    let total_logits: usize = patches.iter().map(|(l, _, _)| l.len()).sum::<usize>() + coarse.as_ref().map_or(0, |(l, _, _)| l.len());
+    let mut aux = Vec::with_capacity(6 * total_grids + total_logits);
+    let mut off = 6 * total_grids;
+    let push_hdr = |aux: &mut Vec<f32>, off: &mut usize, side: usize, r: [f64; 4], len: usize| {
+        aux.extend_from_slice(&[*off as f32, side as f32, r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
+        *off += len;
+    };
+    for (l, side, r) in &patches {
+        push_hdr(&mut aux, &mut off, *side, *r, l.len());
+    }
+    if let Some((l, side, r)) = &coarse {
+        push_hdr(&mut aux, &mut off, *side, *r, l.len());
+    }
+    for (l, _, _) in &patches {
+        aux.extend_from_slice(l);
+    }
+    if let Some((l, _, _)) = &coarse {
+        aux.extend_from_slice(l);
+    }
+
+    let m = frame.out_to_norm(w, h).0;
+    let mut p = vec![w as u32, h as u32, 5, 0];
+    p.extend(m.map(|v| (v as f32).to_bits()));
+    p.extend([gain.to_bits(), patches.len() as u32, u32::from(coarse.is_some())]);
+
+    let aux_buf = cx.gpu.upload(&aux);
+    let logits = cx.gpu.buffer(n);
+    cx.run("shape", &p, &[Some(lin), Some(log_l), Some(&aux_buf), Some(&logits), Some(alpha)], groups2(w, h, [16, 16]));
+
+    let px = frame.px_per_long(w) / frame.ow.max(frame.oh).max(1e-9);
+    let cell = coarse
+        .iter()
+        .chain(&patches)
+        .map(|(_, side, r)| ((r[2] - r[0]) * frame.ow).max((r[3] - r[1]) * frame.oh) * px / (*side).max(1) as f64)
+        .fold(0.0, f64::max);
+
+    let invert_now = invert && e <= 0.0;
+    if cell >= 1.0 {
+        let sigma = ((1.5 * cell) as f32).clamp(0.5, w.max(h) as f32);
+        let (m0, m1) = (cx.gpu.buffer(2 * n), cx.gpu.buffer(2 * n));
+        map(cx, "xguided_pre", n, &[0], [Some(log_l), Some(&logits), None], &m0);
+        map(cx, "xguided_pre", n, &[1], [Some(log_l), Some(&logits), None], &m1);
+        let (b0, b1) = (gaussian(cx, &m0, w, h, 2, sigma), gaussian(cx, &m1, w, h, 2, sigma));
+        let ab = cx.gpu.buffer(3 * n);
+        map(cx, "xguided_seg_ab", n, &[0.01f32.to_bits()], [Some(&b0), Some(&b1), None], &ab);
+        let ab = gaussian(cx, &ab, w, h, 3, sigma);
+        cx.run(
+            "seg_apply",
+            &[n as u32, 1, gain.to_bits(), u32::from(invert_now)],
+            &[Some(&b0), Some(log_l), Some(&ab), Some(&logits), Some(alpha)],
+            groups1(n),
+        );
+    } else {
+        cx.run(
+            "seg_apply",
+            &[n as u32, 0, gain.to_bits(), u32::from(invert_now)],
+            &[Some(lin), Some(log_l), Some(&aux_buf), Some(&logits), Some(alpha)],
+            groups1(n),
+        );
+    }
+
+    if e > 0.0 {
+        let sigma = (e * 0.02 * frame.px_per_long(w) as f32).max(0.5);
+        let blurred = gaussian(cx, &logits, w, h, 1, sigma);
+        if invert {
+            cx.run("finalize", &[n as u32, 0, 0, 1, 1f32.to_bits()], &[None, None, None, Some(&logits), Some(&blurred)], groups1(n));
+        }
+        blurred
+    } else {
+        logits
+    }
+}
+
 /// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`): their alpha planes (concatenated,
 /// followed by the blurred chromaticity when local Moiré / Noise need it) and their adjustment
 /// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. A mask whose alpha `alphas`
@@ -2295,6 +2402,12 @@ fn masks(
                         (shape_kernel, aux) = brush_aux(&dabs, true);
                         Some(4)
                     }
+                }
+                MaskShape::Object { seg, detail, edge, .. } | MaskShape::Prompt { seg, detail, edge, .. }
+                    if !warped && (seg.is_some() || !detail.is_empty()) =>
+                {
+                    own = Some(eval_seg_gpu(cx, lin, &prep.log_l, &alpha, seg.as_ref(), detail, *edge, comp.invert, frame, w, h));
+                    None
                 }
                 _ => None,
             };

@@ -829,20 +829,50 @@ pub(crate) fn component_pin(shape: &MaskShape) -> Option<Point> {
 }
 
 /// The middle of what a segmentation selects (the mean of its cells inside the mask), else of the
-/// part of the image it covers; `None` when it is damaged.
+/// part of the image it covers; `None` when it is damaged. Cached per mask blob so painting pins
+/// every frame never re-decompresses a 512×512 `SegMask` on the UI thread.
 fn seg_center(seg: &lightcraft_develop::SegMask) -> Option<Point> {
-    let [x0, y0, x1, y1] = seg.bounds()?;
-    let logits = seg.logits()?;
-    let side = seg.side as usize;
-    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
-    for (i, _) in logits.iter().enumerate().filter(|(_, l)| **l > 0.0) {
-        sx += (i % side) as f64 + 0.5;
-        sy += (i / side) as f64 + 0.5;
-        n += 1;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    thread_local! {
+        static CACHE: RefCell<HashMap<u64, Option<Point>>> = RefCell::new(HashMap::new());
     }
-    let cells = n as f64 * side as f64;
-    let (u, v) = if n == 0 { (0.5, 0.5) } else { (sx / cells, sy / cells) };
-    Some(Point::new(x0 + u * (x1 - x0), y0 + v * (y1 - y0)))
+
+    let mut h = DefaultHasher::new();
+    seg.side.hash(&mut h);
+    seg.rect.map(|r| r.map(f64::to_bits)).hash(&mut h);
+    seg.data.hash(&mut h);
+    let key = h.finish();
+
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+
+    let computed = (|| {
+        let [x0, y0, x1, y1] = seg.bounds()?;
+        let logits = seg.logits()?;
+        let side = seg.side as usize;
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
+        for (i, _) in logits.iter().enumerate().filter(|(_, l)| **l > 0.0) {
+            sx += (i % side) as f64 + 0.5;
+            sy += (i / side) as f64 + 0.5;
+            n += 1;
+        }
+        let cells = n as f64 * side as f64;
+        let (u, v) = if n == 0 { (0.5, 0.5) } else { (sx / cells, sy / cells) };
+        Some(Point::new(x0 + u * (x1 - x0), y0 + v * (y1 - y0)))
+    })();
+
+    CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(key, computed);
+    });
+    computed
 }
 
 /// The gradient a drag on the photo draws while the Linear or Radial Gradient tool is picked: its

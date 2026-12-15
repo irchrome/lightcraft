@@ -156,7 +156,23 @@ pub(crate) fn de_detail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Se
     d.deserialize_seq(Capped)
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_LUT: [u8; 256] = {
+    let mut lut = [0xFFu8; 256];
+    let mut i = 0u8;
+    while i < 26 {
+        lut[(b'A' + i) as usize] = i;
+        lut[(b'a' + i) as usize] = i + 26;
+        i += 1;
+    }
+    let mut d = 0u8;
+    while d < 10 {
+        lut[(b'0' + d) as usize] = d + 52;
+        d += 1;
+    }
+    lut[b'+' as usize] = 62;
+    lut[b'/' as usize] = 63;
+    lut
+};
 
 use craft_mime::transfer::base64 as base64_encode;
 
@@ -172,8 +188,11 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
         if padded {
             return None;
         }
-        let v = B64.iter().position(|b| *b == c)? as u32;
-        acc = (acc << 6) | v;
+        let v = B64_LUT[c as usize];
+        if v == 0xFF {
+            return None;
+        }
+        acc = (acc << 6) | u32::from(v);
         bits += 6;
         if bits >= 8 {
             bits -= 8;

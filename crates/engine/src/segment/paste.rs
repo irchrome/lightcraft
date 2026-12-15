@@ -347,7 +347,16 @@ impl Pending {
                     ),
                     worker::Kind::Clicks(Session::model_clicks(&super::clicks_of(hint, exclude))),
                 ),
-                MaskShape::Prompt { text, .. } => (Request::Text(text.clone()), worker::Kind::Text(text.clone())),
+                MaskShape::Prompt { text, .. } => {
+                    let kind = if s.segmenter.uses_open_stack()
+                        && let Some(auto) = super::AutoKind::from_component(shape.name.as_deref(), text)
+                    {
+                        worker::Kind::Auto(auto)
+                    } else {
+                        worker::Kind::Text(text.clone())
+                    };
+                    (Request::Text(text.clone()), kind)
+                }
                 _ => return Err("not an AI selection".into()),
             };
             let id = target.id;
@@ -376,7 +385,17 @@ impl Pending {
             };
             let (tx, rx) = mpsc::channel();
             let cpu = s.segmenter.run_on == RunOn::Cpu;
-            let job = worker::Job { dir: s.segmenter.model_dir()?, cpu, key, render: Some(render), missing, kind, tag: Tag::Wait, reply: tx };
+            let job = worker::Job {
+                dir: s.segmenter.model_dir()?,
+                open_dirs: s.segmenter.open_dirs.clone(),
+                cpu,
+                key,
+                render: Some(render),
+                missing,
+                kind,
+                tag: Tag::Wait,
+                reply: tx,
+            };
             s.segmenter.worker.submit(job)?;
             self.flight = Some(Flight { selection, rx, started: Instant::now(), memo: Some(memo) });
             return Ok(());

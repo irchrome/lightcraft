@@ -919,6 +919,20 @@ pub fn specs() -> Vec<CommandSpec> {
             s.active_mask = optional_mask_id(p, "mask.select")?;
             ok()
         }),
+        cmd!(
+            "mask.recompute",
+            "Update AI Masks",
+            ["Photo"],
+            None,
+            "{id?: maskId, ids?: [photoId]} — recompute AI masks (Subject, Sky, Background, Describe, Object) for the photo(s)",
+            has_active,
+            |s, p| {
+                let only_mask = optional_mask_id(p, "mask.recompute")?;
+                let ids = if only_mask.is_some() { vec![s.active().ok_or_else(|| bad("mask.recompute", "no active photo"))?] } else { s.targets(p)? };
+                let queued = s.recompute_ai_masks(&ids, only_mask)?;
+                Ok(json!({"recomputed": queued, "pending": s.segmenter.background && queued > 0}))
+            }
+        ),
         cmd!("mask.delete", "Delete Mask", [], None, "{id?}", has_active, |s, p| {
             let mid = mask_id(p, s.active_mask, "mask.delete")?;
             masks_edit(s, "mask.delete", "Delete Mask", |masks, active| {

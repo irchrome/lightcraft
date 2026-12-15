@@ -445,6 +445,23 @@ fn overlay_parent_noncolored_and_hidden_overlay_refuse_opacity_but_keep_view_pre
     assert_eq!(f.domain(), returned);
 }
 #[test]
+fn auto_shown_mask_enables_opacity_slider_when_mask_overlay_toggle_is_off() {
+    let mut f = Fixture::new();
+    // Newly created mask with no settings yet: overlay is auto-shown even though `mask_overlay` is false.
+    f.app.ui.mask_overlay = false;
+    f.app.ui.mask_overlay_hidden.clear();
+    f.app.run("mask.add", json!({"kind": "radial"})).unwrap();
+    f.frame(vec![]);
+    let before = f.app.ui.mask_overlay_opacity;
+    let track = f.rect(TRACK);
+    f.click_at(egui::pos2(track.right() - 1.0, track.center().y));
+    assert!(
+        (f.app.ui.mask_overlay_opacity - before).abs() > 1.0,
+        "opacity slider must be editable when the mask overlay is auto-shown (was {before}, now {})",
+        f.app.ui.mask_overlay_opacity
+    );
+}
+#[test]
 fn overlay_parent_disabled_measurement_and_sizing_cannot_edit_or_replay() {
     for probe in [Probe::Disabled, Probe::Measure, Probe::Sizing] {
         let mut f = Fixture::new();

@@ -1825,6 +1825,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let d = s.develop_of(id).unwrap_or_default();
                 s.clipboard = Some(lightcraft_develop::extract_groups(&d, &s.copy_groups));
+                s.clipboard_source = Some(id);
                 Ok(json!({"groups": s.copy_groups}))
             }
         ),
@@ -1883,11 +1884,24 @@ pub fn specs() -> Vec<CommandSpec> {
                 let d = s.develop_of(id).unwrap_or_default();
                 let partial = lightcraft_develop::extract_groups(&d, &groups);
                 let ids: Vec<PhotoId> = s.selection.ids.clone().into_iter().filter(|x| *x != id).collect();
-                let (ops, failed) = paste_ops(s, &ids, Some(&d.profile.id), &partial, "Sync Settings");
+                let has_masks = partial.get("masks").is_some();
+                let mut recompute = Vec::new();
+                let PasteItems { settings, kept_profiles, failed } = paste_items(s, &ids, Some(&d.profile.id), &partial);
+                let keep = crate::LensBlurKeep::of_partial(&partial);
+                let ops: Vec<_> = settings
+                    .into_iter()
+                    .filter_map(|(x, mut next)| {
+                        if has_masks {
+                            recompute.extend(s.prepare_transferred_masks(x, &mut next));
+                        }
+                        s.develop_op_carried(x, next, "Sync Settings", keep, kept_profiles.contains(&x))
+                    })
+                    .collect();
                 let n = ops.len();
                 // nothing to change: no empty undo step, which would clear the redo history
                 if n > 0 {
                     s.commit("Sync Settings", Op::Batch { ops })?;
+                    s.recompute_transferred_masks(recompute);
                 }
                 failed.remember(s);
                 Ok(pasted(n, &failed.listed))
@@ -2001,6 +2015,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
                 // `id` names the preset here: the photos are `ids`, else the selection
                 let ids = s.targets(&json!({"ids": p.get("ids")}))?;
+                let has_masks = preset.settings.get("masks").is_some();
+                let mut recompute = Vec::new();
                 let (mut ops, mut kept_noop) = (Vec::new(), false);
                 let (mut kept, mut masks_skipped) = (0usize, 0usize);
                 // a preset that names white balance numbers and no mode, applied to a photo on Auto: the numbers are set (Auto
@@ -2019,6 +2035,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Err(e) = super::negative::measure_for_preset_choice(s, id, &before, &mut next, &preset.settings, "preset.apply") {
                         log::warn!("Measuring photo {} for preset {}: {e}", id.0, preset.id);
                         continue;
+                    }
+                    if has_masks {
+                        recompute.extend(s.prepare_transferred_masks(id, &mut next));
                     }
                     if kept_own {
                         s.note_kept_own_profile(id);
@@ -2045,6 +2064,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // (otherwise committed as ever, an empty batch included)
                 if !(ops.is_empty() && kept_noop) {
                     s.commit_keeping_wb_of(&format!("Preset: {}", preset.name), Op::Batch { ops }, &numbers)?;
+                    s.recompute_transferred_masks(recompute);
                 }
                 ok()
             }
