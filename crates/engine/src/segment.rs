@@ -74,7 +74,51 @@ impl AutoKind {
             AutoKind::Background => "background",
         }
     }
+
+    pub fn from_shape(shape: &MaskShape) -> Option<Self> {
+        match shape {
+            MaskShape::Subject => Some(Self::Subject),
+            MaskShape::Sky => Some(Self::Sky),
+            MaskShape::Background => Some(Self::Background),
+            _ => None,
+        }
+    }
+
+    pub fn from_component(name: Option<&str>, text: &str) -> Option<Self> {
+        if let Some(n) = name {
+            if n.eq_ignore_ascii_case("subject") {
+                return Some(Self::Subject);
+            }
+            if n.eq_ignore_ascii_case("sky") {
+                return Some(Self::Sky);
+            }
+            if n.eq_ignore_ascii_case("background") {
+                return Some(Self::Background);
+            }
+        }
+        let t = text.trim();
+        if t.eq_ignore_ascii_case("subject") {
+            Some(Self::Subject)
+        } else if t.eq_ignore_ascii_case("sky") {
+            Some(Self::Sky)
+        } else if t.eq_ignore_ascii_case("background") {
+            Some(Self::Background)
+        } else {
+            None
+        }
+    }
+
+    pub fn fallback_shape(self) -> MaskShape {
+        match self {
+            AutoKind::Subject => MaskShape::Subject,
+            AutoKind::Sky => MaskShape::Sky,
+            AutoKind::Background => MaskShape::Background,
+        }
+    }
 }
+
+/// One queued AI mask component recomputation `(photo, mask_id, comp_index, auto, text)`.
+pub(crate) type RecomputeJob = (PhotoId, u32, usize, Option<AutoKind>, String);
 
 /// What a request's result is for (how [`Session::segment_poll`] applies it).
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +134,9 @@ pub(crate) enum Tag {
     NewPrompt { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, text: String },
     /// An automatic AI selection (`Subject`, `Sky`, `Background`): a new mask or combined component.
     Auto { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, auto: AutoKind },
+    /// Recompute an existing AI component (`Subject`, `Sky`, `Background`, or `Describe`) in place,
+    /// e.g. after pasting/syncing masks onto another photo or running `mask.recompute`.
+    Recompute { photo: PhotoId, mask: u32, comp: usize, auto: Option<AutoKind>, text: String },
     /// A zoomed-in pass for a component, computed from `shape` (without its detail).
     Detail { photo: PhotoId, mask: u32, comp: usize, shape: MaskShape },
     /// Find Subject for component `comp` of mask `mask` (an Object waiting for it): the subject
@@ -842,6 +889,223 @@ impl Session {
         }
     }
 
+    /// Recompute an existing semantic AI component (`Subject`, `Sky`, `Background`, or `Describe`)
+    /// on `photo` in place. In background mode it queues on the worker; otherwise it computes
+    /// synchronously and updates the mask immediately.
+    pub(crate) fn segment_recompute_component(
+        &mut self,
+        photo: PhotoId,
+        mask: u32,
+        comp: usize,
+        auto: Option<AutoKind>,
+        text: String,
+    ) -> Result<(), String> {
+        self.segmenter.model_dir()?;
+        #[cfg(feature = "sam")]
+        {
+            let kind = match auto {
+                Some(a) => worker::Kind::Auto(a),
+                None => {
+                    let t = text.trim();
+                    if t.is_empty() {
+                        return Err("describe what to select".into());
+                    }
+                    worker::Kind::Text(t.to_string())
+                }
+            };
+            if self.segmenter.background {
+                let tag = Tag::Recompute { photo, mask, comp, auto, text };
+                return self.segment_queue(photo, kind, tag, None);
+            }
+            let res = self.segment_wait(photo, kind, None);
+            let mut polled = Polled::default();
+            self.apply_recomputed_mask(photo, mask, comp, auto, text, res, &mut polled);
+            Ok(())
+        }
+        #[cfg(not(feature = "sam"))]
+        {
+            let _ = (photo, mask, comp, auto, text);
+            Err("AI masks are not available in this build".into())
+        }
+    }
+
+    /// Strip baked segmentation rasters from masks being transferred onto a different photo
+    /// (`develop.paste`, `develop.pastePrevious`, `develop.sync`, `preset.apply`), returning the
+    /// semantic AI components that should be recomputed for `photo` once the edit commits.
+    pub(crate) fn prepare_transferred_masks(&self, photo: PhotoId, target: &mut lightcraft_develop::DevelopSettings) -> Vec<RecomputeJob> {
+        let ai_available = self.segmenter.installed() || self.segmenter.remote_endpoint().is_some();
+        let mut jobs = Vec::new();
+        for m in &mut target.masks {
+            for (ci, c) in m.components.iter_mut().enumerate() {
+                match &mut c.shape {
+                    MaskShape::Prompt { text, seg, detail, .. } => {
+                        *seg = None;
+                        detail.clear();
+                        let auto = AutoKind::from_component(c.name.as_deref(), text);
+                        if ai_available {
+                            if auto.is_some() || !text.trim().is_empty() {
+                                jobs.push((photo, m.id, ci, auto, text.clone()));
+                            }
+                        } else if let Some(a) = auto {
+                            c.shape = a.fallback_shape();
+                        }
+                    }
+                    MaskShape::Subject | MaskShape::Sky | MaskShape::Background => {
+                        if ai_available && let Some(a) = AutoKind::from_shape(&c.shape) {
+                            jobs.push((photo, m.id, ci, Some(a), a.prompt_text().to_string()));
+                        }
+                    }
+                    MaskShape::Object { seg, detail, .. } => {
+                        // Click-derived rasters belong to the source photo's composition; never
+                        // stamp another photo's silhouette onto the target.
+                        *seg = None;
+                        detail.clear();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        jobs
+    }
+
+    /// Queue (or run synchronously) all AI mask recomputations returned by
+    /// [`Self::prepare_transferred_masks`].
+    pub(crate) fn recompute_transferred_masks(&mut self, jobs: Vec<RecomputeJob>) {
+        for (photo, mask, comp, auto, text) in jobs {
+            if let Err(e) = self.segment_recompute_component(photo, mask, comp, auto, text) {
+                log::warn!("recompute transferred AI mask ({photo:?}, mask {mask}, comp {comp}): {e}");
+            }
+        }
+    }
+
+    /// Recompute existing AI mask components on `ids` (all masks, or just `only_mask` when set).
+    /// Returns the number of AI components queued/recomputed.
+    pub(crate) fn recompute_ai_masks(&mut self, ids: &[PhotoId], only_mask: Option<u32>) -> crate::Result<usize> {
+        let mut semantic_jobs: Vec<RecomputeJob> = Vec::new();
+        let mut click_jobs: Vec<(PhotoId, u32, usize, Vec<Point>, Vec<Point>)> = Vec::new();
+        for &photo in ids {
+            let Some(d) = self.develop_of(photo) else { continue };
+            for m in &d.masks {
+                if only_mask.is_some_and(|mid| m.id != mid) {
+                    continue;
+                }
+                for (ci, c) in m.components.iter().enumerate() {
+                    match &c.shape {
+                        MaskShape::Prompt { text, .. } => {
+                            let auto = AutoKind::from_component(c.name.as_deref(), text);
+                            if auto.is_some() || !text.trim().is_empty() {
+                                semantic_jobs.push((photo, m.id, ci, auto, text.clone()));
+                            }
+                        }
+                        MaskShape::Subject | MaskShape::Sky | MaskShape::Background => {
+                            if let Some(a) = AutoKind::from_shape(&c.shape) {
+                                semantic_jobs.push((photo, m.id, ci, Some(a), a.prompt_text().to_string()));
+                            }
+                        }
+                        MaskShape::Object { hint, exclude, .. } if !hint.is_empty() => {
+                            click_jobs.push((photo, m.id, ci, hint.clone(), exclude.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let total = semantic_jobs.len() + click_jobs.len();
+        if total == 0 {
+            return Ok(0);
+        }
+        self.segmenter.require_model()?;
+        for (photo, mask, comp, auto, text) in semantic_jobs {
+            self.segment_recompute_component(photo, mask, comp, auto, text).map_err(crate::EngineError::Other)?;
+        }
+        for (photo, mask, comp, hint, exclude) in click_jobs {
+            if self.segmenter.background {
+                self.segment_clicks_later(photo, mask, comp, hint, exclude).map_err(crate::EngineError::Other)?;
+            } else {
+                let seg = self.segment_clicks(photo, &clicks_of(&hint, &exclude)).map_err(crate::EngineError::Other)?;
+                if let Some(d) = self.develop_of(photo) {
+                    let mut d = (*d).clone();
+                    if let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp))
+                        && let MaskShape::Object { edge, .. } = c.shape
+                    {
+                        c.shape = MaskShape::Object { hint, exclude, seg: Some(seg), detail: Vec::new(), edge };
+                        let _ = self.apply_silent(lightcraft_catalog::Op::SetDevelop {
+                            id: photo,
+                            settings: std::sync::Arc::new(d),
+                            label: "Update AI Mask".into(),
+                            edited: None,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(total)
+    }
+
+    #[cfg(feature = "sam")]
+    #[allow(clippy::too_many_arguments)]
+    fn apply_recomputed_mask(
+        &mut self,
+        photo: PhotoId,
+        mask: u32,
+        comp: usize,
+        auto: Option<AutoKind>,
+        text: String,
+        result: Result<Option<SegMask>, String>,
+        polled: &mut Polled,
+    ) {
+        let seg = match result {
+            Ok(Some(seg)) => seg,
+            Ok(None) => {
+                if self.active() == Some(photo) {
+                    let msg = match auto {
+                        Some(AutoKind::Sky) => "No sky was found in this photo.".to_string(),
+                        Some(AutoKind::Subject | AutoKind::Background) => "No subject was found in this photo.".to_string(),
+                        None => format!("Nothing matching “{text}” was found in this photo."),
+                    };
+                    polled.messages.push(msg);
+                }
+                return;
+            }
+            Err(e) => {
+                if self.active() == Some(photo) {
+                    polled.messages.push(e);
+                } else {
+                    log::warn!("AI mask recompute failed for {photo:?}: {e}");
+                }
+                return;
+            }
+        };
+        let Some(d) = self.develop_of(photo) else { return };
+        let mut d = (*d).clone();
+        let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp)) else { return };
+        let edge = match &c.shape {
+            MaskShape::Prompt { edge, .. } => *edge,
+            _ => 0.0,
+        };
+        let seg_side = seg.side;
+        c.shape = MaskShape::Prompt { text, seg: Some(seg), detail: Vec::new(), edge };
+        if c.name.is_none()
+            && let Some(a) = auto
+        {
+            c.name = Some(a.component_name().to_string());
+        }
+        match self.apply_silent(lightcraft_catalog::Op::SetDevelop {
+            id: photo,
+            settings: std::sync::Arc::new(d),
+            label: "Update AI Mask".into(),
+            edited: None,
+        }) {
+            Ok(()) => {
+                polled.changed = true;
+                if self.active() == Some(photo) && (!self.segmenter.uses_open_stack() || seg_side < 320) {
+                    polled.refine = Some(mask);
+                }
+            }
+            Err(e) => polled.messages.push(e.to_string()),
+        }
+    }
+
     /// Find Subject for component `comp` of mask `mask` on photo `id` (an Object without clicks):
     /// the photo's main people / animals ([`worker::Kind::Subject`]), those the camera's `focus`
     /// falls on when the file records it; when the subject is neither, the object at `point`. In
@@ -1058,6 +1322,9 @@ impl Session {
                     Ok(_) => polled.changed = true,
                     Err(e) => polled.messages.push(e.to_string()),
                 }
+            }
+            Tag::Recompute { photo, mask, comp, auto, text } => {
+                self.apply_recomputed_mask(photo, mask, comp, auto, text, o.result, polled);
             }
             Tag::Subject { photo, mask, comp, point } => {
                 let found = match o.result {
@@ -1293,5 +1560,112 @@ mod tests {
         assert!(detail_region(&seg_box(50, 2, 2, 48, 48), 1.0).is_none());
         let damaged = SegMask { side: 50, data: "?".into(), rect: None, grid: None };
         assert!(detail_region(&damaged, 1.0).is_none());
+    }
+
+    #[test]
+    fn pasting_and_syncing_ai_masks_to_another_photo_strips_source_raster() {
+        use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp};
+        let mut s = Session::with_demo();
+        let photo_a = s.active().unwrap();
+        let photo_b = s.catalog.photos().map(|p| p.id).find(|&id| id != photo_a).unwrap();
+
+        let seg = seg_box(16, 4, 4, 12, 12);
+        let detail = vec![SegMask::from_logits_in(8, &vec![4.0; 64], [0.2, 0.2, 0.6, 0.6])];
+        let mut d = (*s.develop_of(photo_a).unwrap()).clone();
+        d.masks = vec![
+            Mask {
+                id: 1,
+                name: "Mask 1".into(),
+                components: vec![MaskComponent {
+                    name: Some("Subject".into()),
+                    op: MaskOp::Add,
+                    invert: false,
+                    shape: MaskShape::Prompt { text: "subject".into(), seg: Some(seg.clone()), detail: detail.clone(), edge: 15.0 },
+                }],
+                adjust: LocalAdjustments { exposure: 0.5, ..Default::default() },
+                ..Default::default()
+            },
+            Mask {
+                id: 2,
+                name: "Mask 2".into(),
+                components: vec![MaskComponent {
+                    name: None,
+                    op: MaskOp::Add,
+                    invert: true,
+                    shape: MaskShape::Prompt { text: "red car".into(), seg: Some(seg.clone()), detail: detail.clone(), edge: -20.0 },
+                }],
+                adjust: LocalAdjustments { contrast: 25.0, ..Default::default() },
+                ..Default::default()
+            },
+            Mask {
+                id: 3,
+                name: "Mask 3".into(),
+                components: vec![MaskComponent {
+                    name: None,
+                    op: MaskOp::Add,
+                    invert: false,
+                    shape: MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: vec![], seg: Some(seg.clone()), detail, edge: 0.0 },
+                }],
+                ..Default::default()
+            },
+        ];
+        s.set_develop(photo_a, d, "seed AI masks").unwrap();
+
+        // Copy masks from photo_a and paste onto photo_b (no AI model installed).
+        s.execute("develop.copy", &serde_json::json!({"groups": ["masks"]})).unwrap();
+        s.execute("develop.paste", &serde_json::json!({"ids": [photo_b.0]})).unwrap();
+
+        let db = s.develop_of(photo_b).unwrap();
+        assert_eq!(db.masks.len(), 3);
+        // Built-in Subject without a model falls back to heuristic MaskShape::Subject, preserving local adjustments.
+        assert_eq!(db.masks[0].components[0].shape, MaskShape::Subject);
+        assert_eq!(db.masks[0].adjust.exposure, 0.5);
+        // Custom Describe prompt clears baked seg/detail instead of stamping photo_a's silhouette.
+        assert_eq!(db.masks[1].components[0].shape, MaskShape::Prompt { text: "red car".into(), seg: None, detail: vec![], edge: -20.0 });
+        assert_eq!(db.masks[1].adjust.contrast, 25.0);
+        // Object clears baked seg/detail.
+        assert_eq!(
+            db.masks[2].components[0].shape,
+            MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: vec![], seg: None, detail: vec![], edge: 0.0 }
+        );
+
+        // Pasting onto the SAME photo keeps its own segmentation intact.
+        s.execute("develop.paste", &serde_json::json!({"ids": [photo_a.0]})).unwrap();
+        let da = s.develop_of(photo_a).unwrap();
+        assert!(matches!(&da.masks[0].components[0].shape, MaskShape::Prompt { seg: Some(_), .. }));
+    }
+
+    #[cfg(feature = "sam")]
+    #[test]
+    fn recompute_tag_updates_target_photo_even_when_not_active() {
+        use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp};
+        let mut s = Session::with_demo();
+        let photo_a = s.active().unwrap();
+        let photo_b = s.catalog.photos().map(|p| p.id).find(|&id| id != photo_a).unwrap();
+
+        let mut d = (*s.develop_of(photo_b).unwrap()).clone();
+        d.masks.push(Mask {
+            id: 4,
+            name: "Synced Subject".into(),
+            components: vec![MaskComponent {
+                name: Some("Subject".into()),
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Prompt { text: "subject".into(), seg: None, detail: vec![], edge: 12.0 },
+            }],
+            adjust: LocalAdjustments { exposure: 0.75, ..Default::default() },
+            ..Default::default()
+        });
+        s.set_develop(photo_b, d, "seed").unwrap();
+
+        let new_seg = seg_box(16, 2, 2, 10, 10);
+        let tag = Tag::Recompute { photo: photo_b, mask: 4, comp: 0, auto: Some(AutoKind::Subject), text: "subject".into() };
+        s.segmenter.results.0.send(worker::Outcome { tag, result: Ok(Some(new_seg.clone())), superseded: false, notice: None }).unwrap();
+
+        let polled = s.segment_poll();
+        assert!(polled.changed);
+        let db = s.develop_of(photo_b).unwrap();
+        assert_eq!(db.masks[0].adjust.exposure, 0.75);
+        assert_eq!(db.masks[0].components[0].shape, MaskShape::Prompt { text: "subject".into(), seg: Some(new_seg), detail: vec![], edge: 12.0 });
     }
 }

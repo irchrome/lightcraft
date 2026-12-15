@@ -1385,6 +1385,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let d = s.develop_of(id).unwrap_or_default();
                 s.clipboard = Some(lightcraft_develop::extract_groups(&d, &s.copy_groups));
+                s.clipboard_source = Some(id);
                 Ok(json!({"groups": s.copy_groups}))
             }
         ),
@@ -1402,15 +1403,24 @@ pub fn specs() -> Vec<CommandSpec> {
                 let groups = groups_param(p, c)?.unwrap_or_else(|| s.copy_groups.clone());
                 let partial = lightcraft_develop::extract_groups(&s.develop_of(prev).unwrap_or_default(), &groups);
                 let ids: Vec<PhotoId> = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
+                let has_masks = partial.get("masks").is_some();
+                let mut recompute = Vec::new();
                 let ops = ids
                     .iter()
                     .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &partial, 1.0), "Paste from Previous"))
+                    .filter_map(|(id, d)| {
+                        let mut next = lightcraft_develop::apply_partial(&d, &partial, 1.0);
+                        if has_masks {
+                            recompute.extend(s.prepare_transferred_masks(id, &mut next));
+                        }
+                        s.develop_op(id, next, "Paste from Previous")
+                    })
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 // nothing to change: no empty undo step, which would clear the redo history
                 if n > 0 {
                     s.commit("Paste from Previous", Op::Batch { ops })?;
+                    s.recompute_transferred_masks(recompute);
                 }
                 Ok(json!({"changed": n, "from": prev.0}))
             }
@@ -1432,15 +1442,25 @@ pub fn specs() -> Vec<CommandSpec> {
                     clip = lightcraft_develop::extract_groups(&full, &only);
                 }
                 let ids = s.targets(p)?;
+                let has_masks = clip.get("masks").is_some();
+                let src = s.clipboard_source;
+                let mut recompute = Vec::new();
                 let ops = ids
                     .iter()
                     .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &clip, 1.0), "Paste Settings"))
+                    .filter_map(|(id, d)| {
+                        let mut next = lightcraft_develop::apply_partial(&d, &clip, 1.0);
+                        if has_masks && Some(id) != src {
+                            recompute.extend(s.prepare_transferred_masks(id, &mut next));
+                        }
+                        s.develop_op(id, next, "Paste Settings")
+                    })
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 // nothing to change: no empty undo step, which would clear the redo history
                 if n > 0 {
                     s.commit("Paste Settings", Op::Batch { ops })?;
+                    s.recompute_transferred_masks(recompute);
                 }
                 Ok(json!({"changed": n}))
             }
@@ -1458,6 +1478,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
                 let d = s.develop_of(id).unwrap_or_default();
                 let partial = lightcraft_develop::extract_groups(&d, &groups);
+                let has_masks = partial.get("masks").is_some();
+                let mut recompute = Vec::new();
                 let ops = s
                     .selection
                     .ids
@@ -1465,12 +1487,19 @@ pub fn specs() -> Vec<CommandSpec> {
                     .into_iter()
                     .filter(|x| *x != id)
                     .filter_map(|x| s.develop_of(x).map(|d| (x, d)))
-                    .filter_map(|(x, dd)| s.develop_op(x, lightcraft_develop::apply_partial(&dd, &partial, 1.0), "Sync Settings"))
+                    .filter_map(|(x, dd)| {
+                        let mut next = lightcraft_develop::apply_partial(&dd, &partial, 1.0);
+                        if has_masks {
+                            recompute.extend(s.prepare_transferred_masks(x, &mut next));
+                        }
+                        s.develop_op(x, next, "Sync Settings")
+                    })
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 // nothing to change: no empty undo step, which would clear the redo history
                 if n > 0 {
                     s.commit("Sync Settings", Op::Batch { ops })?;
+                    s.recompute_transferred_masks(recompute);
                 }
                 Ok(json!({"changed": n}))
             }
@@ -1576,17 +1605,23 @@ pub fn specs() -> Vec<CommandSpec> {
             let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
             // `id` names the preset here: the photos are `ids`, else the selection
             let ids = s.targets(&json!({"ids": p.get("ids")}))?;
+            let has_masks = preset.settings.get("masks").is_some();
+            let mut recompute = Vec::new();
             let ops = ids
                 .iter()
                 .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
                 .filter_map(|(id, _)| {
                     // the same composition, white balance preparation and final scale as previews and import
                     // (`Session::preset_applied`, issues #2159 and #2910)
-                    let next = s.preset_applied(id, &preset, amount)?;
+                    let mut next = s.preset_applied(id, &preset, amount)?;
+                    if has_masks {
+                        recompute.extend(s.prepare_transferred_masks(id, &mut next));
+                    }
                     s.develop_op(id, next, &format!("Preset: {}", preset.name))
                 })
                 .collect::<Vec<_>>();
             s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
+            s.recompute_transferred_masks(recompute);
             ok()
         }),
         cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {

@@ -62,6 +62,7 @@ const MODULES: &[Module] = &[
             "redeye_k",
             "xguided_pre",
             "xguided_ab",
+            "xguided_seg_ab",
             "xguided_apply",
             "fringe_lab",
             "fringe_apply",
@@ -93,7 +94,7 @@ const MODULES: &[Module] = &[
     Module {
         src: include_str!("wgsl/mask.wgsl"),
         bindings: &[("img", false, "f32"), ("log_l", false, "f32"), ("aux", false, "f32"), ("c", true, "f32"), ("alpha", true, "f32")],
-        entries: &["shape", "combine", "finalize"],
+        entries: &["shape", "combine", "finalize", "seg_apply"],
     },
     Module {
         src: include_str!("wgsl/present.wgsl"),

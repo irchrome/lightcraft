@@ -138,26 +138,26 @@ impl SingleHeadMha {
     }
 }
 
-/// Swin `WindowAttention` with precomputed 12 × 12 relative position index.
+/// Swin `WindowAttention` with precomputed `[1, heads, 144, 144]` relative position bias.
 struct WindowAttention {
     qkv: Linear,
     proj: Linear,
-    rel_bias_flat: Tensor, // [144*144, heads]
+    rel_bias: Tensor, // [1, heads, 144, 144], contiguous
     heads: usize,
     head_dim: usize,
     scale: f64,
 }
 
 impl WindowAttention {
-    fn new(dim: usize, heads: usize, vb: VarBuilder) -> Result<Self> {
+    fn new(dim: usize, heads: usize, idx: &Tensor, vb: VarBuilder) -> Result<Self> {
+        let n = SWIN_WINDOW * SWIN_WINDOW;
         let table = vb.get(((2 * SWIN_WINDOW - 1) * (2 * SWIN_WINDOW - 1), heads), "relative_position_bias_table")?;
-        let idx = swin_rel_pos_index(vb.device())?;
-        let rel_bias_flat = table.index_select(&idx, 0)?; // [144*144, heads]
+        let rel_bias = table.index_select(idx, 0)?.reshape((n, n, heads))?.permute((2, 0, 1))?.unsqueeze(0)?.contiguous()?;
         let head_dim = dim / heads;
         Ok(Self {
             qkv: linear(dim, dim * 3, vb.pp("qkv"))?,
             proj: linear(dim, dim, vb.pp("proj"))?,
-            rel_bias_flat,
+            rel_bias,
             heads,
             head_dim,
             scale: (head_dim as f64).powf(-0.5),
@@ -170,9 +170,8 @@ impl WindowAttention {
         let q = (qkv.narrow(2, 0, 1)?.squeeze(2)?.transpose(1, 2)?.contiguous()? * self.scale)?;
         let k = qkv.narrow(2, 1, 1)?.squeeze(2)?.transpose(1, 2)?.contiguous()?;
         let v = qkv.narrow(2, 2, 1)?.squeeze(2)?.transpose(1, 2)?.contiguous()?;
-        let att = q.matmul(&k.t()?.contiguous()?)?; // [B_, heads, 144, 144]
-        let rpb = self.rel_bias_flat.reshape((n, n, self.heads))?.permute((2, 0, 1))?.unsqueeze(0)?; // [1, heads, 144, 144]
-        let att = att.broadcast_add(&rpb)?;
+        let att = q.matmul(&k.t()?)?; // [B_, heads, 144, 144]
+        let att = att.broadcast_add(&self.rel_bias)?;
         let att = match mask {
             Some(m) => {
                 // `m`: [1, nw, 1, 144, 144]
@@ -283,10 +282,10 @@ struct SwinBlock {
 }
 
 impl SwinBlock {
-    fn new(dim: usize, heads: usize, shifted: bool, vb: VarBuilder) -> Result<Self> {
+    fn new(dim: usize, heads: usize, shifted: bool, rel_idx: &Tensor, vb: VarBuilder) -> Result<Self> {
         Ok(Self {
             norm1: ln(dim, LN_EPS, vb.pp("norm1"))?,
-            attn: WindowAttention::new(dim, heads, vb.pp("attn"))?,
+            attn: WindowAttention::new(dim, heads, rel_idx, vb.pp("attn"))?,
             norm2: ln(dim, LN_EPS, vb.pp("norm2"))?,
             fc1: linear(dim, dim * 4, vb.pp("mlp.fc1"))?,
             fc2: linear(dim * 4, dim, vb.pp("mlp.fc2"))?,
@@ -364,17 +363,29 @@ struct SwinStage {
     downsample: Option<PatchMerging>,
     norm: LayerNorm,
     dim: usize,
+    /// Precomputed shifted-window attention mask for `(cached_hw.0, cached_hw.1)`.
+    cached_hw: (usize, usize),
+    cached_mask: Tensor,
+}
+
+struct SwinStageSpec {
+    dim: usize,
+    depth: usize,
+    heads: usize,
+    has_down: bool,
+    hw: usize,
 }
 
 impl SwinStage {
-    fn new(dim: usize, depth: usize, heads: usize, has_down: bool, l_vb: VarBuilder, norm_vb: VarBuilder) -> Result<Self> {
-        let mut blocks = Vec::with_capacity(depth);
-        for i in 0..depth {
-            blocks.push(SwinBlock::new(dim, heads, i % 2 == 1, l_vb.pp(format!("blocks.{i}")))?);
+    fn new(spec: SwinStageSpec, rel_idx: &Tensor, l_vb: VarBuilder, norm_vb: VarBuilder) -> Result<Self> {
+        let mut blocks = Vec::with_capacity(spec.depth);
+        for i in 0..spec.depth {
+            blocks.push(SwinBlock::new(spec.dim, spec.heads, i % 2 == 1, rel_idx, l_vb.pp(format!("blocks.{i}")))?);
         }
-        let downsample = if has_down { Some(PatchMerging::new(dim, l_vb.pp("downsample"))?) } else { None };
-        let norm = ln(dim, LN_EPS, norm_vb)?;
-        Ok(Self { blocks, downsample, norm, dim })
+        let downsample = if spec.has_down { Some(PatchMerging::new(spec.dim, l_vb.pp("downsample"))?) } else { None };
+        let norm = ln(spec.dim, LN_EPS, norm_vb)?;
+        let cached_mask = swin_attn_mask(spec.hw, spec.hw, l_vb.device())?;
+        Ok(Self { blocks, downsample, norm, dim: spec.dim, cached_hw: (spec.hw, spec.hw), cached_mask })
     }
 }
 
@@ -389,10 +400,17 @@ impl SwinBackbone {
         let pe = vb.pp("patch_embed");
         let patch_proj = candle_nn::conv2d(3, DEC_DIM, 4, Conv2dConfig { stride: 4, ..Default::default() }, pe.pp("proj"))?;
         let patch_norm = ln(DEC_DIM, LN_EPS, pe.pp("norm"))?;
-        let specs = [(128, 2, 4, true), (256, 2, 8, true), (512, 18, 16, true), (1024, 2, 32, false)];
+        let rel_idx = swin_rel_pos_index(vb.device())?;
+        // For BEN2's fixed 1024×1024 input (5 × 512×512 batch), stage feature maps are 128, 64, 32, 16.
+        let specs = [
+            SwinStageSpec { dim: 128, depth: 2, heads: 4, has_down: true, hw: 128 },
+            SwinStageSpec { dim: 256, depth: 2, heads: 8, has_down: true, hw: 64 },
+            SwinStageSpec { dim: 512, depth: 18, heads: 16, has_down: true, hw: 32 },
+            SwinStageSpec { dim: 1024, depth: 2, heads: 32, has_down: false, hw: 16 },
+        ];
         let mut stages = Vec::with_capacity(4);
-        for (i, (dim, depth, heads, down)) in specs.into_iter().enumerate() {
-            stages.push(SwinStage::new(dim, depth, heads, down, vb.pp(format!("layers.{i}")), vb.pp(format!("norm{i}")))?);
+        for (i, spec) in specs.into_iter().enumerate() {
+            stages.push(SwinStage::new(spec, &rel_idx, vb.pp(format!("layers.{i}")), vb.pp(format!("norm{i}")))?);
         }
         Ok(Self { patch_proj, patch_norm, stages })
     }
@@ -407,9 +425,15 @@ impl SwinBackbone {
         let mut outs = vec![f0];
         let (mut h, mut w) = (wh, ww);
         for st in &self.stages {
-            let mask = swin_attn_mask(h, w, seq.device())?;
+            let owned_mask;
+            let mask = if st.cached_hw == (h, w) {
+                &st.cached_mask
+            } else {
+                owned_mask = swin_attn_mask(h, w, seq.device())?;
+                &owned_mask
+            };
             for blk in &st.blocks {
-                seq = blk.forward(&seq, h, w, Some(&mask))?;
+                seq = blk.forward(&seq, h, w, Some(mask))?;
             }
             let x_out = st.norm.forward(&seq)?;
             outs.push(x_out.reshape((b, h, w, st.dim))?.permute((0, 3, 1, 2))?.contiguous()?);
@@ -456,11 +480,16 @@ struct Mclm {
     lin4: Linear,
     norm1: LayerNorm,
     norm2: LayerNorm,
+    /// Precomputed sine position encodings for `16 × 16` `e5` features.
+    cached_p_pos: Tensor,
+    cached_g_pos: Tensor,
 }
 
 impl Mclm {
     fn new(vb: VarBuilder) -> Result<Self> {
         let attn = (0..5).map(|i| SingleHeadMha::new(DEC_DIM, vb.pp(format!("attention.{i}")))).collect::<Result<_>>()?;
+        let dev = vb.device();
+        let (cached_p_pos, cached_g_pos) = Self::build_pos(16, 16, DEC_DIM, dev)?;
         Ok(Self {
             attn,
             lin1: linear(DEC_DIM, DEC_DIM * 2, vb.pp("linear1"))?,
@@ -469,7 +498,22 @@ impl Mclm {
             lin4: linear(DEC_DIM * 2, DEC_DIM, vb.pp("linear4"))?,
             norm1: ln(DEC_DIM, LN_EPS, vb.pp("norm1"))?,
             norm2: ln(DEC_DIM, LN_EPS, vb.pp("norm2"))?,
+            cached_p_pos,
+            cached_g_pos,
         })
+    }
+
+    fn build_pos(h: usize, w: usize, c: usize, device: &Device) -> Result<(Tensor, Tensor)> {
+        let mut p_poses = Vec::with_capacity(3);
+        for ratio in [1usize, 4, 8] {
+            let th = ((h as f64 / ratio as f64).round() as usize).max(1);
+            let tw = ((w as f64 / ratio as f64).round() as usize).max(1);
+            let pos = ben2_sine_grid(th, tw, c / 2, device)?.reshape((c, th * tw))?.t()?.unsqueeze(1)?.contiguous()?;
+            p_poses.push(pos);
+        }
+        let p_pos = Tensor::cat(&p_poses, 0)?;
+        let g_pos = ben2_sine_grid(h, w, c / 2, device)?.reshape((c, h * w))?.t()?.unsqueeze(1)?.contiguous()?;
+        Ok((p_pos, g_pos))
     }
 
     fn forward(&self, loc: &Tensor, glb: &Tensor) -> Result<Tensor> {
@@ -478,7 +522,6 @@ impl Mclm {
         // `[4, C, H, W] -> [1, C, 2H, 2W]`
         let concat_locs = loc.reshape((2, 2, c, h, w))?.permute((2, 0, 3, 1, 4))?.reshape((1, c, 2 * h, 2 * w))?.contiguous()?;
         let mut pools = Vec::with_capacity(3);
-        let mut p_poses = Vec::with_capacity(3);
         for ratio in [1usize, 4, 8] {
             let th = ((h as f64 / ratio as f64).round() as usize).max(1);
             let tw = ((w as f64 / ratio as f64).round() as usize).max(1);
@@ -486,14 +529,17 @@ impl Mclm {
             let k_w = (2 * w) / tw;
             let pooled = concat_locs.avg_pool2d_with_stride((k_h, k_w), (k_h, k_w))?;
             pools.push(pooled.reshape((c, th * tw))?.t()?.unsqueeze(1)?.contiguous()?); // [th*tw, 1, C]
-            let pos = ben2_sine_grid(th, tw, c / 2, loc.device())?.reshape((c, th * tw))?.t()?.unsqueeze(1)?.contiguous()?;
-            p_poses.push(pos);
         }
         let pools = Tensor::cat(&pools, 0)?;
-        let p_pos = Tensor::cat(&p_poses, 0)?;
-        let g_pos = ben2_sine_grid(h, w, c / 2, loc.device())?.reshape((c, h * w))?.t()?.unsqueeze(1)?.contiguous()?;
+        let owned_pos;
+        let (p_pos, g_pos) = if h == 16 && w == 16 && c == DEC_DIM {
+            (&self.cached_p_pos, &self.cached_g_pos)
+        } else {
+            owned_pos = Self::build_pos(h, w, c, loc.device())?;
+            (&owned_pos.0, &owned_pos.1)
+        };
         let g_seq = glb.reshape((1, c, h * w))?.permute((2, 0, 1))?.contiguous()?; // [HW, 1, C]
-        let g_att = self.attn[0].forward(&(&g_seq + &g_pos)?, &(&pools + &p_pos)?, &pools)?;
+        let g_att = self.attn[0].forward(&(&g_seq + g_pos)?, &(&pools + p_pos)?, &pools)?;
         let g1 = self.norm1.forward(&(g_seq + g_att)?)?;
         let g2 = self.norm2.forward(&(&g1 + self.lin2.forward(&self.lin1.forward(&g1)?.gelu_erf()?)?)?)?;
 
@@ -632,7 +678,6 @@ impl Ben2 {
     /// Raw pre-sigmoid `[1, 1, 1024, 1024]` foreground logits on preprocessed `[1, 3, 1024, 1024]` input.
     pub fn forward_pixels(&self, pixels: &Tensor) -> Result<Tensor> {
         let x = pixels.to_device(&self.device)?;
-        let shallow = conv3x3_pad1(&self.shallow, &x)?; // [1, 128, 1024, 1024]
         let glb_in = x.avg_pool2d(2)?; // bilinear 0.5× of 1024² == 2×2 average!
         let (_, c, h, w) = x.dims4()?;
         let patches = x.reshape((1, c, 2, h / 2, 2, w / 2))?.permute((2, 4, 0, 1, 3, 5))?.reshape((4, c, h / 2, w / 2))?.contiguous()?;
@@ -643,6 +688,7 @@ impl Ben2 {
         let e3 = self.out_projs[2].forward(&feats[2])?; // 64×64
         let e4 = self.out_projs[3].forward(&feats[3])?; // 32×32
         let e5 = self.out_projs[4].forward(&feats[4])?; // 16×16
+        drop(feats);
 
         let loc_e5 = e5.narrow(0, 0, 4)?;
         let glb_e5 = e5.narrow(0, 4, 1)?;
@@ -663,9 +709,16 @@ impl Ben2 {
         let h_ins = instance_norm_2d(&conv3x3_pad1(&self.ins_c2, &h_ins)?)?.gelu_erf()?;
         let h_ins = conv3x3_pad1(&self.ins_c3, &h_ins)?;
 
-        let mut fo = (h_ins + shallow.upsample_bilinear2d(256, 256, false)?)?;
+        // Compute `shallow` ([1, 128, 1024, 1024] = 512 MB in F32) only when needed and release it
+        // immediately after downsampling to 512² and 256², cutting peak Metal VRAM during backbone+decoder.
+        let shallow = conv3x3_pad1(&self.shallow, &x)?;
+        let shallow_256 = shallow.upsample_bilinear2d(256, 256, false)?;
+        let shallow_512 = shallow.upsample_bilinear2d(512, 512, false)?;
+        drop(shallow);
+
+        let mut fo = (h_ins + shallow_256)?;
         fo = instance_norm_2d(&conv3x3_pad1(&self.up1, &fo.upsample_nearest2d(512, 512)?)?)?.gelu_erf()?;
-        fo = (fo + shallow.upsample_bilinear2d(512, 512, false)?)?.upsample_nearest2d(1024, 1024)?;
+        fo = (fo + shallow_512)?.upsample_nearest2d(1024, 1024)?;
         fo = instance_norm_2d(&conv3x3_pad1(&self.up2, &fo)?)?.gelu_erf()?;
         conv3x3_pad1(&self.output, &fo)
     }

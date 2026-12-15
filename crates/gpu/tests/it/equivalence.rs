@@ -2139,3 +2139,55 @@ fn cached_masks_with_warp_and_on_photo_match_cpu_across_edits() {
         RenderRequest { overlay: lightcraft_pipeline::Overlay::AllMasks { view: Default::default(), color: [230, 30, 40], opacity: 50 }, ..req };
     verify("all masks overlay", &s, &overlay_all);
 }
+
+#[test]
+fn ai_seg_masks_match_cpu() {
+    use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, SegMask};
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 192, 128);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let side = 32usize;
+    let logits: Vec<f32> = (0..side * side)
+        .map(|i| {
+            let x = (i % side) as f32 / side as f32 - 0.5;
+            let y = (i / side) as f32 / side as f32 - 0.5;
+            if x * x + y * y < 0.08 { 6.0 } else { -6.0 }
+        })
+        .collect();
+    let coarse = SegMask::from_logits(side, &logits);
+    let patch = SegMask::from_logits_in(16, &vec![5.0; 16 * 16], [0.35, 0.35, 0.65, 0.65]);
+
+    for (label, edge, invert, with_patch) in
+        [("seg default", 0.0, false, false), ("seg hard edge", -60.0, false, true), ("seg feathered inverted", 40.0, true, false)]
+    {
+        let mut s = DevelopSettings::default();
+        s.masks.push(Mask {
+            id: 1,
+            name: label.into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent {
+                name: Some("Subject".into()),
+                op: MaskOp::Add,
+                invert,
+                shape: MaskShape::Prompt {
+                    text: "subject".into(),
+                    seg: Some(coarse.clone()),
+                    detail: if with_patch { vec![patch.clone()] } else { vec![] },
+                    edge,
+                },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: 0.6, saturation: 20.0, ..Default::default() },
+        });
+        let req = RenderRequest::fit(192, 128);
+        let cpu = render(&src, &info, &s, &req).image;
+        let gpu = lightcraft_gpu::try_render(&src, &info, &s, &req, None).expect("gpu render").image;
+        let (mean, max, _) = diff(&cpu, &gpu);
+        // Full-res GPU guided filter vs CPU subsampled fast guided filter can differ slightly along steep high-contrast edges.
+        assert!(mean < 0.5 && max <= 32, "{label}: mean {mean:.3}, max {max}");
+    }
+}

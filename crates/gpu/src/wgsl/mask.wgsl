@@ -13,7 +13,24 @@ fn pos(x: u32, y: u32) -> vec2<f32> {
 //   2 luminance range: lo, hi, lo feather, hi feather, ev
 //   3 colour range: tol, gain, sample count (OkLab triples in aux)
 //   4 brush: stroke count (stroke records + dabs in aux)
+//   5 seg: gain, patch count, has coarse (grid records [off, side, x0, y0, x1, y1] + logits in aux)
 // `masks::chromaticity` of pixel i.
+fn seg_sample_grid(off: u32, side: u32, r0: f32, r1: f32, r2: f32, r3: f32, n: vec2<f32>) -> f32 {
+    let u = (n.x - r0) / max(r2 - r0, 1e-9);
+    let v = (n.y - r1) / max(r3 - r1, 1e-9);
+    let s = f32(side);
+    let fx = clamp(u * s - 0.5, 0.0, s - 1.0);
+    let fy = clamp(v * s - 0.5, 0.0, s - 1.0);
+    let x0 = u32(floor(fx));
+    let y0 = u32(floor(fy));
+    let x1 = min(x0 + 1u, side - 1u);
+    let y1 = min(y0 + 1u, side - 1u);
+    let tx = fx - f32(x0);
+    let ty = fy - f32(y0);
+    let top = aux[off + y0 * side + x0] * (1.0 - tx) + aux[off + y0 * side + x1] * tx;
+    let bot = aux[off + y1 * side + x0] * (1.0 - tx) + aux[off + y1 * side + x1] * tx;
+    return top * (1.0 - ty) + bot * ty;
+}
 fn chroma_at(i: u32) -> vec3<f32> {
     let c = vec3<f32>(img[3u * i], img[3u * i + 1u], img[3u * i + 2u]);
     return c / max(lum2020(c), 1e-6);
@@ -138,6 +155,32 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
                 v = max(v, sa);
             }
         }
+    } else if (kind == 5u) {
+        let n = pos(g.x, g.y);
+        let gain = pf(10u);
+        let patches = pu(11u);
+        let has_coarse = pu(12u);
+        var found = false;
+        var best = -16.0;
+        for (var k = 0u; k < patches; k++) {
+            let o = 6u * k;
+            let r0 = aux[o + 2u];
+            let r1 = aux[o + 3u];
+            let r2 = aux[o + 4u];
+            let r3 = aux[o + 5u];
+            if (n.x >= r0 && n.x <= r2 && n.y >= r1 && n.y <= r3) {
+                let l = seg_sample_grid(u32(aux[o]), u32(aux[o + 1u]), r0, r1, r2, r3, n);
+                if (!found || l > best) {
+                    best = l;
+                    found = true;
+                }
+            }
+        }
+        if (!found && has_coarse != 0u) {
+            let o = 6u * patches;
+            best = seg_sample_grid(u32(aux[o]), u32(aux[o + 1u]), aux[o + 2u], aux[o + 3u], aux[o + 4u], aux[o + 5u], n);
+        }
+        v = best * gain;
     }
     if (pu(3u) != 0u) {
         v = 1.0 - v;
@@ -186,4 +229,30 @@ fn finalize(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
         a = a * amt;
     }
     alpha[j] = a;
+}
+
+// Finish AI segmentation logits in `c`: optional guided filter (P[1] != 0, using `img` = b0 (mi, mp),
+// `log_l` = guide, `aux` = blurred (a, b, edge)), sigmoid, and optional invert (P[3] != 0).
+@compute @workgroup_size(256)
+fn seg_apply(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    var v = c[i];
+    if (pu(1u) != 0u) {
+        let gain = pf(2u);
+        let mp = img[2u * i + 1u];
+        let kw = 1.0 - sstep(3.0 * gain, 7.0 * gain, abs(mp));
+        let k = select(0.0, kw * sstep(0.05, 1.0, aux[3u * i + 2u]), kw > 0.0);
+        if (k > 0.0) {
+            let q = aux[3u * i] * log_l[i] + aux[3u * i + 1u];
+            v = v + (q - v) * k;
+        }
+    }
+    var a = 1.0 / (1.0 + exp(-v));
+    if (pu(3u) != 0u) {
+        a = 1.0 - a;
+    }
+    c[i] = a;
 }

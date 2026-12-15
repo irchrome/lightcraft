@@ -294,7 +294,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             if !measuring(ui) && !crate::widgets::carrying(ui.ctx()) {
                 Menu::context(m.name.clone(), &resp.response)
                     .id_salt(("mask-context-menu", m.id))
-                    .show(ui, |ui, _| mask_menu(app, ui, m.id, &m.name, m.visible, index, count));
+                    .show(ui, |ui, _| mask_menu(app, ui, m, index, count));
             }
             if sel {
                 // right under the selected mask: ＋ adds to it, − takes away from it (any mask
@@ -818,23 +818,31 @@ fn menu_run(ui: &mut egui::Ui, scope: impl std::hash::Hash + std::fmt::Debug, ke
 }
 
 /// The right-click menu of a mask in the Masks list.
-fn mask_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, id: u32, name: &str, visible: bool, index: usize, count: usize) {
+fn mask_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask, index: usize, count: usize) {
     use craft::ui::display::Divider;
+    let id = m.id;
+    let has_ai = m.components.iter().any(|c| {
+        matches!(&c.shape, MaskShape::Subject | MaskShape::Sky | MaskShape::Background | MaskShape::Prompt { .. } | MaskShape::Object { .. })
+    });
     let mut run = |ui: &mut egui::Ui, key: &str, label: &str, enabled: bool, cmd: &str, p: serde_json::Value| {
         if menu_run(ui, id, key, label, enabled) {
             let _ = app.run(cmd, p);
         }
     };
+    if has_ai {
+        run(ui, "recompute", "Update AI Mask", true, "mask.recompute", json!({"id": id}));
+        Divider::horizontal().show(ui);
+    }
     run(ui, "duplicate", "Duplicate Mask", true, "mask.duplicate", json!({"id": id}));
     run(ui, "duplicateInvert", "Duplicate and Invert Mask", true, "mask.duplicate", json!({"id": id, "invert": true}));
     run(ui, "invert", "Invert Mask", true, "mask.invert", json!({"id": id}));
-    run(ui, "visible", if visible { "Hide Mask" } else { "Show Mask" }, true, "mask.visible", json!({"id": id}));
+    run(ui, "visible", if m.visible { "Hide Mask" } else { "Show Mask" }, true, "mask.visible", json!({"id": id}));
     Divider::horizontal().show(ui);
     run(ui, "moveUp", "Move Up", index > 0, "mask.move", json!({"id": id, "delta": -1}));
     run(ui, "moveDown", "Move Down", index + 1 < count, "mask.move", json!({"id": id, "delta": 1}));
     Divider::horizontal().show(ui);
     if menu_run(ui, id, "rename", "Rename…", true) {
-        app.ui.renaming_mask = Some((id, name.to_string()));
+        app.ui.renaming_mask = Some((id, m.name.clone()));
     }
     if menu_run(ui, id, "delete", "Delete Mask", true) {
         delete_mask(app, Some(id));
@@ -908,7 +916,14 @@ fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         decimals: 0,
         track: Track::Plain,
     };
-    let enabled = colored && app.ui.mask_overlay;
+    let overlay_visible = app.ui.mask_overlay
+        || app.ui.mask_overlay_all
+        || app
+            .session
+            .active()
+            .and_then(|id| app.session.develop_of(id))
+            .is_some_and(|d| crate::panels::detail::overlay_mask(app, &d).is_some_and(|m| crate::panels::detail::overlay_shown(app, m)));
+    let enabled = colored && overlay_visible;
     // Keep the original row geometry and each interactive response ID. Separate SDK
     // slider/number controls retain the existing track and exact-entry locators.
     let w = ui.available_width();

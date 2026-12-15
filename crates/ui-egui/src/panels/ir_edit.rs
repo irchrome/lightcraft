@@ -603,6 +603,29 @@ mod tests {
         }
     }
 
+    fn assert_ir_fc_profile_switch_and_toggle(h: &mut Headless, pid: lightcraft_catalog::PhotoId, ir_id: &str, ir_widget: &str) {
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": ir_widget}), T)["ok"], true);
+        let preview = h.app.hover_preview.as_ref().expect("hover preview");
+        assert_eq!(preview.settings.profile.id, ir_id);
+        assert!(preview.settings.ir_mix.is_none());
+        assert!(preview.settings.channel_mixer.is_identity());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
+        h.settle(SETTLE);
+        let d = h.app.session.develop_of(pid).unwrap();
+        assert_eq!(d.profile.id, ir_id);
+        assert!(d.ir_mix.is_none(), "swap must auto-reset on profile change");
+        assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
+        assert!(widget(h, "slider:profile.amount").is_none(), "DCP profiles should not show a dead Amount slider");
+
+        // Turning legacy DCP selection back off while a DCP is active keeps the active DCP and Color reachable
+        h.app.run("view.legacyDcpSelection", json!({"on": false})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(h, ir_widget).is_some(), "active DCP must stay visible when toggle is turned off");
+        assert!(widget(h, "irFcProfile:lc.color").is_some(), "Color must stay reachable to leave an active DCP");
+        assert!(widget(h, "button:irFcImportDcp").is_none());
+    }
+
     #[test]
     fn ir_false_color_and_ir_mono_sections_fit_and_apply_mixes() {
         let (mut h, ir_id, chrome_id, eighty_a_id, dir) = app_with_nikon_raw_and_dcps("fc-mono");
@@ -676,26 +699,7 @@ mod tests {
         h.settle(SETTLE);
         assert_eq!(h.app.session.develop_of(pid).unwrap().ir_mix.as_ref().map(|m| m.mix.as_str()), Some("own-swap-amber"));
 
-        assert_eq!(h.request("ui.hoverWidget", json!({"id": ir_widget}), T)["ok"], true);
-        let preview = h.app.hover_preview.as_ref().expect("hover preview");
-        assert_eq!(preview.settings.profile.id, ir_id);
-        assert!(preview.settings.ir_mix.is_none());
-        assert!(preview.settings.channel_mixer.is_identity());
-
-        assert_eq!(h.request("ui.clickWidget", json!({"id": ir_widget}), T)["ok"], true);
-        h.settle(SETTLE);
-        let d = h.app.session.develop_of(pid).unwrap();
-        assert_eq!(d.profile.id, ir_id);
-        assert!(d.ir_mix.is_none(), "swap must auto-reset on profile change");
-        assert!(d.channel_mixer.is_identity(), "channel mixer must auto-reset on profile change");
-        assert!(widget(&h, "slider:profile.amount").is_none(), "DCP profiles should not show a dead Amount slider");
-
-        // Turning legacy DCP selection back off while a DCP is active keeps the active DCP and Color reachable
-        h.app.run("view.legacyDcpSelection", json!({"on": false})).unwrap();
-        h.settle(SETTLE);
-        assert!(widget(&h, &ir_widget).is_some(), "active DCP must stay visible when toggle is turned off");
-        assert!(widget(&h, "irFcProfile:lc.color").is_some(), "Color must stay reachable to leave an active DCP");
-        assert!(widget(&h, "button:irFcImportDcp").is_none());
+        assert_ir_fc_profile_switch_and_toggle(&mut h, pid, &ir_id, &ir_widget);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
