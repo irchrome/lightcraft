@@ -1199,7 +1199,7 @@ fn overlay_alphas_all_caps_masks_and_reuses_or_evaluates_planes() {
     let p = crate::plan(&src, &info, &s, &req);
     let sampled = Arc::new(p.frame.sample(&src, p.w, p.h));
     let mut planes = crate::local::Planes::default();
-    let mut prep = crate::local::prepare(sampled, &p, req.quality, &mut planes);
+    let mut prep = crate::local::prepare_with_masks(sampled, &p, req.quality, &mut planes, None);
     assert_eq!(prep.masks.len(), 3);
     assert!(crate::overlay_alphas_all(crate::Overlay::None, &p, &prep).is_none());
 
@@ -1395,4 +1395,127 @@ fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
     let rot_spread = (rot_cloud[0] as i32).max(rot_cloud[1] as i32).max(rot_cloud[2] as i32)
         - (rot_cloud[0] as i32).min(rot_cloud[1] as i32).min(rot_cloud[2] as i32);
     assert!(rot_spread <= 1, "rotated+cropped clipped highlight must stay neutral, got {rot_cloud:?}");
+}
+
+#[test]
+fn stage_cache_reuses_and_invalidates_mask_alphas() {
+    use crate::{StageCache, render_cached};
+    use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, WbMode};
+    use lightcraft_geom::Point;
+    use std::sync::Arc;
+
+    let (w, h) = (64, 48);
+    let src = Arc::new(Rgb32f::from_fn(w, h, |x, y| [0.05 + (x as f32 / w as f32) * 0.4, 0.08 + (y as f32 / h as f32) * 0.3, 0.12]));
+    let info = SourceInfo { raw: true, ..Default::default() };
+
+    let mut s = DevelopSettings::default();
+    s.optics.lens_profile = true;
+    s.optics.distortion = -12.0;
+    s.masks = vec![
+        Mask {
+            id: 1,
+            name: "Subject 1".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Subject }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: 0.4, ..Default::default() },
+        },
+        Mask {
+            id: 2,
+            name: "Radial".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.35, ry: 0.25, angle: 15.0, feather: 50.0, invert: false },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { highlights: -30.0, ..Default::default() },
+        },
+        Mask {
+            id: 3,
+            name: "Subject 2".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Subject }],
+            adjust: lightcraft_develop::LocalAdjustments { shadows: 25.0, ..Default::default() },
+        },
+    ];
+
+    let req = RenderRequest::fit(w, h);
+    let cache = StageCache::default();
+    let ptrs = |c: &StageCache| -> (u64, Vec<usize>) {
+        let g = c.entries.lock().unwrap();
+        let (k, v) = g[0].masks.as_ref().expect("cached masks present");
+        (*k, v.iter().map(|p| Arc::as_ptr(p) as usize).collect())
+    };
+
+    let first = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(first, render(&src, &info, &s, &req).image);
+    let (key0, ptrs0) = ptrs(&cache);
+    assert_eq!(ptrs0.len(), 3);
+    assert!(cache.bytes() >= 3 * w * h * 4);
+
+    // Non-mask & mask-adjustment edits keep the exact same cached alpha planes.
+    s.light.exposure = -0.35;
+    s.light.highlights = -45.0;
+    s.masks[0].adjust.shadows = 40.0;
+    let second = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(second, render(&src, &info, &s, &req).image);
+    assert_eq!(ptrs(&cache), (key0, ptrs0), "exposure/highlights/adjust edits must reuse cached mask alphas");
+
+    // Mask amount scales the alpha plane itself -> must invalidate.
+    s.masks[2].adjust.amount = 140.0;
+    let third = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(third, render(&src, &info, &s, &req).image);
+    let (key1, ptrs1) = ptrs(&cache);
+    assert_ne!(key1, key0, "mask amount change must invalidate mask key");
+
+    // Changing `on_photo` changes the mask coordinate space -> must invalidate.
+    s.masks[1].on_photo = false;
+    let fourth = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(fourth, render(&src, &info, &s, &req).image);
+    let (key2, _) = ptrs(&cache);
+    assert_ne!(key2, key1, "on_photo change must invalidate mask key");
+
+    // Changing WB alters `lin_key`, which invalidates image-dependent masks (`Subject`).
+    s.wb.mode = WbMode::Custom;
+    s.wb.temp = 7200.0;
+    let fifth = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(fifth, render(&src, &info, &s, &req).image);
+    let (key3, _) = ptrs(&cache);
+    assert_ne!(key3, key2, "WB / lin_key change must invalidate image-dependent masks");
+
+    // `LuminanceRange` depends on global `exposure`.
+    s.masks = vec![Mask {
+        id: 10,
+        name: "Luma".into(),
+        visible: true,
+        invert: false,
+        refine: 0.0,
+        on_photo: false,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::LuminanceRange { lo: 0.25, hi: 0.75, lo_feather: 0.1, hi_feather: 0.1 },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: 0.5, ..Default::default() },
+    }];
+    let luma0 = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(luma0, render(&src, &info, &s, &req).image);
+    let (lkey0, _) = ptrs(&cache);
+    s.light.exposure += 0.8;
+    let luma1 = render_cached(&src, &info, &s, &req, &cache).image;
+    assert_eq!(luma1, render(&src, &info, &s, &req).image);
+    let (lkey1, _) = ptrs(&cache);
+    assert_ne!(lkey1, lkey0, "exposure change must invalidate LuminanceRange mask");
+    let _ = (ptrs1, third, fourth, fifth);
 }

@@ -501,6 +501,11 @@ impl StageCache {
             for p in planes.chain(pl.texture.iter().map(|x| &x.1)).chain(pl.sharpen.iter().map(|x| &x.1)).chain(pl.dark.iter().map(|x| &x.1)) {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
+            if let Some((_, m)) = &e.masks {
+                for p in m {
+                    add(Arc::as_ptr(p) as usize, size(p));
+                }
+            }
         }
         total
     }
@@ -546,6 +551,7 @@ struct CacheEntry {
     /// The noise at black the signed spot heal works in ([`black_noise`]), keyed by [`Plan::noise_key`] too.
     black_noise: Option<(u64, Option<f32>)>,
     planes: local::Planes,
+    masks: Option<(u64, Vec<Arc<Plane>>)>,
 }
 
 fn hash_of(parts: impl std::hash::Hash) -> u64 {
@@ -1021,6 +1027,7 @@ fn prepare_cpu(
         }
     };
     lap("wb/spots/nr", t);
+    let cached_masks = cached.as_ref().and_then(|e| e.masks.clone());
     let mut planes = match cached.map(|e| e.planes) {
         Some(p) if p.key == lin_key => p,
         // A draft while noise reduction changes (a slider drag): the wide, edge-aware planes of the
@@ -1030,13 +1037,28 @@ fn prepare_cpu(
         Some(p) if req.quality == Quality::Draft && p.pre_nr == plan.pre_nr_key => p.for_other_nr(),
         _ => local::Planes { key: lin_key, pre_nr: plan.pre_nr_key, ..Default::default() },
     };
-    let mut prep = local::prepare(lin.clone(), plan, req.quality, &mut planes);
+    let mask_key = masks::masks_alpha_key(&s.masks, frame, w, h, lin_key, s.light.exposure as f32, plan.mattes.as_deref(), 0);
+    let hit_masks = cached_masks.filter(|(k, _)| Some(*k) == mask_key);
+    let mut prep = local::prepare_with_masks(lin.clone(), plan, req.quality, &mut planes, hit_masks.as_ref().map(|(_, v)| v.as_slice()));
     if let Some(a) = plan.fixed_air {
         prep.air = a;
     }
     lap("prepare", t);
     if let Some((a, c)) = shared {
-        c.put(CacheEntry { src: Arc::downgrade(a), geo, sampled, lin: Some((lin_key, lin)), colour_noise, black_noise: black, planes });
+        let masks_entry = mask_key.map(|k| match hit_masks {
+            Some((_, v)) => (k, v),
+            None => (k, prep.masks.iter().map(|m| Arc::new(m.alpha.clone())).collect()),
+        });
+        c.put(CacheEntry {
+            src: Arc::downgrade(a),
+            geo,
+            sampled,
+            lin: Some((lin_key, lin)),
+            colour_noise,
+            black_noise: black,
+            planes,
+            masks: masks_entry,
+        });
     }
     prep
 }

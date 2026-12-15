@@ -40,6 +40,7 @@ struct Entry {
     /// The noise at black the signed spot heal works in (`lightcraft_pipeline::black_noise`), keyed by `Plan::noise_key` too.
     black_noise: Option<(u64, Option<f32>)>,
     planes: Planes,
+    masks: Option<(u64, Arc<Buf>)>,
 }
 
 /// Spatial planes of one linear image (`key` = its `lin_key`), each tagged with its radius.
@@ -121,6 +122,9 @@ impl GpuStages {
             p.texture.iter().for_each(|(_, b)| add(b));
             p.sharpen.iter().for_each(|(_, b)| add(b));
             p.dark.iter().for_each(|(_, b, _)| add(b));
+            if let Some((_, b)) = &e.masks {
+                add(b);
+            }
         }
         if let Some((_, b)) = &*self.source.lock().unwrap_or_else(|e| e.into_inner()) {
             add(b);
@@ -836,6 +840,7 @@ pub fn render(
     lap("wb/nr", &mut t, &mut cx);
 
     // 3. spatial planes
+    let cached_masks = cached.as_ref().and_then(|e| e.masks.clone());
     let mut planes = match cached.map(|e| e.planes) {
         Some(p) if p.key == plan.lin_key => p,
         _ => Planes { key: plan.lin_key, ..Default::default() },
@@ -846,13 +851,48 @@ pub fn render(
         prep.air = a;
     }
     lap("planes", &mut t, &mut cx);
-    if let Some(c) = stages {
-        c.put(Entry { src: Arc::downgrade(src), geo: plan.geo, sampled, lin: Some((plan.lin_key, lin.clone())), colour_noise, black_noise, planes });
-    }
 
     // 4. masks
-    let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host);
+    let chroma_key = if prep.chroma.is_some() {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(1u8, plan.lin_key, planes.chroma.as_ref().map(|(k, _)| *k)), &mut h);
+        std::hash::Hasher::finish(&h)
+    } else {
+        0
+    };
+    let mask_key = lightcraft_pipeline::masks::masks_alpha_key(
+        &s.masks,
+        &plan.frame,
+        w,
+        h,
+        plan.lin_key,
+        s.light.exposure as f32,
+        plan.mattes.as_deref(),
+        chroma_key,
+    );
+    let (masks, terms) = match cached_masks.filter(|(k, _)| Some(*k) == mask_key) {
+        Some((_, b)) => {
+            let terms = lightcraft_pipeline::masks::evaluated(&s.masks, &plan.frame, w, h).map(|m| mask_terms(&m.adjust)).collect();
+            (Some(b), terms)
+        }
+        None => {
+            let (m, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host);
+            (m.map(Arc::new), terms)
+        }
+    };
     lap("masks", &mut t, &mut cx);
+    if let Some(c) = stages {
+        c.put(Entry {
+            src: Arc::downgrade(src),
+            geo: plan.geo,
+            sampled,
+            lin: Some((plan.lin_key, lin.clone())),
+            colour_noise,
+            black_noise,
+            planes,
+            masks: mask_key.zip(masks.clone()),
+        });
+    }
 
     // 5. per-pixel stage
     let mut fp = FinishParams::new(FinishParamsInput {
@@ -918,7 +958,7 @@ pub fn render(
                 prep.clarity.as_deref(),
                 tex_buf.as_deref(),
                 prep.dark.as_deref(),
-                masks.as_ref(),
+                masks.as_deref(),
                 Some(&aux),
                 Some(&out),
             ],
@@ -936,7 +976,7 @@ pub fn render(
     // the alpha a mask overlay shows: copied out before the readback below submits
     let overlay_mask = req.overlay.mask(s).map(|m| {
         let list = lightcraft_pipeline::masks::evaluated(&s.masks, &plan.frame, w, h);
-        match (list.map(|m| m.id).position(|id| id == m.id), masks.as_ref()) {
+        match (list.map(|m| m.id).position(|id| id == m.id), masks.as_deref()) {
             (Some(mi), Some(all)) => Ok(cx.slice(all, mi * n, n)),
             _ => Err(m),
         }
@@ -946,7 +986,7 @@ pub fn render(
     // single-mask overlay uses, so read the whole buffer back in ONE GPU->CPU transfer and split it
     // on the CPU, instead of one synchronous readback per mask (which stalls the pipeline N times).
     let all_overlay_alphas: Option<Vec<Plane>> = if matches!(req.overlay, lightcraft_pipeline::Overlay::AllMasks { .. }) {
-        masks.as_ref().map(|all| {
+        masks.as_deref().map(|all| {
             let list: Vec<_> = lightcraft_pipeline::masks::evaluated(&s.masks, &plan.frame, w, h).collect();
             if list.is_empty() {
                 return Vec::new();
@@ -1691,6 +1731,7 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
         cx.copy_into(ch, &alpha, n * list.len());
     }
     let comp_plane = cx.gpu.buffer(n);
+    let mut subject_planes: [Option<Arc<Plane>>; 2] = [None, None];
     for (mi, m) in list.iter().enumerate() {
         // its coordinates on the photo before the warp (`masks::evaluate_one`): through a lens or
         // perspective warp the kernels' affine positions don't hold, so its shapes run on the CPU
@@ -1801,14 +1842,40 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
                     None
                 }
                 None => {
-                    // no kernel: evaluate on the CPU
-                    let img = host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone();
-                    let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
-                    let mut v = lightcraft_pipeline::masks::shape_alpha(&comp.shape, frame, w, h, &img, &l, ev, plan.mattes.as_deref());
-                    if comp.invert {
-                        v.data.iter_mut().for_each(|x| *x = 1.0 - *x);
-                    }
-                    Some(cx.gpu.upload(&v.data))
+                    // no kernel: evaluate on the CPU, reading back only the planes this shape actually reads
+                    let empty_img;
+                    let empty_l;
+                    let (needs_img, needs_log_l) = lightcraft_pipeline::masks::shape_needs_inputs(&comp.shape, plan.mattes.as_deref());
+                    let img: &Rgb32f = if needs_img {
+                        host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h)))
+                    } else {
+                        empty_img = Rgb32f::new(0, 0);
+                        &empty_img
+                    };
+                    let l: &Plane = if needs_log_l {
+                        host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h)))
+                    } else {
+                        empty_l = Plane::new(0, 0);
+                        &empty_l
+                    };
+                    let has_matte = plan.mattes.as_deref().is_some_and(|mt| mt.has_matte(&comp.shape));
+                    let v = if !has_matte && matches!(comp.shape, MaskShape::Subject | MaskShape::Background) {
+                        let base = subject_planes[usize::from(m.on_photo)].get_or_insert_with(|| {
+                            Arc::new(lightcraft_pipeline::masks::shape_alpha(&MaskShape::Subject, frame, w, h, img, l, ev, plan.mattes.as_deref()))
+                        });
+                        if matches!(comp.shape, MaskShape::Background) ^ comp.invert {
+                            base.data.iter().map(|x| 1.0 - *x).collect()
+                        } else {
+                            base.data.clone()
+                        }
+                    } else {
+                        let mut v = lightcraft_pipeline::masks::shape_alpha(&comp.shape, frame, w, h, img, l, ev, plan.mattes.as_deref());
+                        if comp.invert {
+                            v.data.iter_mut().for_each(|x| *x = 1.0 - *x);
+                        }
+                        v.data
+                    };
+                    Some(cx.gpu.upload(&v))
                 }
             };
             let cbuf = plane.as_ref().unwrap_or(&comp_plane);
@@ -2128,5 +2195,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gpu_stages_reuse_and_invalidate_cached_masks() {
+        use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
+        use lightcraft_geom::Point;
+
+        let _serial = crate::DEVICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(_) = crate::device() else { return lightcraft_testkit::skip!(Gpu, "no GPU adapter") };
+        let src = Arc::new(Rgb32f::from_fn(96, 72, |x, y| [0.06 + (x as f32 / 96.0) * 0.35, 0.08 + (y as f32 / 72.0) * 0.3, 0.14]));
+        let info = SourceInfo { raw: true, ..Default::default() };
+        let mut s = DevelopSettings::default();
+        s.optics.distortion = -10.0;
+        s.masks = vec![
+            Mask {
+                id: 1,
+                name: "Subject".into(),
+                visible: true,
+                invert: false,
+                refine: 0.0,
+                on_photo: true,
+                components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Subject }],
+                adjust: lightcraft_develop::LocalAdjustments { exposure: 0.35, ..Default::default() },
+            },
+            Mask {
+                id: 2,
+                name: "Radial".into(),
+                visible: true,
+                invert: false,
+                refine: 0.0,
+                on_photo: true,
+                components: vec![MaskComponent {
+                    name: None,
+                    op: MaskOp::Add,
+                    invert: false,
+                    shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.3, ry: 0.2, angle: 0.0, feather: 50.0, invert: false },
+                }],
+                adjust: lightcraft_develop::LocalAdjustments { shadows: 30.0, ..Default::default() },
+            },
+        ];
+        let req = RenderRequest::fit(96, 72);
+        let stages = lightcraft_pipeline::StageCache::default();
+        let gpu_stages = stages.extension::<GpuStages>();
+        let mask_entry = || -> (u64, usize) {
+            let g = gpu_stages.lock();
+            let (k, b) = g[0].masks.as_ref().expect("cached GPU mask buffer");
+            (*k, Arc::as_ptr(b) as usize)
+        };
+
+        let first = crate::render(&src, &info, &s, &req, Some(&stages)).expect("gpu render");
+        let (k0, p0) = mask_entry();
+        assert!(gpu_stages.bytes() > 0);
+        let cpu0 = lightcraft_pipeline::render(&src, &info, &s, &req).image;
+        assert!(first.image.data.iter().flatten().zip(cpu0.data.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 3));
+
+        // Exposure and local mask tone edits reuse the exact same GPU mask buffer.
+        s.light.exposure = -0.4;
+        s.masks[0].adjust.highlights = -35.0;
+        let second = crate::render(&src, &info, &s, &req, Some(&stages)).expect("gpu render");
+        assert_eq!(mask_entry(), (k0, p0), "GPU must reuse cached mask buffer across exposure/adjust edits");
+        let cpu1 = lightcraft_pipeline::render(&src, &info, &s, &req).image;
+        assert!(second.image.data.iter().flatten().zip(cpu1.data.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 3));
+
+        // Mask amount change invalidates the cached GPU mask buffer.
+        s.masks[1].adjust.amount = 150.0;
+        let third = crate::render(&src, &info, &s, &req, Some(&stages)).expect("gpu render");
+        let (k1, _) = mask_entry();
+        assert_ne!(k1, k0, "mask amount change must invalidate cached GPU mask buffer");
+        let cpu2 = lightcraft_pipeline::render(&src, &info, &s, &req).image;
+        assert!(third.image.data.iter().flatten().zip(cpu2.data.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 3));
     }
 }
