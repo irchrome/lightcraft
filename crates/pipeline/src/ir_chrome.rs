@@ -8,7 +8,10 @@
 //! clean-room camera neutral white-balance anchors (`compute_chrome_neutral_wb`), leaving user
 //! `mixer` HSL sliders and unrelated `PointColor` / curve edits untouched.
 
-use lightcraft_develop::{ChannelMixer, DevelopSettings, MAX_POINT_COLORS, PointColor, ToneCurve, controls::WB_MIN_TEMP};
+use lightcraft_develop::{
+    Calibration, ChannelMixer, ColorAdj, ColorGrading, DevelopSettings, Effects, Grain, Hsl, Light, MAX_POINT_COLORS, Mixer, PointColor, ToneCurve,
+    Vignette, VignetteStyle, Wheel, controls::WB_MIN_TEMP,
+};
 use lightcraft_geom::Point;
 use lightcraft_raster::Rgb32f;
 
@@ -659,6 +662,557 @@ pub fn compute_chrome_neutral_wb(
     compute_chrome_neutral_wb_with_image(info, camera_make, camera_model, base, raw_wb_multipliers, None)
 }
 
+/// Curated Aerochrome / IR Chrome finishing style presets (tone, curves, HSL, color grading,
+/// calibration, presence, grain, and optional vignette).
+///
+/// Styles never modify `profile`, `wb`, `channel_mixer`, `ir_mix`, `point_colors`, `light.exposure`,
+/// or `detail`, so they layer cleanly on top of any `Filter Neutral WB` and `IrChromeBase` matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrChromeStyle {
+    TrueCrimson,
+    FadedVintage,
+    SummerVintage,
+    AutumnVintage,
+    DeepRedCobalt,
+    NuclearMagenta,
+}
+
+impl IrChromeStyle {
+    pub const ALL: [IrChromeStyle; 6] = [
+        IrChromeStyle::TrueCrimson,
+        IrChromeStyle::FadedVintage,
+        IrChromeStyle::SummerVintage,
+        IrChromeStyle::AutumnVintage,
+        IrChromeStyle::DeepRedCobalt,
+        IrChromeStyle::NuclearMagenta,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            IrChromeStyle::TrueCrimson => "true-crimson",
+            IrChromeStyle::FadedVintage => "faded-vintage",
+            IrChromeStyle::SummerVintage => "summer-vintage",
+            IrChromeStyle::AutumnVintage => "autumn-vintage",
+            IrChromeStyle::DeepRedCobalt => "deep-red-cobalt",
+            IrChromeStyle::NuclearMagenta => "nuclear-magenta",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            IrChromeStyle::TrueCrimson => "True Crimson",
+            IrChromeStyle::FadedVintage => "Faded Vintage",
+            IrChromeStyle::SummerVintage => "Summer Vintage",
+            IrChromeStyle::AutumnVintage => "Autumn Vintage",
+            IrChromeStyle::DeepRedCobalt => "Deep Red & Cobalt",
+            IrChromeStyle::NuclearMagenta => "Nuclear Magenta",
+        }
+    }
+
+    pub const fn tip(self) -> &'static str {
+        match self {
+            IrChromeStyle::TrueCrimson => "Clean slide-film crimson with crisp S-curve and minimal calibration shift (click again to clear)",
+            IrChromeStyle::FadedVintage => {
+                "Soft matte vintage slide look with lifted shadows, gentle desaturation, and subtle vignette (click again to clear)"
+            }
+            IrChromeStyle::SummerVintage => {
+                "Warm sun-bleached vintage slide with golden highlights, airy muted sky, and medium film grain (click again to clear)"
+            }
+            IrChromeStyle::AutumnVintage => {
+                "Cool slate shadows paired with warm amber-rust foliage, subtle vignette, and coarse film grain (click again to clear)"
+            }
+            IrChromeStyle::DeepRedCobalt => {
+                "High-drama deep blood-red foliage against dark saturated cobalt sky with punchy S-curve (click again to clear)"
+            }
+            IrChromeStyle::NuclearMagenta => "Surreal vivid neon magenta foliage with lifted blue shadows and fine grain (click again to clear)",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<IrChromeStyle> {
+        IrChromeStyle::ALL.into_iter().find(|s| s.id() == id)
+    }
+}
+
+struct StyleSpec {
+    light: Light,
+    param_curve: (f64, f64, f64, f64), // (highlights, lights, darks, shadows)
+    master_curve: &'static [(u8, u8)],
+    red_curve: &'static [(u8, u8)],
+    green_curve: &'static [(u8, u8)],
+    blue_curve: &'static [(u8, u8)],
+    color: ColorAdj,
+    mixer: Mixer,
+    grading: ColorGrading,
+    calibration: Calibration,
+    effects: Effects,
+    vignette: Vignette,
+    grain: Grain,
+}
+
+const fn hsl(hue: f64, sat: f64, lum: f64) -> Hsl {
+    Hsl { hue, sat, lum }
+}
+
+const fn wheel(hue: f64, sat: f64, lum: f64) -> Wheel {
+    Wheel { hue, sat, lum }
+}
+
+fn style_spec(style: IrChromeStyle) -> StyleSpec {
+    match style {
+        IrChromeStyle::TrueCrimson => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 25.0, highlights: -35.0, shadows: 15.0, whites: 10.0, blacks: -25.0 },
+            param_curve: (-15.0, -5.0, 5.0, 5.0),
+            master_curve: &[(0, 5), (64, 52), (192, 205), (255, 248)],
+            red_curve: &[(0, 0), (128, 128), (255, 250)],
+            green_curve: &[(0, 0), (128, 125), (255, 245)],
+            blue_curve: &[(0, 0), (128, 130), (255, 248)],
+            color: ColorAdj { vibrance: 10.0, saturation: 0.0 },
+            mixer: Mixer {
+                red: hsl(-50.0, 15.0, -5.0),
+                orange: hsl(-80.0, 10.0, -5.0),
+                yellow: hsl(-60.0, -30.0, 0.0),
+                green: hsl(-40.0, -80.0, 0.0),
+                aqua: hsl(0.0, -10.0, 5.0),
+                blue: hsl(0.0, 0.0, 0.0),
+                purple: hsl(0.0, -10.0, 0.0),
+                magenta: hsl(0.0, 15.0, 0.0),
+            },
+            grading: ColorGrading::default(),
+            calibration: Calibration { red_hue: -15.0, red_sat: 10.0, ..Calibration::default() },
+            effects: Effects { texture: 8.0, clarity: 5.0, dehaze: 3.0 },
+            vignette: Vignette::default(),
+            grain: Grain { amount: 18.0, size: 28.0, roughness: 55.0, seed: 0 },
+        },
+        IrChromeStyle::FadedVintage => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 15.0, highlights: -30.0, shadows: 10.0, whites: 3.0, blacks: -18.0 },
+            param_curve: (-12.0, -8.0, 3.0, 0.0),
+            master_curve: &[(0, 10), (64, 55), (192, 200), (255, 240)],
+            red_curve: &[(0, 5), (128, 125), (255, 240)],
+            green_curve: &[(0, 0), (128, 122), (255, 238)],
+            blue_curve: &[(0, 3), (128, 128), (255, 240)],
+            color: ColorAdj { vibrance: -10.0, saturation: -15.0 },
+            mixer: Mixer {
+                red: hsl(-5.0, -5.0, -8.0),
+                orange: hsl(-8.0, -25.0, -5.0),
+                yellow: hsl(-10.0, -40.0, 0.0),
+                green: hsl(-20.0, -70.0, -5.0),
+                aqua: hsl(0.0, -10.0, 5.0),
+                blue: hsl(0.0, 0.0, 0.0),
+                purple: hsl(0.0, -5.0, 0.0),
+                magenta: hsl(0.0, -5.0, 0.0),
+            },
+            grading: ColorGrading {
+                shadows: wheel(0.0, 0.0, -3.0),
+                midtones: wheel(0.0, 0.0, -2.0),
+                highlights: wheel(0.0, 0.0, -3.0),
+                global: wheel(0.0, 0.0, -3.0),
+                blending: 50.0,
+                balance: 0.0,
+            },
+            calibration: Calibration { red_hue: -5.0, green_hue: 10.0, green_sat: -5.0, blue_sat: -5.0, ..Calibration::default() },
+            effects: Effects { texture: 10.0, clarity: 0.0, dehaze: 0.0 },
+            vignette: Vignette {
+                amount: -5.0,
+                midpoint: 50.0,
+                roundness: 0.0,
+                feather: 50.0,
+                highlights: 0.0,
+                style: VignetteStyle::HighlightPriority,
+            },
+            grain: Grain { amount: 25.0, size: 32.0, roughness: 58.0, seed: 0 },
+        },
+        IrChromeStyle::SummerVintage => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 30.0, highlights: -65.0, shadows: 20.0, whites: 10.0, blacks: -30.0 },
+            param_curve: (-25.0, -8.0, 5.0, 0.0),
+            master_curve: &[(0, 8), (64, 52), (192, 200), (255, 245)],
+            red_curve: &[(0, 0), (128, 129), (255, 248)],
+            green_curve: &[(0, 0), (128, 128), (255, 246)],
+            blue_curve: &[(0, 0), (128, 125), (255, 238)],
+            color: ColorAdj { vibrance: 5.0, saturation: 0.0 },
+            mixer: Mixer {
+                red: hsl(-8.0, 20.0, -15.0),
+                orange: hsl(-18.0, -55.0, -10.0),
+                yellow: hsl(-28.0, -70.0, 10.0),
+                green: hsl(-40.0, -100.0, -5.0),
+                aqua: hsl(10.0, -65.0, 30.0),
+                blue: hsl(5.0, -35.0, 20.0),
+                purple: hsl(0.0, -10.0, 10.0),
+                magenta: hsl(-5.0, 25.0, 5.0),
+            },
+            grading: ColorGrading {
+                shadows: wheel(38.0, 6.0, -5.0),
+                midtones: wheel(38.0, 3.0, 0.0),
+                highlights: wheel(44.0, 10.0, 3.0),
+                global: Wheel::default(),
+                blending: 60.0,
+                balance: 20.0,
+            },
+            calibration: Calibration {
+                shadows_tint: 0.0,
+                red_hue: -15.0,
+                red_sat: 20.0,
+                green_hue: 38.0,
+                green_sat: -30.0,
+                blue_hue: 5.0,
+                blue_sat: -20.0,
+            },
+            effects: Effects { texture: 10.0, clarity: 8.0, dehaze: 5.0 },
+            vignette: Vignette::default(),
+            grain: Grain { amount: 25.0, size: 30.0, roughness: 55.0, seed: 0 },
+        },
+        IrChromeStyle::AutumnVintage => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 25.0, highlights: -60.0, shadows: 10.0, whites: 5.0, blacks: -25.0 },
+            param_curve: (-20.0, -10.0, 5.0, -5.0),
+            master_curve: &[(0, 10), (64, 50), (192, 195), (255, 240)],
+            red_curve: &[],
+            green_curve: &[],
+            blue_curve: &[],
+            color: ColorAdj { vibrance: -5.0, saturation: -10.0 },
+            mixer: Mixer {
+                red: hsl(5.0, 10.0, -10.0),
+                orange: hsl(8.0, -35.0, -5.0),
+                yellow: hsl(-25.0, -60.0, 5.0),
+                green: hsl(-40.0, -100.0, -10.0),
+                aqua: hsl(5.0, -50.0, 20.0),
+                blue: hsl(0.0, -30.0, 10.0),
+                purple: hsl(0.0, -15.0, 5.0),
+                magenta: hsl(-8.0, 10.0, 0.0),
+            },
+            grading: ColorGrading {
+                shadows: wheel(210.0, 15.0, -10.0),
+                midtones: wheel(200.0, 5.0, -3.0),
+                highlights: wheel(45.0, 8.0, 0.0),
+                global: wheel(0.0, 0.0, -3.0),
+                blending: 55.0,
+                balance: -5.0,
+            },
+            calibration: Calibration {
+                shadows_tint: -3.0,
+                red_hue: -12.0,
+                red_sat: 15.0,
+                green_hue: 35.0,
+                green_sat: -25.0,
+                blue_hue: -5.0,
+                blue_sat: -25.0,
+            },
+            effects: Effects { texture: 15.0, clarity: 5.0, dehaze: 3.0 },
+            vignette: Vignette {
+                amount: -8.0,
+                midpoint: 50.0,
+                roundness: 0.0,
+                feather: 50.0,
+                highlights: 0.0,
+                style: VignetteStyle::HighlightPriority,
+            },
+            grain: Grain { amount: 30.0, size: 35.0, roughness: 60.0, seed: 0 },
+        },
+        IrChromeStyle::DeepRedCobalt => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 25.0, highlights: -55.0, shadows: 10.0, whites: 15.0, blacks: -25.0 },
+            param_curve: (-20.0, 5.0, 5.0, -10.0),
+            master_curve: &[(0, 8), (64, 50), (192, 210), (255, 250)],
+            red_curve: &[(0, 0), (64, 60), (192, 200), (255, 255)],
+            green_curve: &[(0, 0), (128, 125), (255, 252)],
+            blue_curve: &[(0, 0), (128, 133), (255, 255)],
+            color: ColorAdj { vibrance: 15.0, saturation: -5.0 },
+            mixer: Mixer {
+                red: hsl(-8.0, 25.0, -10.0),
+                orange: hsl(-15.0, 10.0, -5.0),
+                yellow: hsl(-25.0, -25.0, 0.0),
+                green: hsl(-40.0, -100.0, -15.0),
+                aqua: hsl(-10.0, 30.0, -30.0),
+                blue: hsl(-15.0, 40.0, -25.0),
+                purple: hsl(0.0, 0.0, 0.0),
+                magenta: hsl(5.0, 20.0, 0.0),
+            },
+            grading: ColorGrading {
+                shadows: wheel(0.0, 0.0, -10.0),
+                midtones: wheel(0.0, 5.0, 0.0),
+                highlights: Wheel::default(),
+                global: Wheel::default(),
+                blending: 50.0,
+                balance: 0.0,
+            },
+            calibration: Calibration {
+                shadows_tint: 0.0,
+                red_hue: -12.0,
+                red_sat: 35.0,
+                green_hue: 50.0,
+                green_sat: -40.0,
+                blue_hue: -15.0,
+                blue_sat: 25.0,
+            },
+            effects: Effects { texture: 10.0, clarity: 15.0, dehaze: 5.0 },
+            vignette: Vignette::default(),
+            grain: Grain { amount: 15.0, size: 25.0, roughness: 50.0, seed: 0 },
+        },
+        IrChromeStyle::NuclearMagenta => StyleSpec {
+            light: Light { exposure: 0.0, contrast: 20.0, highlights: -40.0, shadows: 35.0, whites: 10.0, blacks: -20.0 },
+            param_curve: (-10.0, 0.0, 5.0, 10.0),
+            master_curve: &[(0, 10), (255, 255)],
+            red_curve: &[],
+            green_curve: &[],
+            blue_curve: &[],
+            color: ColorAdj { vibrance: 20.0, saturation: 5.0 },
+            mixer: Mixer {
+                red: hsl(-22.0, 20.0, 10.0),
+                orange: hsl(-38.0, -5.0, 5.0),
+                yellow: hsl(-40.0, -60.0, -10.0),
+                green: hsl(-50.0, -100.0, -20.0),
+                aqua: hsl(-20.0, 10.0, -10.0),
+                blue: hsl(-8.0, 20.0, 5.0),
+                purple: hsl(15.0, 35.0, 10.0),
+                magenta: hsl(10.0, 45.0, 5.0),
+            },
+            grading: ColorGrading {
+                shadows: Wheel::default(),
+                midtones: wheel(0.0, 0.0, 5.0),
+                highlights: Wheel::default(),
+                global: Wheel::default(),
+                blending: 55.0,
+                balance: -15.0,
+            },
+            calibration: Calibration {
+                shadows_tint: 0.0,
+                red_hue: -25.0,
+                red_sat: 40.0,
+                green_hue: 60.0,
+                green_sat: -60.0,
+                blue_hue: -25.0,
+                blue_sat: 15.0,
+            },
+            effects: Effects { texture: 5.0, clarity: 10.0, dehaze: 0.0 },
+            vignette: Vignette::default(),
+            grain: Grain { amount: 8.0, size: 20.0, roughness: 40.0, seed: 0 },
+        },
+    }
+}
+
+fn scale_100(v: f64, amount: f64) -> f64 {
+    (v * amount).clamp(-100.0, 100.0)
+}
+
+fn scale_hsl(h: Hsl, amount: f64) -> Hsl {
+    Hsl { hue: scale_100(h.hue, amount), sat: scale_100(h.sat, amount), lum: scale_100(h.lum, amount) }
+}
+
+fn scale_wheel(w: Wheel, amount: f64) -> Wheel {
+    Wheel { hue: w.hue, sat: (w.sat * amount).clamp(0.0, 100.0), lum: scale_100(w.lum, amount) }
+}
+
+fn scale_curve(pts: &[(u8, u8)], amount: f64) -> Vec<Point> {
+    if amount <= 1e-6 || pts.is_empty() {
+        return Vec::new();
+    }
+    pts.iter()
+        .map(|&(x, y)| {
+            let xf = f64::from(x) / 255.0;
+            let yf = f64::from(y) / 255.0;
+            Point::new(xf, (xf + (yf - xf) * amount).clamp(0.0, 1.0))
+        })
+        .collect()
+}
+
+/// Resets only the fields managed by [`IrChromeStyle`] back to neutral defaults, leaving
+/// `profile`, `wb`, `channel_mixer`, `ir_mix`, `point_colors`, `light.exposure`, `grain.seed`,
+/// and `detail` untouched.
+pub fn clear_chrome_style(d: &mut DevelopSettings) {
+    let exposure = d.light.exposure;
+    let seed = d.grain.seed;
+    d.light = Light { exposure, ..Light::default() };
+    d.curve = ToneCurve::default();
+    d.color = ColorAdj::default();
+    d.mixer = Mixer::default();
+    d.grading = ColorGrading::default();
+    d.calibration = Calibration::default();
+    d.effects = Effects::default();
+    d.vignette = Vignette::default();
+    d.grain = Grain { seed, ..Grain::default() };
+}
+
+fn write_chrome_style(d: &mut DevelopSettings, style: IrChromeStyle, amount: f64) {
+    let a = if amount.is_finite() { amount.clamp(0.0, 2.0) } else { 1.0 };
+    if a <= 1e-6 {
+        clear_chrome_style(d);
+        return;
+    }
+    let spec = style_spec(style);
+    let exposure = d.light.exposure;
+    let seed = d.grain.seed;
+    d.light = Light {
+        exposure,
+        contrast: scale_100(spec.light.contrast, a),
+        highlights: scale_100(spec.light.highlights, a),
+        shadows: scale_100(spec.light.shadows, a),
+        whites: scale_100(spec.light.whites, a),
+        blacks: scale_100(spec.light.blacks, a),
+    };
+    d.curve = ToneCurve {
+        highlights: scale_100(spec.param_curve.0, a),
+        lights: scale_100(spec.param_curve.1, a),
+        darks: scale_100(spec.param_curve.2, a),
+        shadows: scale_100(spec.param_curve.3, a),
+        master: scale_curve(spec.master_curve, a),
+        red: scale_curve(spec.red_curve, a),
+        green: scale_curve(spec.green_curve, a),
+        blue: scale_curve(spec.blue_curve, a),
+        ..ToneCurve::default()
+    };
+    d.color = ColorAdj { vibrance: scale_100(spec.color.vibrance, a), saturation: scale_100(spec.color.saturation, a) };
+    d.mixer = Mixer {
+        red: scale_hsl(spec.mixer.red, a),
+        orange: scale_hsl(spec.mixer.orange, a),
+        yellow: scale_hsl(spec.mixer.yellow, a),
+        green: scale_hsl(spec.mixer.green, a),
+        aqua: scale_hsl(spec.mixer.aqua, a),
+        blue: scale_hsl(spec.mixer.blue, a),
+        purple: scale_hsl(spec.mixer.purple, a),
+        magenta: scale_hsl(spec.mixer.magenta, a),
+    };
+    d.grading = ColorGrading {
+        shadows: scale_wheel(spec.grading.shadows, a),
+        midtones: scale_wheel(spec.grading.midtones, a),
+        highlights: scale_wheel(spec.grading.highlights, a),
+        global: scale_wheel(spec.grading.global, a),
+        blending: spec.grading.blending,
+        balance: scale_100(spec.grading.balance, a),
+    };
+    d.calibration = Calibration {
+        shadows_tint: scale_100(spec.calibration.shadows_tint, a),
+        red_hue: scale_100(spec.calibration.red_hue, a),
+        red_sat: scale_100(spec.calibration.red_sat, a),
+        green_hue: scale_100(spec.calibration.green_hue, a),
+        green_sat: scale_100(spec.calibration.green_sat, a),
+        blue_hue: scale_100(spec.calibration.blue_hue, a),
+        blue_sat: scale_100(spec.calibration.blue_sat, a),
+    };
+    d.effects = Effects {
+        texture: scale_100(spec.effects.texture, a),
+        clarity: scale_100(spec.effects.clarity, a),
+        dehaze: scale_100(spec.effects.dehaze, a),
+    };
+    d.vignette = if spec.vignette.amount.abs() > 1e-6 {
+        Vignette { amount: scale_100(spec.vignette.amount, a), ..spec.vignette }
+    } else {
+        Vignette::default()
+    };
+    d.grain = Grain { amount: (spec.grain.amount * a).clamp(0.0, 100.0), size: spec.grain.size, roughness: spec.grain.roughness, seed };
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-3
+}
+
+fn hsl_near(a: Hsl, b: Hsl) -> bool {
+    near(a.hue, b.hue) && near(a.sat, b.sat) && near(a.lum, b.lum)
+}
+
+fn wheel_near(a: Wheel, b: Wheel) -> bool {
+    near(a.hue, b.hue) && near(a.sat, b.sat) && near(a.lum, b.lum)
+}
+
+fn curve_near(a: &[Point], b: &[Point]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| near(p.x, q.x) && near(p.y, q.y))
+}
+
+fn matches_style_at(d: &DevelopSettings, style: IrChromeStyle, amount: f64) -> bool {
+    let mut expected = DevelopSettings::default();
+    expected.light.exposure = d.light.exposure;
+    expected.grain.seed = d.grain.seed;
+    write_chrome_style(&mut expected, style, amount);
+
+    near(d.light.contrast, expected.light.contrast)
+        && near(d.light.highlights, expected.light.highlights)
+        && near(d.light.shadows, expected.light.shadows)
+        && near(d.light.whites, expected.light.whites)
+        && near(d.light.blacks, expected.light.blacks)
+        && near(d.color.vibrance, expected.color.vibrance)
+        && near(d.color.saturation, expected.color.saturation)
+        && d.mixer.bands().into_iter().zip(expected.mixer.bands()).all(|(a, b)| hsl_near(a, b))
+        && near(d.calibration.shadows_tint, expected.calibration.shadows_tint)
+        && near(d.calibration.red_hue, expected.calibration.red_hue)
+        && near(d.calibration.red_sat, expected.calibration.red_sat)
+        && near(d.calibration.green_hue, expected.calibration.green_hue)
+        && near(d.calibration.green_sat, expected.calibration.green_sat)
+        && near(d.calibration.blue_hue, expected.calibration.blue_hue)
+        && near(d.calibration.blue_sat, expected.calibration.blue_sat)
+        && near(d.effects.texture, expected.effects.texture)
+        && near(d.effects.clarity, expected.effects.clarity)
+        && near(d.effects.dehaze, expected.effects.dehaze)
+        && near(d.vignette.amount, expected.vignette.amount)
+        && near(d.grain.amount, expected.grain.amount)
+        && wheel_near(d.grading.shadows, expected.grading.shadows)
+        && wheel_near(d.grading.midtones, expected.grading.midtones)
+        && wheel_near(d.grading.highlights, expected.grading.highlights)
+        && wheel_near(d.grading.global, expected.grading.global)
+        && near(d.grading.balance, expected.grading.balance)
+        && near(d.curve.highlights, expected.curve.highlights)
+        && near(d.curve.lights, expected.curve.lights)
+        && near(d.curve.darks, expected.curve.darks)
+        && near(d.curve.shadows, expected.curve.shadows)
+        && curve_near(&d.curve.master, &expected.curve.master)
+        && curve_near(&d.curve.red, &expected.curve.red)
+        && curve_near(&d.curve.green, &expected.curve.green)
+        && curve_near(&d.curve.blue, &expected.curve.blue)
+}
+
+/// Returns the active `(style, amount)` if `d` currently matches one of the [`IrChromeStyle`] presets.
+pub fn active_chrome_style_with_amount(d: &DevelopSettings) -> Option<(IrChromeStyle, f64)> {
+    for style in IrChromeStyle::ALL {
+        let base_contrast = style_spec(style).light.contrast;
+        if base_contrast.abs() <= 1e-6 {
+            continue;
+        }
+        let est = (d.light.contrast / base_contrast).clamp(0.0, 2.0);
+        if est >= 0.01 && matches_style_at(d, style, est) {
+            return Some((style, est));
+        }
+    }
+    None
+}
+
+/// Returns the active [`IrChromeStyle`] if `d` matches one at any positive amount.
+pub fn active_chrome_style(d: &DevelopSettings) -> Option<IrChromeStyle> {
+    active_chrome_style_with_amount(d).map(|(s, _)| s)
+}
+
+/// Applies `style` at `amount` (`1.0` = 100%, clamped to `0.0..=2.0`) with clean non-stacking and
+/// toggle semantics:
+/// - Applying the exact already-active `(style, amount)` toggles it off back to neutral style fields.
+/// - Switching styles or changing `amount` replaces cleanly without stacking.
+///
+/// Returns `true` if the style is active after the call, `false` if it was cleared.
+pub fn apply_chrome_style(d: &mut DevelopSettings, style: IrChromeStyle, amount: f64) -> bool {
+    let a = if amount.is_finite() { amount.clamp(0.0, 2.0) } else { 1.0 };
+    if a <= 1e-6 {
+        clear_chrome_style(d);
+        return false;
+    }
+    if let Some((cur, cur_a)) = active_chrome_style_with_amount(d)
+        && cur == style
+        && (cur_a - a).abs() <= 1e-3
+    {
+        clear_chrome_style(d);
+        return false;
+    }
+    write_chrome_style(d, style, a);
+    true
+}
+
+/// Non-toggling preview of `(style, amount)` for UI hover previews.
+pub fn preview_chrome_style(d: &DevelopSettings, style: IrChromeStyle, amount: f64) -> DevelopSettings {
+    let mut s = d.clone();
+    write_chrome_style(&mut s, style, amount);
+    for sec in ["light", "color", "effects", "grain"] {
+        if !s.section_enabled(sec) {
+            s.set_section_enabled(sec, true);
+        }
+    }
+    if s.vignette.amount.abs() > 1e-6 && !s.section_enabled("vignette") {
+        s.set_section_enabled("vignette", true);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use lightcraft_develop::{ChannelMixer, MixRow};
@@ -891,5 +1445,49 @@ mod tests {
         // Overcast cool-grey / near-neutral surfaces must not turn greenish (`B >= G`)
         let overcast = deep_m.apply([0.30, 0.40, 0.45]);
         assert!(overcast[2] >= overcast[1], "Deep Crimson must keep cool overcast neutral without green cast: {overcast:?}");
+    }
+
+    #[test]
+    fn chrome_styles_apply_scale_toggle_and_preserve_wb_mixer_and_exposure() {
+        let mut d = DevelopSettings { channel_mixer: picked_base(), ..DevelopSettings::default() };
+        d.wb.temp = 2400.0;
+        d.wb.tint = -22.0;
+        d.wb.ir_temp = -45.0;
+        d.wb.ir_tint = 12.0;
+        d.light.exposure = 0.65;
+        d.grain.seed = 42;
+        apply_chrome_look(&mut d, IrChromeBase::Standard, IrChromeFinish::ClassicE6, true).unwrap();
+        let saved_wb = d.wb;
+        let saved_mixer = d.channel_mixer;
+        let saved_ir_mix = d.ir_mix.clone();
+        let saved_points = d.point_colors.clone();
+
+        for style in IrChromeStyle::ALL {
+            assert!(apply_chrome_style(&mut d, style, 1.0));
+            assert_eq!(active_chrome_style(&d), Some(style));
+            assert_eq!(d.wb, saved_wb);
+            assert_eq!(d.channel_mixer, saved_mixer);
+            assert_eq!(d.ir_mix, saved_ir_mix);
+            assert_eq!(d.point_colors, saved_points);
+            assert!((d.light.exposure - 0.65).abs() < 1e-9);
+            assert_eq!(d.grain.seed, 42);
+            assert!(!has_e6_rolloff(&d), "style curves must supersede E-6 roll-off curve");
+        }
+
+        // Scaling amount to 50% updates without toggling off, and detects half amount
+        assert!(apply_chrome_style(&mut d, IrChromeStyle::TrueCrimson, 0.5));
+        let (active, amt) = active_chrome_style_with_amount(&d).expect("active at 50%");
+        assert_eq!(active, IrChromeStyle::TrueCrimson);
+        assert!((amt - 0.5).abs() < 1e-3);
+        assert!((d.light.contrast - 12.5).abs() < 1e-6);
+
+        // Re-applying exact active (style, amount) toggles style off while keeping base look & exposure
+        assert!(!apply_chrome_style(&mut d, IrChromeStyle::TrueCrimson, 0.5));
+        assert_eq!(active_chrome_style(&d), None);
+        assert_eq!(d.light.contrast, 0.0);
+        assert!((d.light.exposure - 0.65).abs() < 1e-9);
+        assert_eq!(d.grain.seed, 42);
+        assert_eq!(d.wb, saved_wb);
+        assert_eq!(d.channel_mixer, saved_mixer);
     }
 }

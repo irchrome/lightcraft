@@ -2,8 +2,8 @@
 //! sync touches two lines of `cmd.rs` and nothing else.
 
 use lightcraft_pipeline::ir_chrome::{
-    IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look, apply_chrome_look, clear_chrome_finish,
-    compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
+    IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount, apply_chrome_look,
+    apply_chrome_style, clear_chrome_finish, compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
 };
 use lightcraft_pipeline::ir_superblue::{
     SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
@@ -193,6 +193,54 @@ pub fn specs() -> Vec<CommandSpec> {
                     "base": active_look.map(|(b, _, _)| b.id()),
                     "finish": active_look.map(|(_, f, _)| f.id()),
                     "rolloff": active_look.map(|(_, _, r)| r),
+                }))
+            }
+        ),
+        cmd!(
+            "develop.irChromeStyle",
+            "IR Chrome Look Preset",
+            [],
+            None,
+            "{style: true-crimson | faded-vintage | summer-vintage | autumn-vintage | deep-red-cobalt | nuclear-magenta, amount?: 0..200} → {style, amount} — applies a curated Aerochrome finishing style (tone, curves, HSL, color grading, calibration, presence, grain, vignette) at `amount` % (default 100) in one undo step without changing profile, white balance, exposure, or channel mixer; applying the exact active style and amount toggles it off",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irChromeStyle";
+                let style_id = str_param(p, "style").ok_or_else(|| bad(C, "missing `style`"))?;
+                let style = IrChromeStyle::from_id(style_id).ok_or_else(|| bad(C, format!("unknown IR Chrome style `{style_id}`")))?;
+                let amount_pct = match p.get("amount") {
+                    None | Some(Value::Null) => 100.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad(C, format!("invalid `amount`: {v}")))?,
+                };
+                if !amount_pct.is_finite() || !(0.0..=200.0).contains(&amount_pct) {
+                    return Err(bad(C, format!("`amount` must be between 0 and 200, got {amount_pct}")));
+                }
+                let id = active(s, C)?;
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                let applied = apply_chrome_style(&mut d, style, amount_pct / 100.0);
+                if applied {
+                    for sec in ["light", "color", "effects", "grain"] {
+                        if !d.section_enabled(sec) {
+                            d.set_section_enabled(sec, true);
+                        }
+                    }
+                    if d.vignette.amount.abs() > 1e-6 && !d.section_enabled("vignette") {
+                        d.set_section_enabled("vignette", true);
+                    }
+                }
+                let active_style = active_chrome_style_with_amount(&d);
+                let label = if applied {
+                    if (amount_pct - 100.0).abs() < 0.5 {
+                        format!("IR Chrome: {}", style.label())
+                    } else {
+                        format!("IR Chrome: {} ({:.0}%)", style.label(), amount_pct)
+                    }
+                } else {
+                    format!("Clear {}", style.label())
+                };
+                s.set_develop(id, d, &label)?;
+                Ok(json!({
+                    "style": active_style.map(|(st, _)| st.id()),
+                    "amount": active_style.map(|(_, a)| (a * 100.0).round()),
                 }))
             }
         ),
