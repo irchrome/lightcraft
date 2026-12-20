@@ -281,7 +281,12 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
                             NumberCodec::new(Reader::new(), usize::from(spec.decimals))
                                 .parse_with(move |text| super::typed_value(&number_spec, text)),
                         )
-                        .scale(if spec.id == "wb.temp" { SliderScale::custom(kelvin_position, kelvin_value_at) } else { SliderScale::Linear })
+                        .scale(match spec.id {
+                            "wb.temp" => SliderScale::custom(kelvin_position, kelvin_value_at),
+                            "wb.irTemp" => SliderScale::custom(ir_temp_position, ir_temp_value_at),
+                            "wb.irTint" => SliderScale::custom(ir_tint_position, ir_tint_value_at),
+                            _ => SliderScale::Linear,
+                        })
                         .fill(false)
                         .tooltip(crate::i18n::tr(VALUE_HINT).to_owned())
                         .enabled(enabled)
@@ -537,6 +542,22 @@ fn kelvin_position(value: f64, _min: f64, _max: f64) -> f64 {
 
 fn kelvin_value_at(position: f64, _min: f64, _max: f64) -> f64 {
     lightcraft_develop::controls::find("wb.temp").map_or(6500.0, |spec| spec.value_at(position))
+}
+
+fn ir_temp_position(value: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTemp").map_or(0.5, |spec| spec.position(value))
+}
+
+fn ir_temp_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTemp").map_or(0.0, |spec| spec.value_at(position))
+}
+
+fn ir_tint_position(value: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTint").map_or(0.5, |spec| spec.position(value))
+}
+
+fn ir_tint_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTint").map_or(0.0, |spec| spec.value_at(position))
 }
 
 /// The colour ramp of a coloured track (temperature, tint, the mixer's bands, gradients), drawn in the real

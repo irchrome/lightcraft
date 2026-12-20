@@ -8,6 +8,7 @@
 
 pub mod controls;
 pub mod ir_mix;
+pub mod ir_wb;
 pub mod mono;
 pub mod presets;
 pub mod segmask;

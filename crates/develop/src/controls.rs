@@ -120,6 +120,12 @@ impl ControlSpec {
     /// linear.
     pub fn position(&self, v: f64) -> f64 {
         let v = self.clamp(v);
+        if self.min == -IR_WB_MAX
+            && self.max == IR_WB_MAX
+            && let Some(p) = crate::ir_wb::track_position(self.id, v)
+        {
+            return p;
+        }
         let p = match self.kelvin_scale() {
             Some((centre, right)) if v > centre => 0.5 + 0.5 * (1.0 + (v - centre) / KELVIN_KNEE).ln() / right,
             Some((centre, _)) => 0.5 * (v - self.min) / (centre - self.min),
@@ -130,6 +136,12 @@ impl ControlSpec {
     /// The value at track position `p` (0…1): the inverse of [`ControlSpec::position`], not yet on the steps.
     pub fn value_at(&self, p: f64) -> f64 {
         let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+        if self.min == -IR_WB_MAX
+            && self.max == IR_WB_MAX
+            && let Some(v) = crate::ir_wb::track_value_at(self.id, p)
+        {
+            return self.clamp(v);
+        }
         let v = match self.kelvin_scale() {
             Some(_) if p >= 1.0 => self.max,
             Some((centre, right)) if p > 0.5 => centre + KELVIN_KNEE * (((2.0 * p - 1.0) * right).exp() - 1.0),
@@ -151,7 +163,7 @@ impl ControlSpec {
 /// white balance while keeping CIE Z > 0 on the Planckian locus).
 pub const WB_MIN_TEMP: f64 = 1300.0;
 /// Maximum absolute shift for the wide-range infrared white-balance sliders (`wb.irTemp`, `wb.irTint`).
-pub const IR_WB_MAX: f64 = 200.0;
+pub const IR_WB_MAX: f64 = crate::ir_wb::IR_WB_MAX;
 
 /// The Kelvin temperature at the middle of its track, as in Lightroom.
 const KELVIN_CENTRE: f64 = 7000.0;
@@ -711,5 +723,40 @@ mod tests {
         assert_eq!(s.wb.ir_tint, IR_WB_MAX);
         assert!(set(&mut s, "wb.irTemp", -148.5));
         assert_eq!(s.wb.ir_temp, -148.5);
+    }
+
+    #[test]
+    fn ir_wb_sinh_track_is_monotonic_round_trips_and_decrowds_middle() {
+        for id in ["wb.irTemp", "wb.irTint"] {
+            let spec = find(id).unwrap();
+            assert!((spec.position(0.0) - 0.5).abs() < 1e-12, "{id} centre");
+            assert!((spec.position(-IR_WB_MAX) - 0.0).abs() < 1e-12, "{id} min");
+            assert!((spec.position(IR_WB_MAX) - 1.0).abs() < 1e-12, "{id} max");
+            assert!((spec.value_at(0.5) - 0.0).abs() < 1e-12, "{id} inverse centre");
+            assert!((spec.value_at(0.0) + IR_WB_MAX).abs() < 1e-9, "{id} inverse min");
+            assert!((spec.value_at(1.0) - IR_WB_MAX).abs() < 1e-9, "{id} inverse max");
+
+            let mut prev = -1.0;
+            for step in -400..=400 {
+                let v = f64::from(step) * 0.5;
+                let p = spec.position(v);
+                assert!(p > prev, "{id} non-monotonic at {v}: {p} <= {prev}");
+                prev = p;
+                let back = spec.value_at(p);
+                assert!((back - v).abs() < 1e-9, "{id} round-trip failed at {v}: p={p}, back={back}");
+            }
+
+            // Creative middle and mid-range anchors get strictly more track travel than linear.
+            let linear_pos = |v: f64| 0.5 + 0.5 * (v / IR_WB_MAX);
+            assert!(spec.position(40.0) > linear_pos(40.0), "{id} should decrowd +40");
+            assert!(spec.position(-78.1) < linear_pos(-78.1), "{id} should decrowd -78.1");
+            // Centre slope matches linear (dv/dp == 2 * IR_WB_MAX at p = 0.5).
+            let eps = 1e-6;
+            let slope = (spec.value_at(0.5 + eps) - spec.value_at(0.5 - eps)) / (2.0 * eps);
+            assert!((slope - 2.0 * IR_WB_MAX).abs() < 1e-2, "{id} centre slope {slope} drifted from linear");
+
+            assert_eq!((spec.value_at(-1.0), spec.value_at(2.0), spec.value_at(f64::NAN)), (-IR_WB_MAX, IR_WB_MAX, -IR_WB_MAX));
+            assert_eq!((spec.position(-1e9), spec.position(1e9), spec.position(f64::NAN)), (0.0, 1.0, 0.5));
+        }
     }
 }
