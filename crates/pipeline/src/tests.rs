@@ -1337,6 +1337,99 @@ fn ir_wb_rejects_ill_conditioned_develop_matrix_and_keeps_highlights_positive() 
 }
 
 #[test]
+fn ir_wb_avoids_pole_and_sign_flip_on_negative_luma_camera_matrix() {
+    use crate::HighlightClipMap;
+    use crate::colorops::mixer_neutral;
+    use crate::local::{apply_white_balance_pixel, ir_wb_for_sample_with, ir_wb_matrix_for, white_balance_in};
+    use lightcraft_develop::{ChannelMixer, WbMode};
+    use std::sync::Arc;
+
+    // Synthetic well-conditioned camera-to-Rec.2020 matrix with a negative blue-to-green
+    // off-diagonal (L · M[:,2] < 0, cond_inf ≈ 2.0, row sums = 1), matching real full-frame
+    // sensor matrices where large blue gains drive `luma(M * D * M^-1 * 1) <= 0`.
+    let cam_mat = lightcraft_color::Mat3([[1.12, 0.03, -0.14], [-0.01, 1.43, -0.42], [0.06, -0.32, 1.26]]);
+    let info = SourceInfo { raw: true, develop_matrix: Some(cam_mat), ..Default::default() };
+    let luma = |c: [f64; 3]| c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593;
+
+    // 1. Sweep the (Temp, Tint) grid across the former pole region: finite, positive, continuous.
+    for tint in [-200.0, -42.5, 0.0, 9.0, 100.0, 200.0] {
+        let mut prev_max: Option<f64> = None;
+        for step in -400..=400 {
+            let temp = f64::from(step) * 0.5;
+            if temp == 0.0 && tint == 0.0 {
+                continue;
+            }
+            let m = ir_wb_matrix_for(&info, temp, tint).expect("expected IR WB matrix");
+            assert!(m.0.iter().flatten().all(|v| v.is_finite()), "non-finite matrix at ({temp}, {tint})");
+            let w = m.apply([1.0, 1.0, 1.0]);
+            let mx = w[0].max(w[1]).max(w[2]);
+            let y_pos = luma(w.map(|v| v.max(0.0)));
+            assert!(mx > 0.0 && y_pos > 0.0, "white collapsed or flipped at ({temp}, {tint}): w={w:?}");
+            if let Some(prev) = prev_max {
+                let ratio = (mx / prev).max(prev / mx);
+                assert!(ratio < 1.25, "pole discontinuity near ({temp}, {tint}): prev_max={prev}, mx={mx}");
+            }
+            prev_max = Some(mx);
+        }
+    }
+
+    // Explicitly guard the reported (-100.0, 9) / (-100.5, 9) sign-flip crossing.
+    let w_a = ir_wb_matrix_for(&info, -100.0, 9.0).unwrap().apply([1.0, 1.0, 1.0]);
+    let w_b = ir_wb_matrix_for(&info, -100.5, 9.0).unwrap().apply([1.0, 1.0, 1.0]);
+    assert!(w_a[2] > 0.0 && w_b[2] > 0.0, "blue must stay positive across -100.5: {w_a:?} vs {w_b:?}");
+    let blue_ratio = (w_a[2] / w_b[2]).max(w_b[2] / w_a[2]);
+    assert!(blue_ratio < 1.1, "blue jumped across -100.5: {w_a:?} vs {w_b:?}");
+
+    // 2. Compatibility guard: healthy in-gamut whites stay bit-identical at luma == 1.
+    for (temp, tint) in [(-27.0, 9.0), (15.5, -12.0)] {
+        let w = ir_wb_matrix_for(&info, temp, tint).unwrap().apply([1.0, 1.0, 1.0]);
+        assert!(w.iter().all(|&v| v > 0.0), "expected in-gamut white at ({temp}, {tint}): {w:?}");
+        assert!((luma(w) - 1.0).abs() < 1e-12, "healthy white luma drifted at ({temp}, {tint}): {w:?}");
+    }
+
+    // 3. Eyedropper picks on extreme sensor casts with the camera matrix must never land in a sign flip.
+    for (name, cam_sample) in [
+        ("olympus-850-green", [0.02, 0.50, 0.03]),
+        ("extreme-850-red", [0.50, 0.02, 0.0008]),
+        ("deep-720-magenta", [0.45, 0.02, 0.30]),
+        ("super-blue-cyan", [0.008, 0.25, 0.55]),
+    ] {
+        let rec2020 = cam_mat.apply(cam_sample).map(|v| v as f32);
+        let (ir_t, ir_ti) = ir_wb_for_sample_with(&info, rec2020);
+        let m = ir_wb_matrix_for(&info, ir_t, ir_ti).unwrap_or_else(|| panic!("{name}: expected matrix"));
+        let out = m.apply(rec2020.map(f64::from));
+        assert!(out.iter().all(|v| v.is_finite() && *v > 0.0), "{name}: non-positive output {out:?} at ({ir_t}, {ir_ti})");
+        let mx = out[0].max(out[1]).max(out[2]);
+        let mn = out[0].min(out[1]).min(out[2]);
+        assert!((mx - mn) / mx.max(1e-9) < 0.01, "{name}: expected neutral output, got {out:?}");
+    }
+
+    // 4. Clipped white highlights in the pole region stay neutral and strictly positive (not black).
+    let mut s = DevelopSettings::default();
+    s.wb.mode = WbMode::Custom;
+    s.wb.ir_temp = -100.5;
+    s.wb.ir_tint = 9.0;
+    let clip_img = lightcraft_raster::Image::filled(4, 4, 255u8);
+    let info_clip = SourceInfo { highlight_clip: Some(Arc::new(HighlightClipMap(clip_img))), ..info.clone() };
+    let mut img = Rgb32f::filled(4, 4, [1.0, 1.0, 1.0]);
+    white_balance_in(&mut img, &info_clip, &s, None);
+    let px = img.get(2, 2);
+    let spread = px[0].max(px[1]).max(px[2]) - px[0].min(px[1]).min(px[2]);
+    assert!(px[0] > 0.1 && spread < 1e-4, "clipped white in pole region must stay positive neutral, got {px:?}");
+
+    // 5. mixerNeutralPick in the pole region never produces an inverted mixer: warm positive spot
+    // succeeds with positive diagonal gains, and an out-of-gamut spot with negative channels is refused.
+    let warm_wb = apply_white_balance_pixel(&info, &s, [0.9, 0.35, 0.05]);
+    if warm_wb.iter().all(|&v| v > 1e-6) {
+        let (mx, _) = mixer_neutral(&ChannelMixer::default(), warm_wb.map(f64::from), None).expect("positive spot should neutralize");
+        assert!(mx.red.red > 0.0 && mx.green.green > 0.0 && mx.blue.blue > 0.0, "mixer gains must stay positive: {mx:?}");
+    }
+    let oob_wb = apply_white_balance_pixel(&info, &s, [1.0, 1.0, 1.0]);
+    assert!(oob_wb.iter().any(|&v| v <= 0.0), "expected negative lobe on neutral sample at (-100.5, 9): {oob_wb:?}");
+    assert!(mixer_neutral(&ChannelMixer::default(), oob_wb.map(f64::from), None).is_err(), "out-of-gamut negative spot must be refused");
+}
+
+#[test]
 fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
     use crate::HighlightClipMap;
     use crate::local::white_balance_in;

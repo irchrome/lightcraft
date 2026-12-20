@@ -114,7 +114,7 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, 
                     None => clip.sample((x as f64 + 0.5) / w.max(1) as f64, (y as f64 + 0.5) / h.max(1) as f64),
                 };
                 if clip_w > 0.0 {
-                    let luma = (c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593).max(0.0);
+                    let luma = c[0].max(0.0) * 0.2627 + c[1].max(0.0) * 0.6780 + c[2].max(0.0) * 0.0593;
                     c = [c[0] + (luma - c[0]) * clip_w, c[1] + (luma - c[1]) * clip_w, c[2] + (luma - c[2]) * clip_w];
                 }
             }
@@ -134,8 +134,7 @@ pub fn checked_wb(s: &DevelopSettings) -> bool {
 
 const IR_WB_MAX: f64 = lightcraft_develop::controls::IR_WB_MAX;
 // Quadratic-in-magnitude log-gain curve: fine control near 0 (~1% per unit),
-// symmetric wide IR reach at ±200 under all channel permutations (R/B up to e^9 ≈ 8100×,
-// G/√(RB) up to e^6.5 ≈ 665× so swapping R/G/B never clamps Tint or Temp).
+// symmetric wide IR reach at ±200 (R/B up to e^9 ≈ 8100×, G/√(RB) up to e^6.5 ≈ 665×).
 const IR_ALPHA_C1: f64 = 1.0;
 const IR_ALPHA_C2: f64 = 3.5;
 const IR_BETA_C1: f64 = 1.0;
@@ -197,9 +196,20 @@ pub fn ir_wb_matrix_for(info: &SourceInfo, ir_temp: f64, ir_tint: f64) -> Option
         Some((m, m_inv, _)) => m.mul(&d).mul(&m_inv),
         None => d,
     };
-    let g = raw_m.apply([1.0, 1.0, 1.0]);
-    let y = g[0] * 0.2627 + g[1] * 0.6780 + g[2] * 0.0593;
-    if y.is_finite() && y.abs() > 1e-12 { Some(raw_m.mul(&lightcraft_color::Mat3::diag(1.0 / y, 1.0 / y, 1.0 / y))) } else { Some(raw_m) }
+    let luma = |c: [f64; 3]| c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593;
+    let w = raw_m.apply([1.0, 1.0, 1.0]);
+    let y = luma(w);
+    let y_pos = luma(w.map(|v| v.max(0.0)));
+    let y_d = luma([g_r, g_g, g_b]);
+    // Keep as-shot white luminance unchanged where healthy (`y >= 0.5 * y_pos`), while flooring
+    // strictly positive so negative off-diagonals of `M` can never create a pole or sign flip.
+    const Y_POS_FLOOR: f64 = 0.5;
+    let y_eff = if y_pos.is_finite() && y_pos > 1e-9 { y.max(Y_POS_FLOOR * y_pos) } else { y_d };
+    if y_eff.is_finite() && y_eff > 1e-12 {
+        Some(raw_m.mul(&lightcraft_color::Mat3::diag(1.0 / y_eff, 1.0 / y_eff, 1.0 / y_eff)))
+    } else {
+        Some(raw_m)
+    }
 }
 
 /// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
