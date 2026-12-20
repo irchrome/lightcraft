@@ -137,28 +137,7 @@ pub(crate) fn smooth_wb_tint(s: &DevelopSettings) -> bool {
     s.process.process() >= Process::V26
 }
 
-const IR_WB_MAX: f64 = lightcraft_develop::controls::IR_WB_MAX;
-// Quadratic-in-magnitude log-gain curve: fine control near 0 (~1% per unit),
-// symmetric wide IR reach at ±200 (R/B up to e^9 ≈ 8100×, G/√(RB) up to e^6.5 ≈ 665×).
-const IR_ALPHA_C1: f64 = 1.0;
-const IR_ALPHA_C2: f64 = 3.5;
-const IR_BETA_C1: f64 = 1.0;
-const IR_BETA_C2: f64 = 5.5;
-
-fn ir_slider_to_log(val: f64, c1: f64, c2: f64) -> f64 {
-    let s = (val / IR_WB_MAX).clamp(-1.0, 1.0);
-    let a = s.abs();
-    (c1 * a + c2 * a * a).copysign(s)
-}
-
-fn ir_log_to_slider(y: f64, c1: f64, c2: f64) -> f64 {
-    if !y.is_finite() {
-        return 0.0;
-    }
-    let ay = y.abs();
-    let s = ((-c1 + (c1 * c1 + 4.0 * c2 * ay).sqrt()) / (2.0 * c2)).min(1.0);
-    (s * IR_WB_MAX).copysign(y)
-}
+use lightcraft_develop::ir_wb::{IR_ALPHA_C1, IR_ALPHA_C2, IR_BETA_C1, IR_BETA_C2, IR_WB_MAX, ir_log_to_slider, ir_slider_to_log};
 
 fn mat_inf_norm(m: &lightcraft_color::Mat3) -> f64 {
     m.0.iter().map(|r| r.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max)

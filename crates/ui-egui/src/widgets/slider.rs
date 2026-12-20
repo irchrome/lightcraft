@@ -327,7 +327,12 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
                         // Shift drags a tenth as far, as Lightroom's sliders do
                         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
                         .number_codec(codec)
-                        .scale(if spec.id == "wb.temp" { kelvin_scale(kelvin) } else { SliderScale::Linear })
+                        .scale(match spec.id {
+                            "wb.temp" => kelvin_scale(kelvin),
+                            "wb.irTemp" => SliderScale::custom(ir_temp_position, ir_temp_value_at),
+                            "wb.irTint" => SliderScale::custom(ir_tint_position, ir_tint_value_at),
+                            _ => SliderScale::Linear,
+                        })
                         .fill(false)
                         .tooltip(crate::i18n::tr(VALUE_HINT).to_owned())
                         .enabled(enabled)
@@ -638,6 +643,22 @@ fn kelvin_mired_position(value: f64, _min: f64, _max: f64) -> f64 {
 
 fn kelvin_mired_value_at(position: f64, _min: f64, _max: f64) -> f64 {
     kelvin_value_at_on(position, KelvinScale::Mired)
+}
+
+fn ir_temp_position(value: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTemp").map_or(0.5, |spec| spec.position(value))
+}
+
+fn ir_temp_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTemp").map_or(0.0, |spec| spec.value_at(position))
+}
+
+fn ir_tint_position(value: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTint").map_or(0.5, |spec| spec.position(value))
+}
+
+fn ir_tint_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    lightcraft_develop::controls::find("wb.irTint").map_or(0.0, |spec| spec.value_at(position))
 }
 
 /// The colour ramp of a coloured track (temperature, tint, the mixer's bands, gradients), drawn in the real
