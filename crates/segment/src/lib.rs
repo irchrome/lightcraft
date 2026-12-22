@@ -226,6 +226,15 @@ impl WeightReader {
         Ok(Self(weights::Weights::open(&dir.join(WEIGHTS_FILE))?))
     }
 
+    /// Any `model.safetensors` checkpoint inside `dir` (e.g. `BEN2`).
+    pub fn open_checkpoint(dir: &Path) -> Result<Self> {
+        let path = dir.join(WEIGHTS_FILE);
+        if !path.is_file() {
+            return Err(Error::Missing(dir.to_path_buf()));
+        }
+        Ok(Self(weights::Weights::open(&path)?))
+    }
+
     /// The stored shape of `name`, without reading its data.
     pub fn shape(&self, name: &str) -> Option<Vec<usize>> {
         self.0.shape(name).map(<[usize]>::to_vec)
@@ -692,6 +701,10 @@ pub fn is_open_dir(sam2_dir: &Path, ben2_dir: &Path, eomt_dir: &Path, owlv2_dir:
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Factory that builds an optional GPU accelerator for `BEN2`'s decoder head from its model directory.
+pub type Ben2HeadFactory = Arc<dyn Fn(&Path) -> std::result::Result<Arc<dyn ben2::Ben2HeadAccel>, String> + Send + Sync>;
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Lazy container for the open Apache-2.0 / MIT AI mask stack (`SAM 2.1 Large`, `BEN2`, `EoMT`, `OWLv2`),
 /// loading each model only when first needed.
 pub struct OpenMasks {
@@ -700,6 +713,7 @@ pub struct OpenMasks {
     eomt_dir: PathBuf,
     owlv2_dir: PathBuf,
     device: Device,
+    ben2_head_factory: Option<Ben2HeadFactory>,
     sam2: Option<sam2::Sam2>,
     ben2: Option<ben2::Ben2>,
     eomt: Option<eomt::Eomt>,
@@ -709,7 +723,12 @@ pub struct OpenMasks {
 #[cfg(not(target_arch = "wasm32"))]
 impl OpenMasks {
     pub fn new(sam2_dir: PathBuf, ben2_dir: PathBuf, eomt_dir: PathBuf, owlv2_dir: PathBuf, device: Device) -> Self {
-        Self { sam2_dir, ben2_dir, eomt_dir, owlv2_dir, device, sam2: None, ben2: None, eomt: None, owlv2: None }
+        Self { sam2_dir, ben2_dir, eomt_dir, owlv2_dir, device, ben2_head_factory: None, sam2: None, ben2: None, eomt: None, owlv2: None }
+    }
+
+    pub fn with_ben2_accel(mut self, factory: Ben2HeadFactory) -> Self {
+        self.ben2_head_factory = Some(factory);
+        self
     }
 
     pub fn device(&self) -> &Device {
@@ -725,7 +744,17 @@ impl OpenMasks {
 
     pub fn ben2(&mut self) -> Result<&ben2::Ben2> {
         if self.ben2.is_none() {
-            self.ben2 = Some(ben2::Ben2::load_on(&self.ben2_dir, self.device.clone())?);
+            let mut model = ben2::Ben2::load_on(&self.ben2_dir, self.device.clone())?;
+            if let Some(factory) = &self.ben2_head_factory {
+                match factory(&self.ben2_dir) {
+                    Ok(accel) => {
+                        log::info!("BEN2 decoder head on wgpu GPU");
+                        model = model.with_head_accel(accel);
+                    }
+                    Err(e) => log::warn!("BEN2 wgpu decoder head unavailable ({e}); using candle"),
+                }
+            }
+            self.ben2 = Some(model);
         }
         self.ben2.as_ref().ok_or_else(|| Error::Model("BEN2 failed to load".into()))
     }
