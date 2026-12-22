@@ -5,6 +5,7 @@ An infrared photography fork of [storytold/lightcraft](https://github.com/storyt
 - **Author:** [Alexandr Korolev](https://cv.irchrome.art/)
 - **Website:** [https://irchrome.art](https://irchrome.art)
 - **Telegram:** [https://t.me/revvoensovet](https://t.me/revvoensovet)
+- **2027 Roadmap:** [`docs/roadmap-ir-2027.md`](docs/roadmap-ir-2027.md)
 - **Upstream:** [https://github.com/storytold/lightcraft](https://github.com/storytold/lightcraft)
 
 ![LightCraft IR — IR-FALSE-COLOR workflow](docs/images/ir-false-color-showcase.jpg)
