@@ -170,28 +170,48 @@ if ! command -v nfpm >/dev/null 2>&1; then
   exit 1
 fi
 
-export VERSION="$IR_VERSION"
-export NFPM_NAME="$PKG_NAME"
-export NFPM_BIN="$BIN_NAME"
-export NFPM_CLI="$CLI_NAME"
+render_nfpm_config() {
+  local arch="$1"
+  sed \
+    -e "s|\${STAGE}|$STAGE|g" \
+    -e "s|\${NFPM_NAME}|$PKG_NAME|g" \
+    -e "s|\${NFPM_BIN}|$BIN_NAME|g" \
+    -e "s|\${NFPM_CLI}|$CLI_NAME|g" \
+    -e "s|\${VERSION}|$IR_VERSION|g" \
+    -e "s|\${NFPM_ARCH}|$arch|g" \
+    "$ROOT/tools/nfpm-ir.yaml" >"$WORK/nfpm.yaml"
+}
 
-sed "s|\${STAGE}|$STAGE|g" "$ROOT/tools/nfpm-ir.yaml" >"$WORK/nfpm.yaml"
+write_sha256() {
+  local file="$1"
+  local dir base
+  dir="$(dirname "$file")"
+  base="$(basename "$file")"
+  (
+    cd "$dir"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$base" >"${base}.sha256"
+    else
+      shasum -a 256 "$base" >"${base}.sha256"
+    fi
+  )
+}
 
 for fmt in $FORMATS; do
   case "$fmt" in
     deb)
-      export NFPM_ARCH="$DEB_ARCH"
+      render_nfpm_config "$DEB_ARCH"
       out="$DIST/${PKG_NAME}_${IR_VERSION}_${DEB_ARCH}.deb"
       (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p deb -t "$out")
-      sha256sum "$out" >"${out}.sha256" 2>/dev/null || shasum -a 256 "$out" >"${out}.sha256"
+      write_sha256 "$out"
       echo "==> created $out"
       ;;
     rpm)
-      export NFPM_ARCH="$ARCH"
+      render_nfpm_config "$ARCH"
       RPM_VER="${IR_VERSION//-/\~}"
       out="$DIST/${PKG_NAME}-${RPM_VER}-1.${ARCH}.rpm"
       (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p rpm -t "$out")
-      sha256sum "$out" >"${out}.sha256" 2>/dev/null || shasum -a 256 "$out" >"${out}.sha256"
+      write_sha256 "$out"
       echo "==> created $out"
       ;;
     *)
