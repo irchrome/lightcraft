@@ -145,6 +145,12 @@ pub fn broken_reason() -> Option<String> {
     BROKEN.load(Ordering::Relaxed).then(|| BROKEN_WHY.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| "device error".into()))
 }
 
+/// Shared compute device, queue, adapter info and active limits for SAM / open-mask accelerators (`feature = "sam"`).
+pub(crate) fn device_queue() -> Result<(&'static wgpu::Device, &'static wgpu::Queue, &'static wgpu::AdapterInfo, &'static wgpu::Limits), String> {
+    let d = dev()?;
+    Ok((&d.device, &d.queue, &d.info, &d.limits))
+}
+
 fn dev() -> Result<&'static Dev, String> {
     if let Some(why) = broken_reason() {
         return Err(format!("stopped after a GPU failure: {why}"));
@@ -215,14 +221,18 @@ fn make_device(backends: wgpu::Backends) -> Result<Dev, String> {
     if info.device_type == wgpu::DeviceType::Cpu {
         return Err(format!("software adapter ({}) skipped: the CPU is faster", info.name));
     }
-    let need = needed_limits();
-    let short = short_limits(&adapter.limits());
+    let have = adapter.limits();
+    let short = short_limits(&have);
     if !short.is_empty() {
         return Err(format!("{} is too limited for the SAM 3 kernels ({})", info.name, short.join(", ")));
     }
+    let mut req = needed_limits();
+    req.max_storage_buffers_per_shader_stage = have.max_storage_buffers_per_shader_stage;
+    req.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size;
+    req.max_buffer_size = have.max_buffer_size;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("lightcraft-sam3"),
-        required_limits: need,
+        required_limits: req,
         ..Default::default()
     }))
     .map_err(|e| format!("{}: device creation failed ({e})", info.name))?;

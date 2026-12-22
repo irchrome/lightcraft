@@ -622,6 +622,14 @@ impl Mcrm {
     }
 }
 
+/// Optional GPU accelerator for `BEN2`'s high-resolution decoder head (`insmask_head`, `shallow`,
+/// `upsample1`, `upsample2`, `output`, and `avg_pool2d(2)` -> `512 × 512` pre-sigmoid logits).
+pub trait Ben2HeadAccel: Send + Sync {
+    /// Run the decoder head on `out_cat` (`[1, 128, 256, 256]` NCHW f32) and `pixels`
+    /// (`[1, 3, 1024, 1024]` NCHW f32), returning `512 × 512` pre-sigmoid logits.
+    fn forward_head(&self, out_cat: &[f32], pixels: &[f32]) -> std::result::Result<Vec<f32>, String>;
+}
+
 /// Loaded `BEN2` salient foreground matting model.
 pub struct Ben2 {
     device: Device,
@@ -637,6 +645,7 @@ pub struct Ben2 {
     up1: Conv2d,
     up2: Conv2d,
     output: Conv2d,
+    head_accel: Option<Arc<dyn Ben2HeadAccel>>,
 }
 
 impl Ben2 {
@@ -668,15 +677,21 @@ impl Ben2 {
         let up1 = conv3x3_no_pad(DEC_DIM, DEC_DIM, vb.pp("upsample1.0"))?;
         let up2 = conv3x3_no_pad(DEC_DIM, DEC_DIM, vb.pp("upsample2.0"))?;
         let output = conv3x3_no_pad(DEC_DIM, 1, vb.pp("output.0"))?;
-        Ok(Self { device, backbone, out_projs, convs, mclm, decs, ins_c1, ins_c2, ins_c3, shallow, up1, up2, output })
+        Ok(Self { device, backbone, out_projs, convs, mclm, decs, ins_c1, ins_c2, ins_c3, shallow, up1, up2, output, head_accel: None })
+    }
+
+    /// Attach a GPU accelerator for the high-resolution decoder head (`insmask_head` through `output`).
+    pub fn with_head_accel(mut self, accel: Arc<dyn Ben2HeadAccel>) -> Self {
+        self.head_accel = Some(accel);
+        self
     }
 
     pub fn device(&self) -> &Device {
         &self.device
     }
 
-    /// Raw pre-sigmoid `[1, 1, 1024, 1024]` foreground logits on preprocessed `[1, 3, 1024, 1024]` input.
-    pub fn forward_pixels(&self, pixels: &Tensor) -> Result<Tensor> {
+    /// Run backbone + multi-scale decoder up to `out_cat` (`[1, 128, 256, 256]`) and device `x` (`[1, 3, 1024, 1024]`).
+    fn forward_to_out_cat(&self, pixels: &Tensor) -> Result<(Tensor, Tensor)> {
         let x = pixels.to_device(&self.device)?;
         let glb_in = x.avg_pool2d(2)?; // bilinear 0.5× of 1024² == 2×2 average!
         let (_, c, h, w) = x.dims4()?;
@@ -704,14 +719,17 @@ impl Ben2 {
         let (_, ec, eh, ew) = loc_e1.dims4()?;
         let out_cat = loc_e1.reshape((2, 2, ec, eh, ew))?.permute((2, 0, 3, 1, 4))?.contiguous()?.reshape((1, ec, 2 * eh, 2 * ew))?;
         let out_cat = (out_cat + glb_e1.upsample_bilinear2d(2 * eh, 2 * ew, false)?)?;
+        Ok((out_cat, x))
+    }
 
-        let h_ins = instance_norm_2d(&conv3x3_pad1(&self.ins_c1, &out_cat)?)?.gelu_erf()?;
+    fn forward_head_candle(&self, out_cat: &Tensor, x: &Tensor) -> Result<Tensor> {
+        let h_ins = instance_norm_2d(&conv3x3_pad1(&self.ins_c1, out_cat)?)?.gelu_erf()?;
         let h_ins = instance_norm_2d(&conv3x3_pad1(&self.ins_c2, &h_ins)?)?.gelu_erf()?;
         let h_ins = conv3x3_pad1(&self.ins_c3, &h_ins)?;
 
         // Compute `shallow` ([1, 128, 1024, 1024] = 512 MB in F32) only when needed and release it
         // immediately after downsampling to 512² and 256², cutting peak Metal VRAM during backbone+decoder.
-        let shallow = conv3x3_pad1(&self.shallow, &x)?;
+        let shallow = conv3x3_pad1(&self.shallow, x)?;
         let shallow_256 = shallow.upsample_bilinear2d(256, 256, false)?;
         let shallow_512 = shallow.upsample_bilinear2d(512, 512, false)?;
         drop(shallow);
@@ -723,14 +741,37 @@ impl Ben2 {
         conv3x3_pad1(&self.output, &fo)
     }
 
+    /// Raw pre-sigmoid `[1, 1, 1024, 1024]` foreground logits on preprocessed `[1, 3, 1024, 1024]` input.
+    pub fn forward_pixels(&self, pixels: &Tensor) -> Result<Tensor> {
+        let (out_cat, x) = self.forward_to_out_cat(pixels)?;
+        self.forward_head_candle(&out_cat, &x)
+    }
+
     /// Segment the salient subject of an 8-bit RGB image (`w × h`), returning `512 × 512` logits
     /// (`None` if no pixel exceeds `0.0` or when `BEN2` degenerates into whole-scene/landscape fill).
     pub fn segment_subject(&self, rgb: &[u8], w: usize, h: usize) -> Result<Option<Prediction>> {
         let pixels = mask::preprocess_imagenet(rgb, w, h, BEN2_INPUT)?;
-        let tensor = Tensor::from_vec(pixels, (1, 3, BEN2_INPUT, BEN2_INPUT), &self.device)?;
-        let logits_1024 = self.forward_pixels(&tensor)?;
-        let logits_512 = logits_1024.avg_pool2d(2)?;
-        let mut logits = to_vec(&logits_512)?;
+        let tensor = Tensor::from_vec(pixels.clone(), (1, 3, BEN2_INPUT, BEN2_INPUT), &self.device)?;
+        let (out_cat, x) = self.forward_to_out_cat(&tensor)?;
+        let mut logits = if let Some(accel) = &self.head_accel {
+            let out_cat_vec = to_vec(&out_cat)?;
+            match accel.forward_head(&out_cat_vec, &pixels) {
+                Ok(v) if v.len() == BEN2_MASK_SIDE * BEN2_MASK_SIDE => v,
+                Ok(v) => {
+                    log::warn!("BEN2 head accelerator returned {} values (expected {}); using candle", v.len(), BEN2_MASK_SIDE * BEN2_MASK_SIDE);
+                    let logits_1024 = self.forward_head_candle(&out_cat, &x)?;
+                    to_vec(&logits_1024.avg_pool2d(2)?)?
+                }
+                Err(e) => {
+                    log::warn!("BEN2 head accelerator failed ({e}); using candle");
+                    let logits_1024 = self.forward_head_candle(&out_cat, &x)?;
+                    to_vec(&logits_1024.avg_pool2d(2)?)?
+                }
+            }
+        } else {
+            let logits_1024 = self.forward_head_candle(&out_cat, &x)?;
+            to_vec(&logits_1024.avg_pool2d(2)?)?
+        };
         let mut any_pos = false;
         for v in &mut logits {
             *v = v.clamp(-15.5, 15.5);

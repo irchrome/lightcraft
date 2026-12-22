@@ -31,6 +31,8 @@ use lightcraft_raster::Rgb32f;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
+#[cfg(all(feature = "sam", not(target_arch = "wasm32")))]
+pub mod ben2;
 #[cfg(all(feature = "denoise", not(target_arch = "wasm32")))]
 pub mod bm3d;
 #[cfg(not(target_arch = "wasm32"))]
