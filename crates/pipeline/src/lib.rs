@@ -769,32 +769,35 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
     let (lum, _) = local::nr_params(s, p.detail_scale);
     // the source oriented and prefiltered once for all tiles
     let sampled = full.sample_windows(src, *fw, *fh, &windows);
-    let tiles: Vec<Rgb32f> = windows
-        .into_iter()
-        .zip(sampled)
-        .map(|(t, mut img)| {
-            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
-            let tile = Plan {
-                settings: Cow::Borrowed(s),
-                frame,
-                w: t.w,
-                h: t.h,
-                eyes: Vec::new(),
-                fixed_air: None,
-                keep: None,
-                mattes: None,
-                lens_subject: None,
-                full: p.full.clone(),
-                frame_context: None,
-                ..*p
-            };
-            negative::apply_in(&mut img, s, Some(&tile.frame));
-            local_tone::apply(&mut img, info, &tile);
-            local::white_balance_for_nr_in(&mut img, info, s, p.signed_nr, Some(&tile.frame));
-            local::apply_luminance_nr(&mut img, lum, local::nr_contrast_weight(s));
-            img
-        })
-        .collect();
+    let process_tile = |(t, mut img): (PixelWindow, Rgb32f)| {
+        let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
+        let tile = Plan {
+            settings: Cow::Borrowed(s),
+            frame,
+            w: t.w,
+            h: t.h,
+            eyes: Vec::new(),
+            fixed_air: None,
+            keep: None,
+            mattes: None,
+            lens_subject: None,
+            full: p.full.clone(),
+            frame_context: None,
+            ..*p
+        };
+        negative::apply_in(&mut img, s, Some(&tile.frame));
+        local_tone::apply(&mut img, info, &tile);
+        local::white_balance_for_nr_in(&mut img, info, s, p.signed_nr, Some(&tile.frame));
+        local::apply_luminance_nr(&mut img, lum, local::nr_contrast_weight(s));
+        img
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let tiles: Vec<Rgb32f> = {
+        use rayon::prelude::*;
+        windows.into_par_iter().zip(sampled.into_par_iter()).map(process_tile).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let tiles: Vec<Rgb32f> = windows.into_iter().zip(sampled).map(process_tile).collect();
     let noise = nrc_joint::noise_of_tiles(&tiles);
     if let Some(t) = t {
         eprintln!("    nr colour noise model ({} tiles): {:.0} ms", tiles.len(), t.elapsed().as_secs_f64() * 1e3);
@@ -866,10 +869,7 @@ pub fn lin_needs_cpu(s: &DevelopSettings, info: &SourceInfo) -> bool {
 /// tone mapping and Convert Negative are CPU-only and come before the white balance, so the
 /// stages after them cannot be split between the two.
 pub fn lin_needs_cpu_stage(info: &SourceInfo, s: &DevelopSettings) -> bool {
-    local_tone::enabled(info, s)
-        || negative::enabled(s)
-        || info.profile_look.is_some()
-        || (info.highlight_clip.is_some() && local::wb_matrix_for(info, s).is_some())
+    local_tone::enabled(info, s) || negative::enabled(s) || info.profile_look.is_some()
 }
 
 /// The white-balanced, defringed, retouched image (before noise reduction): the CPU part of the

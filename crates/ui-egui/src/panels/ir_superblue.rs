@@ -90,13 +90,16 @@ fn base_row(
 
 /// Body of the `IR-SUPERBLUE` section in `Edit`.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
-    let ir_dcps: Vec<(String, String)> = app
-        .session
-        .imported_profiles_for(Some(id))
-        .into_iter()
-        .filter(|(pid, name, _)| is_dcp_id(pid) && !is_chrome_profile(pid, name))
-        .map(|(pid, name, _)| (pid, name))
-        .collect();
+    let ir_dcps: Vec<(String, String)> = if app.ui.legacy_dcp_selection {
+        app.session
+            .imported_profiles_for(Some(id))
+            .into_iter()
+            .filter(|(pid, name, _)| is_dcp_id(pid) && !is_chrome_profile(pid, name))
+            .map(|(pid, name, _)| (pid, name))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let is_raw = app.session.catalog.photo(id).is_some_and(|p| p.kind == MediaKind::Raw);
 
     legacy_dcp_profile_block(

@@ -373,17 +373,22 @@ impl Frame {
                 bases.push((dims, resize(o, dims.0, dims.1, self.downscale)));
             }
         }
-        plans
-            .into_iter()
-            .zip(windows)
-            .map(|((frame, plan), t)| {
-                let base = match plan.prefilter.and_then(|dims| bases.iter().find(|b| b.0 == dims)) {
-                    Some(b) => std::borrow::Cow::Borrowed(&b.1),
-                    None => std::borrow::Cow::Borrowed(o),
-                };
-                frame.sample_base(base, plan, t.w, t.h)
-            })
-            .collect()
+        let sample_one = |((frame, plan), t): ((Frame, SamplePlan), &crate::PixelWindow)| {
+            let base = match plan.prefilter.and_then(|dims| bases.iter().find(|b| b.0 == dims)) {
+                Some(b) => std::borrow::Cow::Borrowed(&b.1),
+                None => std::borrow::Cow::Borrowed(o),
+            };
+            frame.sample_base(base, plan, t.w, t.h)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            plans.into_par_iter().zip(windows.par_iter()).map(sample_one).collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            plans.into_iter().zip(windows).map(sample_one).collect()
+        }
     }
 
     /// Where [`Frame::sample`] into a `w × h` output reads each plane of an output pixel from, in pixels of

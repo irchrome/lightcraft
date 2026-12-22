@@ -75,6 +75,7 @@ const MODULES: &[Module] = &[
             "nrcj_yuv",
             "nrcj_uv",
             "nrcj_samples",
+            "nrcj_tiles",
             "nrcj_speck",
             "nrcj_pilot",
             "nrcj_links1",

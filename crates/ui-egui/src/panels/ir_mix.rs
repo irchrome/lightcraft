@@ -127,7 +127,9 @@ pub(crate) fn mix_row(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings,
             app.hover_preview = Some(HoverPreview { label: format!("IR Mix: {}", spec.name), settings: s });
         }
     }
-    let resp = resp.on_hover_text(mix_family_tip(spec));
+    let resp = resp.on_hover_ui(|ui| {
+        ui.label(mix_family_tip(spec));
+    });
     if resp.clicked() {
         run(app, ui, "develop.mixerIrMix", json!({"mix": spec.ir_mix_id.unwrap_or(spec.id)}));
     }
