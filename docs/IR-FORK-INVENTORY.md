@@ -3,7 +3,7 @@
 Detailed technical inventory of the 11 fork features and what `irchrome/lightcraft` carries on top of upstream `storytold/lightcraft` (extracted from `IR-FORK.md` on 2026-11-23 to keep always-on context under 32 KB). Read this file when rebasing onto upstream (`tools/sync-upstream.sh`) or modifying fork-specific modules.
 
 ## 1. Fork Layer Docs & Hooks
-- `IR-FORK.md`, `docs/IR-FORK-INVENTORY.md`, `docs/HEROES-ROSTER.md`, `SYNC-LOG.md`
+- `IR-FORK.md`, `docs/IR-FORK-INVENTORY.md`, `docs/HEROES-ROSTER.md`, `docs/roadmap-ir-2027.md`, `SYNC-LOG.md`
 - `tools/git-hooks/` (pre-commit refuses `.dcp`, `.cube`, raw files, `ir-private/`), `tools/check-ir-fork.sh` (Fork Guard preflight), `tools/sync-upstream.sh`, `tools/install-macos-app.sh`, `tools/gen-flavor-icon.swift`, `tools/package-linux-ir.sh`, `tools/nfpm-ir.yaml`, `tools/linux-postinst-ir.sh`, `.github/workflows/ir-ci.yml`, `.github/workflows/ir-windows-release.yml`, `.github/workflows/ir-linux-release.yml`
 
 ## 2. Compressed 12-bit Olympus ORF Decoder (PR #360)
