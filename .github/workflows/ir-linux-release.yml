@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Release tag to build from and attach to (empty: build current branch, artifacts only)"
         type: string
-        default: "v0.23.0-ir.1-alpha.1"
+        default: ""
       upload_to_release:
         description: "Upload Linux .deb and .rpm packages to the GitHub release"
         type: boolean
