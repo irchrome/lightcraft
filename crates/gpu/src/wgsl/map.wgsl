@@ -167,6 +167,30 @@ fn xguided_apply(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     }
 }
 
+// White balance with HighlightClipMap weights (`b`): 3×3 matrix (P[1] = has matrix, P[2..11] row-major), P[11] = signed.
+@compute @workgroup_size(256)
+fn wb_clip_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    var c = rgb_a(i);
+    if (pu(1u) != 0u) {
+        c = vec3<f32>(
+            pf(2u) * c.x + pf(3u) * c.y + pf(4u) * c.z,
+            pf(5u) * c.x + pf(6u) * c.y + pf(7u) * c.z,
+            pf(8u) * c.x + pf(9u) * c.y + pf(10u) * c.z,
+        );
+    }
+    let clip_w = b[i];
+    if (clip_w > 0.0) {
+        let luma = max(c.x, 0.0) * 0.2627 + max(c.y, 0.0) * 0.6780 + max(c.z, 0.0) * 0.0593;
+        c = c + (vec3<f32>(luma) - c) * clip_w;
+    }
+    // P[11]: signed samples are kept until after joint colour noise reduction.
+    put_rgb(i, select(max(c, vec3<f32>(0.0)), c, pu(11u) != 0u));
+}
+
 @compute @workgroup_size(256)
 fn clamp_rgb_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(g, nw);

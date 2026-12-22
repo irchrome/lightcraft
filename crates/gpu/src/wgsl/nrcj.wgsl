@@ -119,6 +119,40 @@ fn nrcj_samples(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     dst[o + 1u] = max(brightness, 0.0);
 }
 
+// Extract pixels of N tiles from `a` (w×h RGB) into packed `dst` for `nrc_joint::noise_of_tiles`:
+// P[0] = total_pixels, P[1] = w, P[2] = num_tiles.
+// `b`: 5 * num_tiles u32 (bitcast from f32): [x, y, tw, th, dst_off] per tile, sorted by dst_off.
+@compute @workgroup_size(256)
+fn nrcj_tiles(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let k = lin_index(g, nw);
+    if (k >= pu(0u)) {
+        return;
+    }
+    let w = pu(1u);
+    let nt = pu(2u);
+    var lo = 0u;
+    var hi = nt;
+    while (lo + 1u < hi) {
+        let mid = (lo + hi) >> 1u;
+        if (bitcast<u32>(b[5u * mid + 4u]) <= k) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let tx = bitcast<u32>(b[5u * lo]);
+    let ty = bitcast<u32>(b[5u * lo + 1u]);
+    let tw = bitcast<u32>(b[5u * lo + 2u]);
+    let off = bitcast<u32>(b[5u * lo + 4u]);
+    let local = k - off;
+    let lx = local % tw;
+    let ly = local / tw;
+    let src_i = (ty + ly) * w + (tx + lx);
+    dst[3u * k] = a[3u * src_i];
+    dst[3u * k + 1u] = a[3u * src_i + 1u];
+    dst[3u * k + 2u] = a[3u * src_i + 2u];
+}
+
 // `nrc_joint::median8`: the same 19-comparator network, on plain variables (a private array indexed in a
 // loop ends up in slow local memory on some GPUs).
 fn med8(v0: f32, v1: f32, v2: f32, v3: f32, v4: f32, v5: f32, v6: f32, v7: f32) -> f32 {

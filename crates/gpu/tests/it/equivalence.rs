@@ -3096,3 +3096,34 @@ fn ai_seg_masks_match_cpu() {
         assert!(mean < 0.5 && max <= 32, "{label}: mean {mean:.3}, max {max}");
     }
 }
+
+#[test]
+fn highlight_clip_wb_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 320, 240);
+    let mut clip_img = lightcraft_raster::Image::<u8>::filled(src.width, src.height, 0);
+    for y in 0..src.height {
+        for x in 0..src.width {
+            if x < src.width / 2 {
+                clip_img.data[y * src.width + x] = ((x * 255) / (src.width / 2).max(1)) as u8;
+            }
+        }
+    }
+    let info =
+        SourceInfo { raw: true, highlight_clip: Some(std::sync::Arc::new(lightcraft_pipeline::HighlightClipMap(clip_img))), ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.wb.mode = lightcraft_develop::WbMode::Custom;
+    s.wb.ir_temp = -45.0;
+    s.wb.ir_tint = 30.0;
+    let stages = StageCache::default();
+    let req = RenderRequest::fit(240, 180);
+    for step in 0..2 {
+        s.wb.ir_temp = -45.0 + step as f64 * 15.0;
+        let cpu = render(&src, &info, &s, &req).image;
+        let gpu = lightcraft_gpu::try_render(&src, &info, &s, &req, Some(&stages)).expect("gpu render").image;
+        let (mean, max, _) = diff(&cpu, &gpu);
+        assert!(mean < 0.01 && max <= 1, "highlight_clip wb step {step}: mean {mean:.4}, max {max}");
+    }
+}

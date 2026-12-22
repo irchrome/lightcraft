@@ -126,6 +126,31 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, 
     });
 }
 
+/// Sample [`crate::HighlightClipMap`] into output geometry `(w, h)` as per-pixel blend weights in `0..=1`.
+pub fn sample_highlight_clip(clip: &crate::HighlightClipMap, frame: &Frame, w: usize, h: usize) -> Vec<f32> {
+    let ow = frame.ow.max(1e-9);
+    let oh = frame.oh.max(1e-9);
+    let o2t = frame.out_to_oriented(w, h);
+    let user = frame.orient.inverse();
+    let mut out = vec![0.0f32; w * h];
+    crate::for_rows(&mut out, w, |y, row| {
+        for (x, dst) in row.iter_mut().enumerate() {
+            let pt = match &frame.warp {
+                Some(wp) => wp.frame(&o2t, x, y).map(|(_, s)| s),
+                None => Some(o2t.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5))),
+            };
+            *dst = match pt {
+                Some(s) => {
+                    let (u, v) = user.map(s.x / ow, s.y / oh, 1.0, 1.0);
+                    clip.sample(u, v)
+                }
+                None => 0.0,
+            };
+        }
+    });
+    out
+}
+
 /// Whether `s` uses the checked Bradford white-balance adaptation (`Process::V10` on) instead
 /// of the legacy matrix (V1 to V9, which stay frozen).
 pub fn checked_wb(s: &DevelopSettings) -> bool {

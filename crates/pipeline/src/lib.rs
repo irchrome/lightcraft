@@ -961,10 +961,7 @@ pub fn lin_needs_cpu(s: &DevelopSettings, info: &SourceInfo) -> bool {
 /// tone mapping and Convert Negative are CPU-only and come before the white balance, so the
 /// stages after them cannot be split between the two.
 pub fn lin_needs_cpu_stage(info: &SourceInfo, s: &DevelopSettings) -> bool {
-    local_tone::enabled(info, s)
-        || negative::enabled(s)
-        || info.profile_look.is_some()
-        || (info.highlight_clip.is_some() && local::wb_matrix_for(info, s).is_some())
+    local_tone::enabled(info, s) || negative::enabled(s) || info.profile_look.is_some()
 }
 
 /// The white-balanced, defringed, retouched image (before noise reduction): the CPU part of the

@@ -37,6 +37,8 @@ struct Entry {
     src: Weak<Rgb32f>,
     geo: u64,
     sampled: Arc<Buf>,
+    /// Per-pixel highlight clip weights in output geometry (`SourceInfo::highlight_clip`), keyed by its Arc pointer.
+    clip_weights: Option<(usize, Arc<Buf>)>,
     lin: Option<(u64, Arc<Buf>)>,
     /// The joint colour NR's noise model of the whole frame, keyed by `Plan::noise_key`.
     colour_noise: Option<(u64, JointNoise)>,
@@ -117,6 +119,9 @@ impl GpuStages {
         };
         for e in self.lock().iter() {
             add(&e.sampled);
+            if let Some((_, b)) = &e.clip_weights {
+                add(b);
+            }
             if let Some((_, b)) = &e.lin {
                 add(b);
             }
@@ -955,14 +960,44 @@ pub(crate) fn render(
     // 2. white balance, defringe, spots, noise reduction
     let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
     let mut black_noise = cached.as_ref().and_then(|e| e.black_noise).filter(|(k, _)| *k == plan.black_key);
+    let clip_ptr = info.highlight_clip.as_ref().map(|c| Arc::as_ptr(c) as usize);
+    let mut clip_weights = cached.as_ref().and_then(|e| e.clip_weights.clone()).filter(|(p, _)| Some(*p) == clip_ptr);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == plan.lin_key) {
         Some((_, b)) => b,
         None => {
-            if colour_noise.is_none() {
+            if clip_weights.is_none()
+                && !lightcraft_pipeline::lin_needs_cpu_stage(info, s)
+                && local::wb_matrix_for(info, s).is_some()
+                && let Some(clip) = info.highlight_clip.as_ref()
+            {
+                let weights = local::sample_highlight_clip(clip, &plan.frame, w, h);
+                clip_weights = Some((Arc::as_ptr(clip) as usize, Arc::new(gpu.upload(&weights))));
+            }
+            let whole_frame_clean = (plan.w, plan.h) == (plan.full.1, plan.full.2)
+                && local::nr_params(s, plan.detail_scale).0.is_none()
+                && s.spots.is_empty()
+                && plan.eyes.is_empty()
+                && lightcraft_pipeline::optics::defringe_params(s, plan.px_per_long / lightcraft_pipeline::optics::DEFRINGE_REF_LONG).is_none();
+            if colour_noise.is_none() && !whole_frame_clean {
                 colour_noise = lightcraft_pipeline::colour_noise(src, info, &plan).map(|n| (plan.noise_key, n));
             }
             let (_, black) = *black_noise.get_or_insert_with(|| (plan.black_key, lightcraft_pipeline::black_noise(src, info, &plan)));
-            Arc::new(linear(&mut cx, &sampled, info, &plan, &mut host, colour_noise.as_ref().map(|c| &c.1), black))
+            let (lin_buf, measured_noise) = linear(
+                &mut cx,
+                &sampled,
+                info,
+                &plan,
+                &mut host,
+                colour_noise.as_ref().map(|c| &c.1),
+                black,
+                clip_weights.as_ref().map(|(_, b)| b.as_ref()),
+            );
+            if colour_noise.is_none()
+                && let Some(noise) = measured_noise
+            {
+                colour_noise = Some((plan.noise_key, noise));
+            }
+            Arc::new(lin_buf)
         }
     };
     lap("wb/nr", &mut t, &mut cx);
@@ -992,6 +1027,7 @@ pub(crate) fn render(
                 src: Arc::downgrade(src),
                 geo: plan.geo,
                 sampled,
+                clip_weights,
                 lin: Some((plan.lin_key, lin.clone())),
                 colour_noise,
                 black_noise,
@@ -1522,6 +1558,7 @@ fn unwritten(data: &[[u8; 4]]) -> usize {
 
 /// The white-balanced, retouched, denoised image (`colour_noise`: see `denoise`; `black`: see
 /// `lightcraft_pipeline::black_noise`).
+#[allow(clippy::too_many_arguments)]
 fn linear(
     cx: &mut Cx<'_>,
     sampled: &Buf,
@@ -1530,7 +1567,8 @@ fn linear(
     host: &mut Host,
     colour_noise: Option<&JointNoise>,
     black: Option<f32>,
-) -> Buf {
+    clip_weights: Option<&Buf>,
+) -> (Buf, Option<JointNoise>) {
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
     let s = &*plan.settings;
@@ -1547,7 +1585,14 @@ fn linear(
         // `lin_cpu`'s order: white balance, defringe, spots, red eye
         let m = local::wb_matrix_for(info, s);
         let out = cx.gpu.buffer(n * 3);
-        cx.white_balance(n, m, plan.signed_nr, sampled, &out);
+        if let Some(clip) = m.is_some().then_some(clip_weights).flatten() {
+            let mut p = vec![m.is_some() as u32];
+            p.extend(m.unwrap_or_default().iter().flatten().map(|v| v.to_bits()));
+            p.push(u32::from(plan.signed_nr));
+            map(cx, "wb_clip_k", n, &p, [Some(sampled), Some(clip), None], &out);
+        } else {
+            cx.white_balance(n, m, plan.signed_nr, sampled, &out);
+        }
         let out = defringe(cx, out, plan);
         let out = spots(cx, out, plan, black);
         if plan.eyes.is_empty() {
@@ -1560,7 +1605,7 @@ fn linear(
             eyed
         }
     };
-    let img = denoise(cx, img, plan, colour_noise);
+    let (img, measured_noise) = denoise(cx, img, plan, colour_noise);
     let img = if plan.signed_nr {
         let out = cx.gpu.buffer(n * 3);
         map(cx, "clamp_rgb_k", n, &[], [Some(&img), None, None], &out);
@@ -1569,7 +1614,7 @@ fn linear(
         img
     };
     if !lightcraft_pipeline::lens_blur::renders(s, lightcraft_pipeline::masks::max_masks(&plan.frame, w, h)) {
-        return img;
+        return (img, measured_noise);
     }
     device_lens_blur(cx, img, plan).unwrap_or_else(|original| host_lens_blur(cx, &original, plan))
 }
@@ -1597,7 +1642,7 @@ fn host_lens_blur(cx: &mut Cx<'_>, img: &Buf, plan: &Plan<'_>) -> Buf {
     let s = &*plan.settings;
     let mut host_img = cx.read_rgb(img, w, h);
     lightcraft_pipeline::lens_blur::apply_with(&mut host_img, s, &plan.frame, plan.px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
-    cx.gpu.upload(rgb_words(&host_img))
+    (cx.gpu.upload(rgb_words(&host_img)), measured_noise)
 }
 
 /// Defringe (`optics::defringe`) of the white-balanced image.
@@ -1751,7 +1796,7 @@ fn decode_histogram(v: &[u32]) -> Histogram {
 
 /// Noise reduction (`local::denoise`). `colour_noise`: the whole frame's noise model for the joint colour
 /// NR (`lightcraft_pipeline::colour_noise`); `None`: measured on `img`.
-fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: Option<&JointNoise>) -> Buf {
+fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: Option<&JointNoise>) -> (Buf, Option<JointNoise>) {
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
     let (lum, col) = local::nr_params(&plan.settings, plan.detail_scale);
@@ -1767,18 +1812,18 @@ fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: Option<&Joi
         img = out;
     }
     if col.is_some() && local::joint_colour_nr(&plan.settings) {
-        let Some(p) = local::nrc_params(&plan.settings, plan.detail_scale) else { return img };
+        let Some(p) = local::nrc_params(&plan.settings, plan.detail_scale) else { return (img, None) };
         let s = &plan.settings.detail;
         let (detail, amount) = ((s.nr_color_detail / 100.0) as f32, (s.nr_color / 100.0) as f32);
-        if let Some(out) = color_nr_joint(cx, &img, w, h, &p, detail, amount, colour_noise) {
-            return out;
+        if let Some((out, measured)) = color_nr_joint(cx, &img, w, h, &p, detail, amount, colour_noise) {
+            return (out, measured);
         }
         // too small for the noise samples, or not even one band fits the device: this step on the CPU
         let mut host = cx.read_rgb(&img, w, h);
         let mut d = (*plan.settings).clone();
         d.detail.nr_luminance = 0.0;
         local::denoise(&mut host, &d, plan.detail_scale, colour_noise);
-        return cx.gpu.upload(rgb_words(&host));
+        return (cx.gpu.upload(rgb_words(&host)), None);
     }
     if let Some(nr) = col {
         let chroma = cx.gpu.buffer(n * 3);
@@ -1788,7 +1833,7 @@ fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: Option<&Joi
         map(cx, "nr_col", n, &[nr.t.to_bits()], [Some(&img), Some(&chroma), Some(&b)], &out);
         img = out;
     }
-    img
+    (img, None)
 }
 
 /// Run a `nrcj.wgsl` kernel on `n` items with inputs `a`, `b` and output `out`.
@@ -1846,7 +1891,7 @@ fn color_nr_joint(
     detail: f32,
     amount: f32,
     frame_noise: Option<&JointNoise>,
-) -> Option<Buf> {
+) -> Option<(Buf, Option<JointNoise>)> {
     use lightcraft_pipeline::nrc_joint;
     let strength = nrc_joint::strength(amount);
     let brake = nrc_joint::speck_brake(amount);
@@ -1854,31 +1899,68 @@ fn color_nr_joint(
         return None;
     }
     if strength <= 0.0 {
-        return Some(cx.copy(img));
+        return Some((cx.copy(img), None));
     }
     let n = w * h;
     let started = profiling().then(std::time::Instant::now);
-    let mut noise = match frame_noise {
-        Some(noise) => *noise,
+    let (mut noise, measured_noise) = match frame_noise {
+        Some(noise) => (*noise, None),
         None => {
-            // noise samples of the whole image: same pixels as the CPU, fitted by the same code
-            let stride = nrc_joint::noise_sample_stride(n);
-            let count = n.div_ceil(stride);
-            let smp = cx.gpu.buffer(11 * count);
-            nrcj(cx, "nrcj_samples", count, &[count as u32, w as u32, h as u32, stride as u32], img, None, &smp);
-            let raw: Vec<f32> = cx.read(&smp, 11 * count);
-            drop(smp);
-            if let Some(t) = started {
-                eprintln!("  gpu joint samples + read: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
-            }
-            let samples: Vec<nrc_joint::NoiseSample> = raw
-                .as_chunks::<11>()
-                .0
-                .iter()
-                .filter(|s| s[0] == 1.0 && s.iter().all(|v| v.is_finite()))
-                .map(|s| (s[1], [[s[2], s[3], s[4]], [s[5], s[6], s[7]], [s[8], s[9], s[10]]]))
-                .collect();
-            nrc_joint::noise_from_samples(samples)
+            let windows = nrc_joint::tiles(w, h);
+            let fitted = if windows.len() > 1 {
+                // Extract the exact same tiles as `lightcraft_pipeline::colour_noise` on the GPU,
+                // read back only those tile pixels, and fit with the exact same `noise_of_tiles`.
+                let mut table: Vec<f32> = Vec::with_capacity(windows.len() * 5);
+                let mut total = 0usize;
+                for win in &windows {
+                    table.push(f32::from_bits(win.x as u32));
+                    table.push(f32::from_bits(win.y as u32));
+                    table.push(f32::from_bits(win.w as u32));
+                    table.push(f32::from_bits(win.h as u32));
+                    table.push(f32::from_bits(total as u32));
+                    total += win.w * win.h;
+                }
+                let tbl = cx.gpu.upload(&table);
+                let packed = cx.gpu.buffer(3 * total);
+                nrcj(cx, "nrcj_tiles", total, &[total as u32, w as u32, windows.len() as u32], img, Some(&tbl), &packed);
+                let raw: Vec<f32> = cx.read(&packed, 3 * total);
+                drop(packed);
+                drop(tbl);
+                if let Some(t) = started {
+                    eprintln!("  gpu joint tiles ({}) + read: {:.1} ms", windows.len(), t.elapsed().as_secs_f64() * 1e3);
+                }
+                let mut off = 0usize;
+                let tiles: Vec<Rgb32f> = windows
+                    .iter()
+                    .map(|win| {
+                        let count = win.w * win.h;
+                        let data: Vec<[f32; 3]> = raw[3 * off..3 * (off + count)].as_chunks::<3>().0.to_vec();
+                        off += count;
+                        Rgb32f { width: win.w, height: win.h, data }
+                    })
+                    .collect();
+                nrc_joint::noise_of_tiles(&tiles)
+            } else {
+                // noise samples of the whole image: same pixels as the CPU, fitted by the same code
+                let stride = nrc_joint::noise_sample_stride(n);
+                let count = n.div_ceil(stride);
+                let smp = cx.gpu.buffer(11 * count);
+                nrcj(cx, "nrcj_samples", count, &[count as u32, w as u32, h as u32, stride as u32], img, None, &smp);
+                let raw: Vec<f32> = cx.read(&smp, 11 * count);
+                drop(smp);
+                if let Some(t) = started {
+                    eprintln!("  gpu joint samples + read: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+                }
+                let samples: Vec<nrc_joint::NoiseSample> = raw
+                    .as_chunks::<11>()
+                    .0
+                    .iter()
+                    .filter(|s| s[0] == 1.0 && s.iter().all(|v| v.is_finite()))
+                    .map(|s| (s[1], [[s[2], s[3], s[4]], [s[5], s[6], s[7]], [s[8], s[9], s[10]]]))
+                    .collect();
+                nrc_joint::noise_from_samples(samples)
+            };
+            (fitted, Some(fitted))
         }
     };
     noise.tolerance = nrc_joint::tolerance(detail);
@@ -1944,7 +2026,7 @@ fn color_nr_joint(
         cx.sync();
         y0 = y1;
     }
-    Some(out)
+    Some((out, measured_noise))
 }
 
 /// The filtered chroma pairs of rows `b0 .. b0 + bh` of the image, treated as an image of their own.
@@ -2227,19 +2309,43 @@ fn eval_seg_gpu(
     let invert_now = invert && e <= 0.0;
     if cell >= 1.0 {
         let sigma = ((1.5 * cell) as f32).clamp(0.5, w.max(h) as f32);
-        let (m0, m1) = (cx.gpu.buffer(2 * n), cx.gpu.buffer(2 * n));
-        map(cx, "xguided_pre", n, &[0], [Some(log_l), Some(&logits), None], &m0);
-        map(cx, "xguided_pre", n, &[1], [Some(log_l), Some(&logits), None], &m1);
-        let (b0, b1) = (gaussian(cx, &m0, w, h, 2, sigma), gaussian(cx, &m1, w, h, 2, sigma));
-        let ab = cx.gpu.buffer(3 * n);
-        map(cx, "xguided_seg_ab", n, &[0.01f32.to_bits()], [Some(&b0), Some(&b1), None], &ab);
-        let ab = gaussian(cx, &ab, w, h, 3, sigma);
-        cx.run(
-            "seg_apply",
-            &[n as u32, 1, gain.to_bits(), u32::from(invert_now)],
-            &[Some(&b0), Some(log_l), Some(&ab), Some(&logits), Some(alpha)],
-            groups1(n),
-        );
+        let step = lightcraft_pipeline::local::guided_fast_step(sigma);
+        if step > 1 {
+            let (lw, lh) = (w.div_ceil(step).max(1), h.div_ceil(step).max(1));
+            let ln = lw * lh;
+            let lsigma = sigma / step as f32;
+            let lguide = resize(cx, log_l, (w, h), (lw, lh), 1, Filter::Box);
+            let llogits = resize(cx, &logits, (w, h), (lw, lh), 1, Filter::Box);
+            let (m0, m1) = (cx.gpu.buffer(2 * ln), cx.gpu.buffer(2 * ln));
+            map(cx, "xguided_pre", ln, &[0], [Some(&lguide), Some(&llogits), None], &m0);
+            map(cx, "xguided_pre", ln, &[1], [Some(&lguide), Some(&llogits), None], &m1);
+            let (lb0, lb1) = (gaussian(cx, &m0, lw, lh, 2, lsigma), gaussian(cx, &m1, lw, lh, 2, lsigma));
+            let lab = cx.gpu.buffer(3 * ln);
+            map(cx, "xguided_seg_ab", ln, &[0.01f32.to_bits()], [Some(&lb0), Some(&lb1), None], &lab);
+            let lab = gaussian(cx, &lab, lw, lh, 3, lsigma);
+            let b0 = resize(cx, &lb0, (lw, lh), (w, h), 2, Filter::Bilinear);
+            let ab = resize(cx, &lab, (lw, lh), (w, h), 3, Filter::Bilinear);
+            cx.run(
+                "seg_apply",
+                &[n as u32, 1, gain.to_bits(), u32::from(invert_now)],
+                &[Some(&b0), Some(log_l), Some(&ab), Some(&logits), Some(alpha)],
+                groups1(n),
+            );
+        } else {
+            let (m0, m1) = (cx.gpu.buffer(2 * n), cx.gpu.buffer(2 * n));
+            map(cx, "xguided_pre", n, &[0], [Some(log_l), Some(&logits), None], &m0);
+            map(cx, "xguided_pre", n, &[1], [Some(log_l), Some(&logits), None], &m1);
+            let (b0, b1) = (gaussian(cx, &m0, w, h, 2, sigma), gaussian(cx, &m1, w, h, 2, sigma));
+            let ab = cx.gpu.buffer(3 * n);
+            map(cx, "xguided_seg_ab", n, &[0.01f32.to_bits()], [Some(&b0), Some(&b1), None], &ab);
+            let ab = gaussian(cx, &ab, w, h, 3, sigma);
+            cx.run(
+                "seg_apply",
+                &[n as u32, 1, gain.to_bits(), u32::from(invert_now)],
+                &[Some(&b0), Some(log_l), Some(&ab), Some(&logits), Some(alpha)],
+                groups1(n),
+            );
+        }
     } else {
         cx.run(
             "seg_apply",
