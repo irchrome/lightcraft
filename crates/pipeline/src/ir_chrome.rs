@@ -192,17 +192,17 @@ static CLASSIC_E6_PTS: &[PointColor] = &[PointColor {
     lum_range: 100.0,
 }];
 static PORTRAIT_SAFE_PTS: &[PointColor] = &[PointColor {
-    lum: 0.50,
-    chroma: 0.14,
-    hue: 30.0,
-    hue_shift: -60.0,
+    lum: 0.54,
+    chroma: 0.175,
+    hue: 28.0,
+    hue_shift: -44.0,
     sat_shift: 2.0,
-    lum_shift: -8.0,
-    variance: -10.0,
-    range: 65.0,
-    hue_range: 38.0,
+    lum_shift: -6.0,
+    variance: -8.0,
+    range: 50.0,
+    hue_range: 42.0,
     sat_range: 50.0,
-    lum_range: 90.0,
+    lum_range: 60.0,
 }];
 static CORAL_NATIVE_PTS: &[PointColor] = &[PointColor {
     lum: 0.58,
@@ -665,8 +665,9 @@ pub fn compute_chrome_neutral_wb(
 /// Curated Aerochrome / IR Chrome finishing style presets (tone, curves, HSL, color grading,
 /// calibration, presence, grain, and optional vignette).
 ///
-/// Styles never modify `profile`, `wb`, `channel_mixer`, `ir_mix`, `point_colors`, `light.exposure`,
-/// or `detail`, so they layer cleanly on top of any `Filter Neutral WB` and `IrChromeBase` matrix.
+/// Styles never modify `profile`, `wb`, `channel_mixer`, `ir_mix`, custom user `point_colors`,
+/// `light.exposure`, or `detail`, while clearing IR Chrome-managed `E-6 Finish` point-color
+/// rotators back to `Matrix` so foliage hue shifts never double-stack into magenta skin casts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrChromeStyle {
     TrueCrimson,
@@ -760,28 +761,28 @@ const fn wheel(hue: f64, sat: f64, lum: f64) -> Wheel {
 fn style_spec(style: IrChromeStyle) -> StyleSpec {
     match style {
         IrChromeStyle::TrueCrimson => StyleSpec {
-            light: Light { exposure: 0.0, contrast: 25.0, highlights: -35.0, shadows: 15.0, whites: 10.0, blacks: -25.0 },
+            light: Light { exposure: 0.0, contrast: 25.0, highlights: -35.0, shadows: 15.0, whites: 10.0, blacks: -16.0 },
             param_curve: (-15.0, -5.0, 5.0, 5.0),
             master_curve: &[(0, 5), (64, 52), (192, 205), (255, 248)],
             red_curve: &[(0, 0), (128, 128), (255, 250)],
-            green_curve: &[(0, 0), (128, 125), (255, 245)],
-            blue_curve: &[(0, 0), (128, 130), (255, 248)],
+            green_curve: &[(0, 0), (128, 128), (255, 248)],
+            blue_curve: &[(0, 0), (128, 128), (255, 248)],
             color: ColorAdj { vibrance: 10.0, saturation: 0.0 },
             mixer: Mixer {
-                red: hsl(-50.0, 15.0, -5.0),
-                orange: hsl(-80.0, 10.0, -5.0),
-                yellow: hsl(-60.0, -30.0, 0.0),
+                red: hsl(-22.0, 18.0, -6.0),
+                orange: hsl(-14.0, 0.0, -2.0),
+                yellow: hsl(-25.0, -25.0, 0.0),
                 green: hsl(-40.0, -80.0, 0.0),
                 aqua: hsl(0.0, -10.0, 5.0),
                 blue: hsl(0.0, 0.0, 0.0),
                 purple: hsl(0.0, -10.0, 0.0),
-                magenta: hsl(0.0, 15.0, 0.0),
+                magenta: hsl(0.0, 12.0, 0.0),
             },
             grading: ColorGrading::default(),
-            calibration: Calibration { red_hue: -15.0, red_sat: 10.0, ..Calibration::default() },
-            effects: Effects { texture: 8.0, clarity: 5.0, dehaze: 3.0 },
+            calibration: Calibration { red_hue: -8.0, red_sat: 10.0, ..Calibration::default() },
+            effects: Effects { texture: 6.0, clarity: 4.0, dehaze: 3.0 },
             vignette: Vignette::default(),
-            grain: Grain { amount: 18.0, size: 28.0, roughness: 55.0, seed: 0 },
+            grain: Grain { amount: 10.0, size: 24.0, roughness: 50.0, seed: 0 },
         },
         IrChromeStyle::FadedVintage => StyleSpec {
             light: Light { exposure: 0.0, contrast: 15.0, highlights: -30.0, shadows: 10.0, whites: 3.0, blacks: -18.0 },
@@ -831,13 +832,13 @@ fn style_spec(style: IrChromeStyle) -> StyleSpec {
             color: ColorAdj { vibrance: 5.0, saturation: 0.0 },
             mixer: Mixer {
                 red: hsl(-8.0, 20.0, -15.0),
-                orange: hsl(-18.0, -55.0, -10.0),
-                yellow: hsl(-28.0, -70.0, 10.0),
+                orange: hsl(-8.0, -45.0, -8.0),
+                yellow: hsl(-24.0, -70.0, 10.0),
                 green: hsl(-40.0, -100.0, -5.0),
                 aqua: hsl(10.0, -65.0, 30.0),
                 blue: hsl(5.0, -35.0, 20.0),
                 purple: hsl(0.0, -10.0, 10.0),
-                magenta: hsl(-5.0, 25.0, 5.0),
+                magenta: hsl(-5.0, 20.0, 5.0),
             },
             grading: ColorGrading {
                 shadows: wheel(38.0, 6.0, -5.0),
@@ -849,10 +850,10 @@ fn style_spec(style: IrChromeStyle) -> StyleSpec {
             },
             calibration: Calibration {
                 shadows_tint: 0.0,
-                red_hue: -15.0,
-                red_sat: 20.0,
-                green_hue: 38.0,
-                green_sat: -30.0,
+                red_hue: -10.0,
+                red_sat: 18.0,
+                green_hue: 26.0,
+                green_sat: -25.0,
                 blue_hue: 5.0,
                 blue_sat: -20.0,
             },
@@ -1035,6 +1036,10 @@ fn write_chrome_style(d: &mut DevelopSettings, style: IrChromeStyle, amount: f64
         clear_chrome_style(d);
         return;
     }
+    // Clear IR Chrome-managed E-6 Finish point-color rotators back to Matrix so Look Presets
+    // never double-stack a second orange->magenta rotation on top of `Classic E-6` / `Portrait`,
+    // while keeping any custom user `point_colors` intact.
+    d.point_colors.retain(|p| !is_chrome_point_color(p));
     let spec = style_spec(style);
     let exposure = d.light.exposure;
     let seed = d.grain.seed;
@@ -1363,6 +1368,21 @@ mod tests {
                 let (_, _, h_skin) = run_lch(&ops.points, 0.68, 0.065, 58.0);
                 let gap = wrap_deg(h_skin as f64 - h_fol_deep as f64).abs();
                 assert!(gap >= 15.0, "Portrait skin/foliage gap too small: {gap:.1} deg (skin={h_skin:.1}, fol={h_fol_deep:.1})");
+
+                // Warm skin midtones and facial shadows (C <= 0.09, H = 32..46 deg) must stay untouched.
+                for (lbl, l, c, h) in [
+                    ("under-eye shadow", 0.37, 0.058, 35.5),
+                    ("sunlit hand", 0.715, 0.059, 46.2),
+                    ("cheek", 0.683, 0.069, 44.8),
+                    ("ear shadow", 0.608, 0.066, 44.0),
+                    ("rosy cheek", 0.580, 0.090, 32.0),
+                ] {
+                    let (_, c_out, h_out) = run_lch(&ops.points, l, c, h);
+                    assert!(
+                        (c_out - c).abs() < 1e-4 && wrap_deg(h_out as f64 - h as f64).abs() < 0.1,
+                        "PortraitSafe must not shift {lbl} skin (L={l}, C={c}, H={h}), got C={c_out}, H={h_out}"
+                    );
+                }
             }
         }
     }
@@ -1457,10 +1477,11 @@ mod tests {
         d.light.exposure = 0.65;
         d.grain.seed = 42;
         apply_chrome_look(&mut d, IrChromeBase::Standard, IrChromeFinish::ClassicE6, true).unwrap();
+        let user_pt = PointColor { hue: 240.0, sat_shift: 12.0, ..PointColor::default() };
+        d.point_colors.push(user_pt);
         let saved_wb = d.wb;
         let saved_mixer = d.channel_mixer;
         let saved_ir_mix = d.ir_mix.clone();
-        let saved_points = d.point_colors.clone();
 
         for style in IrChromeStyle::ALL {
             assert!(apply_chrome_style(&mut d, style, 1.0));
@@ -1468,7 +1489,8 @@ mod tests {
             assert_eq!(d.wb, saved_wb);
             assert_eq!(d.channel_mixer, saved_mixer);
             assert_eq!(d.ir_mix, saved_ir_mix);
-            assert_eq!(d.point_colors, saved_points);
+            assert_eq!(active_chrome_finish(&d), Some(IrChromeFinish::MatrixOnly), "style must clear Chrome finish to Matrix");
+            assert_eq!(d.point_colors, vec![user_pt], "custom user point colors must stay intact");
             assert!((d.light.exposure - 0.65).abs() < 1e-9);
             assert_eq!(d.grain.seed, 42);
             assert!(!has_e6_rolloff(&d), "style curves must supersede E-6 roll-off curve");

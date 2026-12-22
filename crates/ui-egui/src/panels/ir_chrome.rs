@@ -112,6 +112,31 @@ fn chrome_base_row(
     }
 }
 
+fn chrome_finish_chip(ui: &mut egui::Ui, widget_id: &str, label: &str, active: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let text = crate::i18n::tr(label);
+    let font = if active { t.semibold(11.5) } else { t.font(11.5) };
+    let text_c = if active { t.text } else { t.text_label };
+    let max_w = ui.available_width().max(36.0);
+    let galley = one_line(ui.painter(), text, font, text_c, (max_w - 14.0).max(16.0));
+    let w = (galley.size().x + 14.0).clamp(36.0, max_w);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    crate::widgets::announce_selected(&resp, text.to_string(), active);
+    register(ui, format!("button:{widget_id}"), r);
+    let fill = if active {
+        t.tool_active
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.inset
+    };
+    let border = if active { t.accent } else { t.button_border };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    p.galley(r.center() - galley.size() / 2.0, galley, text_c);
+    resp
+}
+
 fn chrome_style_chip(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -243,9 +268,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
     sub_title(ui, "E-6 Finish");
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for finish in IrChromeFinish::ALL {
                 let active = active_look.is_some_and(|(_, f, _)| f == finish);
-                let resp = text_button(ui, &format!("irChromeFinish:{}", finish.id()), finish.label(), active)
+                let resp = chrome_finish_chip(ui, &format!("irChromeFinish:{}", finish.id()), finish.label(), active)
                     .on_hover_text(crate::i18n::tr(chrome_finish_tip(finish)));
                 if resp.hovered()
                     && !active
@@ -260,7 +286,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         });
         ui.add_space(4.0);
         let roll_active = active_look.map(|(_, _, r)| r).unwrap_or(current_rolloff);
-        let resp = text_button(ui, "irChromeRolloff", "Highlight Roll-off", roll_active).on_hover_text(crate::i18n::tr(
+        let resp = chrome_finish_chip(ui, "irChromeRolloff", "Highlight Roll-off", roll_active).on_hover_text(crate::i18n::tr(
             "Apply filmic upper-highlight and red-channel shoulder roll-off to prevent blown red foliage while keeping clouds neutral",
         ));
         if resp.hovered()
@@ -529,10 +555,13 @@ mod tests {
         assert_eq!(h.request("ui.hoverWidget", json!({"id": "irChromeStyle:true-crimson"}), T)["ok"], true);
         let preview_style = h.app.hover_preview.as_ref().expect("hover preview style");
         assert_eq!(active_chrome_style(&preview_style.settings), Some(IrChromeStyle::TrueCrimson));
+        assert_eq!(active_chrome_look(&preview_style.settings).map(|(_, f, _)| f), Some(IrChromeFinish::MatrixOnly));
 
         assert_eq!(h.request("ui.clickWidget", json!({"id": "irChromeStyle:true-crimson"}), T)["ok"], true);
         h.settle(SETTLE);
-        assert_eq!(active_chrome_style(&h.app.session.develop_of(pid).unwrap()), Some(IrChromeStyle::TrueCrimson));
+        let d_after = h.app.session.develop_of(pid).unwrap();
+        assert_eq!(active_chrome_style(&d_after), Some(IrChromeStyle::TrueCrimson));
+        assert_eq!(active_chrome_look(&d_after).map(|(_, f, _)| f), Some(IrChromeFinish::MatrixOnly));
 
         assert_eq!(h.request("ui.clickWidget", json!({"id": "irChromeStyle:nuclear-magenta"}), T)["ok"], true);
         h.settle(SETTLE);
