@@ -1,5 +1,13 @@
 # What's new in LightCraft IR
 
+## LightCraft IR 0.23.0-ir.1-beta.2
+
+### Aerochrome Look Presets, Portrait Skin Protection & Wide IR WB Stability
+- **6 Curated Aerochrome Look Presets (`develop.irChromeStyle`):** adds `True Crimson`, `Faded Vintage`, `Summer Vintage`, `Autumn Vintage`, `Deep Red & Cobalt`, and `Nuclear Magenta` in `AEROCHROME` with an `Amount` slider (`0–150%`), live hover preview, and automatic `E-6 Finish → Matrix` handoff (preserving custom user `PointColor` entries) so foliage hue shifts never double-stack into magenta casts.
+- **Skin-tone protection in `E-6 Finish: Portrait` & Look Presets:** re-gates `PORTRAIT_SAFE_PTS` (`chroma = 0.175`, `range = 50`, `lum_range = 60`, `hue_shift = -44`) for strictly zero shift across skin midtones and facial shadows (`C <= 0.095`) while rotating sunlit foliage cleanly; rebalances `True Crimson` and `Summer Vintage` to keep skin shadows warm (`G > B`) with cleaner shadow grain; adds clear accent borders to active `E-6 Finish` and `Highlight Roll-off` chips.
+- **Wide IR WB pole/sign-flip fix & `HighlightClipMap` guard:** replaces signed `y` normalization in `ir_wb_matrix_for` with `max(y, 0.5 * y_pos)` (`y_pos = luma(max(M·D·M⁻¹·1, 0))`, fallback `y_d > 0`), eliminating the `y <= 0` singularity and image inversion on negative-luma camera matrices (CPU, GPU `wb_k`, `mixerNeutralPick`, and auto tone) while remaining bit-identical on healthy in-gamut renders; clamps `HighlightClipMap` luma to `L·max(c, 0)` so clipped highlights never black out.
+- **Smoother `wb.irTemp` / `wb.irTint` slider response (`sinh` track scale):** remaps wide IR WB slider tracks in `ControlSpec` and `SliderField` via closed-form `sinh` (`k_temp = 3.4312`, `k_tint = 3.9353`), giving `+45–62%` more drag travel in the creative `±40` zone with zero render change for existing catalogs and presets.
+
 ## LightCraft IR 0.23.0-ir.1-beta.1
 
 ### AI Masking Fixes, GPU AI Mask Rendering & M4 Speedups
