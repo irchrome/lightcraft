@@ -15,13 +15,15 @@ Two beta tracks are currently available on [GitHub Releases](https://github.com/
 
 | Release | Upstream base | Platforms | Link |
 |---|---|---|---|
-| **0.23.0-ir.1-beta.1** *(recommended)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.1](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.1) |
+| **0.23.0-ir.1-beta.2** *(recommended)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.2](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.2) |
 | **0.22.0-ir.1-beta.6** *(previous beta)* | `v0.22.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP) | [Download v0.22.0-ir.1-beta.6](https://github.com/irchrome/lightcraft/releases/tag/v0.22.0-ir.1-beta.6) |
 
 ### Differences between 0.23 Beta and 0.22 Beta
 
-| Area | `0.22.0-ir.1-beta.6` | `0.23.0-ir.1-beta.1` |
+| Area | `0.22.0-ir.1-beta.6` | `0.23.0-ir.1-beta.2` |
 |---|---|---|
+| **Aerochrome Look Presets & Skin Protection** | Base matrices + `E-6 Finish` only | Adds 6 curated Look Presets (`True Crimson`, `Faded Vintage`, `Summer Vintage`, `Autumn Vintage`, `Deep Red & Cobalt`, `Nuclear Magenta`) with `Amount` & hover preview, skin-safe `E-6 Finish: Portrait`, non-stacking finish handoff, and accent-highlighted finish chips |
+| **Wide IR WB Stability & Slider Feel** | Quadratic track; pole/sign-flip on extreme blue shifts with negative-luma camera matrices | Pole-free `max(y, 0.5·y_pos)` normalization (CPU + GPU) + non-negative `HighlightClipMap` luma + `sinh` track decrowding (`+45–62%` travel in `±40`) with zero render drift |
 | **Upstream base & UI** | Upstream `v0.22.0` (custom fork `ChannelMixer` patch stack) | Upstream `v0.23.0` with merged upstream `ChannelMixer` (PR #3579), Craft UI panels/menus, and v0.23.0 catalog & accessibility updates |
 | **AI Mask Copy / Paste / Sync** | Copies source photo's baked segmentation raster verbatim | Automatically strips source rasters and recomputes `Subject` / `Sky` / `Background` / `Describe` masks for each target photo + adds **`Update AI Mask`** (`mask.recompute`) |
 | **AI Mask & Masking Speed** | CPU readback + CPU guided filter on every render; pin centroid decoded every UI frame | Full GPU shader evaluation for AI masks (`mask.wgsl` / `map.wgsl`), cached mask planes (`StageCache`/`GpuStages`), cached pin centroids, LUT base64 decode, and BEN2 Metal mask/grid caching & lower peak VRAM |
