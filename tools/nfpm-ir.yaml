@@ -1,6 +1,7 @@
 # .deb and .rpm packages for LightCraft IR (nfpm: https://nfpm.goreleaser.com).
-# Invoked by tools/package-linux-ir.sh, which stages the file tree, substitutes ${STAGE}
-# into a temp copy, and exports NFPM_NAME, NFPM_BIN, NFPM_CLI, VERSION, and NFPM_ARCH.
+# Invoked by tools/package-linux-ir.sh, which stages the file tree and substitutes
+# ${STAGE}, ${NFPM_NAME}, ${NFPM_BIN}, ${NFPM_CLI}, ${VERSION}, and ${NFPM_ARCH}
+# into a temp copy (nfpm does not expand env vars inside contents[].src/dst).
 name: ${NFPM_NAME}
 arch: ${NFPM_ARCH}
 platform: linux
