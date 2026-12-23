@@ -614,7 +614,7 @@ fn open_model<'a>(
         note_open_loaded(shared, &dev, &placement);
         let mut open = OpenMasks::new(dirs.sam2.clone(), dirs.ben2.clone(), dirs.eomt.clone(), dirs.owlv2.clone(), dev);
         if !matches!(placement, Placement::Cpu(_)) {
-            open = open.with_ben2_accel(Arc::new(lightcraft_gpu::ben2::head_accel));
+            open = open.with_ben2_accel(Arc::new(lightcraft_gpu::ben2::accel));
         }
         state.model = Some(LoadedModel::Open(dirs.clone(), Box::new(open)));
         state.placement = Some((placement, best_is_cpu));

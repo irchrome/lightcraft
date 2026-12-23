@@ -75,18 +75,18 @@ const TILE: Tile = Tile { rows: 4, cols: 4, bk: 16 };
 /// How the matrix-product kernel blocks its work: each of its 16 × 16 threads makes `rows × cols` outputs (so a
 /// workgroup makes 16 · rows × 16 · cols), walking k in steps of `bk` (a multiple of 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Tile {
-    rows: u32,
-    cols: u32,
-    bk: u32,
+pub(crate) struct Tile {
+    pub(crate) rows: u32,
+    pub(crate) cols: u32,
+    pub(crate) bk: u32,
 }
 
 impl Tile {
-    fn bm(self) -> usize {
+    pub(crate) fn bm(self) -> usize {
         16 * self.rows as usize
     }
 
-    fn bn(self) -> usize {
+    pub(crate) fn bn(self) -> usize {
         16 * self.cols as usize
     }
 
@@ -97,32 +97,32 @@ impl Tile {
 }
 
 /// A matrix-product pipeline and its blocking.
-struct Matmul {
-    pipeline: wgpu::ComputePipeline,
-    tile: Tile,
+pub(crate) struct Matmul {
+    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) tile: Tile,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // the device
 
-struct Dev {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    info: wgpu::AdapterInfo,
-    limits: wgpu::Limits,
-    layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    k: Kernels,
+pub(crate) struct Dev {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) info: wgpu::AdapterInfo,
+    pub(crate) limits: wgpu::Limits,
+    pub(crate) layout: wgpu::BindGroupLayout,
+    pub(crate) pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) k: Kernels,
     /// Bound where a kernel has fewer operands than bindings.
-    dummy: wgpu::Buffer,
+    pub(crate) dummy: wgpu::Buffer,
 }
 
-struct Kernels {
+pub(crate) struct Kernels {
     matmul: Matmul,
     /// The same with f16 weights, compiled when first needed.
     matmul16: OnceLock<Matmul>,
     attention: wgpu::ComputePipeline,
-    layernorm: wgpu::ComputePipeline,
+    pub(crate) layernorm: wgpu::ComputePipeline,
     rope: wgpu::ComputePipeline,
     im2col: wgpu::ComputePipeline,
     to_chw: wgpu::ComputePipeline,
@@ -145,13 +145,7 @@ pub fn broken_reason() -> Option<String> {
     BROKEN.load(Ordering::Relaxed).then(|| BROKEN_WHY.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| "device error".into()))
 }
 
-/// Shared compute device, queue, adapter info and active limits for SAM / open-mask accelerators (`feature = "sam"`).
-pub(crate) fn device_queue() -> Result<(&'static wgpu::Device, &'static wgpu::Queue, &'static wgpu::AdapterInfo, &'static wgpu::Limits), String> {
-    let d = dev()?;
-    Ok((&d.device, &d.queue, &d.info, &d.limits))
-}
-
-fn dev() -> Result<&'static Dev, String> {
+pub(crate) fn dev() -> Result<&'static Dev, String> {
     if let Some(why) = broken_reason() {
         return Err(format!("stopped after a GPU failure: {why}"));
     }
@@ -300,7 +294,7 @@ impl Dev {
     }
 }
 
-fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
+pub(crate) fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(entry),
@@ -321,7 +315,7 @@ fn matmul_source(tile: Tile, f16: bool) -> String {
 
 /// [`matmul_source`] with `load_a` (the A-tile loader) from `a_loader` instead of the dense one (the neck's 3 × 3
 /// convolution, `sam3/neck.rs`).
-fn matmul_source_with(tile: Tile, f16: bool, a_loader: Option<&str>) -> String {
+pub(crate) fn matmul_source_with(tile: Tile, f16: bool, a_loader: Option<&str>) -> String {
     let Tile { rows, cols, bk } = tile;
     use std::fmt::Write;
     let mut src = String::new();
@@ -789,7 +783,7 @@ fn buffer(dev: &Dev, label: &str, len: usize) -> wgpu::Buffer {
 
 /// A buffer holding `data`. Written through the queue rather than mapped at creation: a buffer the device has no
 /// memory for then raises an out-of-memory error (and the caller tries something smaller), not a failed mapping.
-fn upload<T: Pod>(dev: &Dev, label: &str, data: &[T]) -> wgpu::Buffer {
+pub(crate) fn upload<T: Pod>(dev: &Dev, label: &str, data: &[T]) -> wgpu::Buffer {
     let bytes: &[u8] = bytemuck::cast_slice(data);
     let b = dev.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
