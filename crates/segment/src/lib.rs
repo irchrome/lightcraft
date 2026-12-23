@@ -705,6 +705,10 @@ pub fn is_open_dir(sam2_dir: &Path, ben2_dir: &Path, eomt_dir: &Path, owlv2_dir:
 pub type Ben2AccelFactory = Arc<dyn Fn(&Path) -> std::result::Result<Arc<dyn ben2::Ben2Accel>, String> + Send + Sync>;
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Factory that builds an optional GPU accelerator for `EoMT` from its model directory.
+pub type EomtAccelFactory = Arc<dyn Fn(&Path) -> std::result::Result<Arc<dyn eomt::EomtAccel>, String> + Send + Sync>;
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Lazy container for the open Apache-2.0 / MIT AI mask stack (`SAM 2.1 Large`, `BEN2`, `EoMT`, `OWLv2`),
 /// loading each model only when first needed.
 pub struct OpenMasks {
@@ -714,6 +718,7 @@ pub struct OpenMasks {
     owlv2_dir: PathBuf,
     device: Device,
     ben2_factory: Option<Ben2AccelFactory>,
+    eomt_factory: Option<EomtAccelFactory>,
     sam2: Option<sam2::Sam2>,
     ben2: Option<ben2::Ben2>,
     eomt: Option<eomt::Eomt>,
@@ -723,11 +728,28 @@ pub struct OpenMasks {
 #[cfg(not(target_arch = "wasm32"))]
 impl OpenMasks {
     pub fn new(sam2_dir: PathBuf, ben2_dir: PathBuf, eomt_dir: PathBuf, owlv2_dir: PathBuf, device: Device) -> Self {
-        Self { sam2_dir, ben2_dir, eomt_dir, owlv2_dir, device, ben2_factory: None, sam2: None, ben2: None, eomt: None, owlv2: None }
+        Self {
+            sam2_dir,
+            ben2_dir,
+            eomt_dir,
+            owlv2_dir,
+            device,
+            ben2_factory: None,
+            eomt_factory: None,
+            sam2: None,
+            ben2: None,
+            eomt: None,
+            owlv2: None,
+        }
     }
 
     pub fn with_ben2_accel(mut self, factory: Ben2AccelFactory) -> Self {
         self.ben2_factory = Some(factory);
+        self
+    }
+
+    pub fn with_eomt_accel(mut self, factory: EomtAccelFactory) -> Self {
+        self.eomt_factory = Some(factory);
         self
     }
 
@@ -764,7 +786,20 @@ impl OpenMasks {
 
     pub fn eomt(&mut self) -> Result<&eomt::Eomt> {
         if self.eomt.is_none() {
-            self.eomt = Some(eomt::Eomt::load_on(&self.eomt_dir, self.device.clone())?);
+            let model = match &self.eomt_factory {
+                Some(factory) => match factory(&self.eomt_dir) {
+                    Ok(accel) => {
+                        log::info!("EoMT full model on wgpu GPU");
+                        eomt::Eomt::load_accelerated(&self.eomt_dir, self.device.clone(), accel)?
+                    }
+                    Err(e) => {
+                        log::warn!("EoMT wgpu accelerator unavailable ({e}); using candle");
+                        eomt::Eomt::load_on(&self.eomt_dir, self.device.clone())?
+                    }
+                },
+                None => eomt::Eomt::load_on(&self.eomt_dir, self.device.clone())?,
+            };
+            self.eomt = Some(model);
         }
         self.eomt.as_ref().ok_or_else(|| Error::Model("EoMT failed to load".into()))
     }

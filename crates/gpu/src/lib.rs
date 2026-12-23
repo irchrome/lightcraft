@@ -37,6 +37,8 @@ pub mod ben2;
 pub mod bm3d;
 #[cfg(not(target_arch = "wasm32"))]
 mod ctx;
+#[cfg(all(feature = "sam", not(target_arch = "wasm32")))]
+pub mod eomt;
 #[cfg(not(target_arch = "wasm32"))]
 mod exit;
 #[cfg(not(target_arch = "wasm32"))]
