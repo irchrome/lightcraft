@@ -11,8 +11,8 @@
 //! (`models/eomt/modeling_eomt.py`), Copyright The HuggingFace Team and Eindhoven University of
 //! Technology (TU/e), licensed under Apache License 2.0 / MIT; translated to Rust on candle. See NOTICE.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use candle_core::{DType, Device, IndexOp, Module, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig, LayerNorm, VarBuilder};
@@ -180,9 +180,15 @@ impl EomtEncoded {
     }
 }
 
-/// Loaded EoMT panoptic model.
-pub struct Eomt {
-    device: Device,
+/// Optional GPU accelerator for the full `EoMT` panoptic model (`640 × 640` NCHW f32 ->
+/// `(masks_queries_logits [200*160*160], class_queries_logits [200*134])`).
+pub trait EomtAccel: Send + Sync {
+    /// Run `EoMT` on preprocessed `[1, 3, 640, 640]` NCHW f32 pixels, returning
+    /// `(masks_raw [200 * 160 * 160], classes_raw [200 * 134])`.
+    fn forward_raw(&self, pixels: &[f32]) -> std::result::Result<(Vec<f32>, Vec<f32>), String>;
+}
+
+struct EomtCandle {
     patch: Conv2d,
     cls_token: Tensor,
     register_tokens: Tensor,
@@ -197,8 +203,8 @@ pub struct Eomt {
     upscale: Vec<ScaleLayer>,
 }
 
-impl Eomt {
-    pub fn load_on(dir: &Path, device: Device) -> Result<Self> {
+impl EomtCandle {
+    fn load(dir: &Path, device: &Device) -> Result<Self> {
         if !is_eomt_dir(dir) {
             return Err(Error::Missing(dir.to_path_buf()));
         }
@@ -226,31 +232,11 @@ impl Eomt {
         let mask_fc3 = linear(HIDDEN, HIDDEN, mh.pp("fc3"))?;
         let up_vb = vb.pp("upscale_block.block");
         let upscale = vec![ScaleLayer::new(up_vb.pp("0"))?, ScaleLayer::new(up_vb.pp("1"))?];
-        Ok(Self {
-            device,
-            patch,
-            cls_token,
-            register_tokens,
-            pos_embed,
-            layers,
-            query,
-            layernorm,
-            class_predictor,
-            mask_fc1,
-            mask_fc2,
-            mask_fc3,
-            upscale,
-        })
+        Ok(Self { patch, cls_token, register_tokens, pos_embed, layers, query, layernorm, class_predictor, mask_fc1, mask_fc2, mask_fc3, upscale })
     }
 
-    pub fn device(&self) -> &Device {
-        &self.device
-    }
-
-    /// Run raw EoMT forward pass on `[1, 3, 640, 640]` normalized pixels, returning
-    /// `(masks_queries_logits [200*160*160], class_queries_logits [200*134])` for parity tests.
-    pub fn forward_raw(&self, pixels: &Tensor) -> Result<(Vec<f32>, Vec<f32>)> {
-        let patches = self.patch.forward(&pixels.to_device(&self.device)?)?.flatten_from(2)?.transpose(1, 2)?.contiguous()?;
+    fn forward_raw(&self, pixels: &Tensor, device: &Device) -> Result<(Vec<f32>, Vec<f32>)> {
+        let patches = self.patch.forward(&pixels.to_device(device)?)?.flatten_from(2)?.transpose(1, 2)?.contiguous()?;
         let patches = patches.broadcast_add(&self.pos_embed)?;
         let mut hidden = Tensor::cat(&[&self.cls_token, &self.register_tokens, &patches], 1)?;
         for (i, layer) in self.layers.iter().enumerate() {
@@ -274,46 +260,74 @@ impl Eomt {
         let mask_logits = q_mask.matmul(&up_flat)?.reshape((QUERIES, LOGIT_GRID, LOGIT_GRID))?;
         Ok((to_vec(&mask_logits)?, to_vec(&class_logits)?))
     }
+}
+
+/// Loaded EoMT panoptic model.
+pub struct Eomt {
+    dir: PathBuf,
+    device: Device,
+    candle: OnceLock<EomtCandle>,
+    accel: Option<Arc<dyn EomtAccel>>,
+}
+
+impl Eomt {
+    pub fn load_on(dir: &Path, device: Device) -> Result<Self> {
+        let model = EomtCandle::load(dir, &device)?;
+        let candle = OnceLock::new();
+        let _ = candle.set(model);
+        Ok(Self { dir: dir.to_path_buf(), device, candle, accel: None })
+    }
+
+    /// Create an `EoMT` model backed by a GPU accelerator, loading the candle fallback lazily only
+    /// if the accelerator fails or [`Self::forward_raw`] is called directly.
+    pub fn load_accelerated(dir: &Path, device: Device, accel: Arc<dyn EomtAccel>) -> Result<Self> {
+        if !is_eomt_dir(dir) {
+            return Err(Error::Missing(dir.to_path_buf()));
+        }
+        Ok(Self { dir: dir.to_path_buf(), device, candle: OnceLock::new(), accel: Some(accel) })
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    fn candle(&self) -> Result<&EomtCandle> {
+        if let Some(c) = self.candle.get() {
+            return Ok(c);
+        }
+        let loaded = EomtCandle::load(&self.dir, &self.device)?;
+        let _ = self.candle.set(loaded);
+        self.candle.get().ok_or_else(|| Error::Model("EoMT candle fallback failed to initialize".into()))
+    }
+
+    /// Run raw EoMT forward pass on `[1, 3, 640, 640]` normalized pixels, returning
+    /// `(masks_queries_logits [200*160*160], class_queries_logits [200*134])` for parity tests.
+    pub fn forward_raw(&self, pixels: &Tensor) -> Result<(Vec<f32>, Vec<f32>)> {
+        self.candle()?.forward_raw(pixels, &self.device)
+    }
 
     /// Encode an 8-bit RGB photo (`w × h`), preserving aspect ratio in `640 × 640`.
     pub fn encode(&self, rgb: &[u8], w: usize, h: usize) -> Result<EomtEncoded> {
         let (pixels, sw, sh) = mask::preprocess_padded(rgb, w, h, EOMT_INPUT, [0.0; 3], [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])?;
-        let tensor = Tensor::from_vec(pixels, (1, 3, EOMT_INPUT, EOMT_INPUT), &self.device)?;
-        self.encode_pixels(&tensor, sw, sh)
-    }
-
-    fn encode_pixels(&self, pixels: &Tensor, sw: usize, sh: usize) -> Result<EomtEncoded> {
-        let (masks_raw, classes_raw) = self.forward_raw(pixels)?;
-        let mut queries = Vec::new();
-        let stride = NUM_LABELS + 1;
-        let plane = LOGIT_GRID * LOGIT_GRID;
-        let valid_w = (LOGIT_GRID as f32 * sw as f32 / EOMT_INPUT as f32).clamp(1.0, LOGIT_GRID as f32);
-        let valid_h = (LOGIT_GRID as f32 * sh as f32 / EOMT_INPUT as f32).clamp(1.0, LOGIT_GRID as f32);
-
-        for q in 0..QUERIES {
-            let row = &classes_raw[q * stride..(q + 1) * stride];
-            let max_v = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut sum_e = 0.0f32;
-            let mut best_l = 0usize;
-            let mut best_v = f32::NEG_INFINITY;
-            for (l, &v) in row.iter().enumerate() {
-                sum_e += (v - max_v).exp();
-                if v > best_v {
-                    best_v = v;
-                    best_l = l;
+        let (masks_raw, classes_raw) = if let Some(accel) = &self.accel {
+            match accel.forward_raw(&pixels) {
+                Ok((m, c)) if m.len() == QUERIES * LOGIT_GRID * LOGIT_GRID && c.len() == QUERIES * (NUM_LABELS + 1) => (m, c),
+                Ok((m, c)) => {
+                    log::warn!("EoMT GPU accelerator returned unexpected lengths ({}, {}); using candle", m.len(), c.len());
+                    let tensor = Tensor::from_vec(pixels, (1, 3, EOMT_INPUT, EOMT_INPUT), &self.device)?;
+                    self.candle()?.forward_raw(&tensor, &self.device)?
+                }
+                Err(e) => {
+                    log::warn!("EoMT GPU accelerator failed ({e}); using candle");
+                    let tensor = Tensor::from_vec(pixels, (1, 3, EOMT_INPUT, EOMT_INPUT), &self.device)?;
+                    self.candle()?.forward_raw(&tensor, &self.device)?
                 }
             }
-            let prob = (best_v - max_v).exp() / sum_e.max(1e-12);
-            if best_l >= NUM_LABELS || prob < 0.35 {
-                continue;
-            }
-            let src = &masks_raw[q * plane..(q + 1) * plane];
-            let logits = unpad_and_resize(src, LOGIT_GRID, valid_w, valid_h, EOMT_MASK_SIDE);
-            queries.push(QueryMask { label: best_l, prob, logits });
-        }
-
-        let (instances, instance_labels) = build_instances(&queries);
-        Ok(EomtEncoded { queries, instances, instance_labels })
+        } else {
+            let tensor = Tensor::from_vec(pixels, (1, 3, EOMT_INPUT, EOMT_INPUT), &self.device)?;
+            self.candle()?.forward_raw(&tensor, &self.device)?
+        };
+        Ok(decode_queries(&masks_raw, &classes_raw, sw, sh))
     }
 
     /// Segment a semantic / panoptic concept matching EoMT's 133 COCO classes (`sky`, `trees`, …).
@@ -321,6 +335,39 @@ impl Eomt {
         let logits = enc.logits_for_labels(labels)?;
         Some(Prediction { logits, score: 0.9 })
     }
+}
+
+fn decode_queries(masks_raw: &[f32], classes_raw: &[f32], sw: usize, sh: usize) -> EomtEncoded {
+    let mut queries = Vec::new();
+    let stride = NUM_LABELS + 1;
+    let plane = LOGIT_GRID * LOGIT_GRID;
+    let valid_w = (LOGIT_GRID as f32 * sw as f32 / EOMT_INPUT as f32).clamp(1.0, LOGIT_GRID as f32);
+    let valid_h = (LOGIT_GRID as f32 * sh as f32 / EOMT_INPUT as f32).clamp(1.0, LOGIT_GRID as f32);
+
+    for q in 0..QUERIES {
+        let row = &classes_raw[q * stride..(q + 1) * stride];
+        let max_v = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut sum_e = 0.0f32;
+        let mut best_l = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (l, &v) in row.iter().enumerate() {
+            sum_e += (v - max_v).exp();
+            if v > best_v {
+                best_v = v;
+                best_l = l;
+            }
+        }
+        let prob = (best_v - max_v).exp() / sum_e.max(1e-12);
+        if best_l >= NUM_LABELS || prob < 0.35 {
+            continue;
+        }
+        let src = &masks_raw[q * plane..(q + 1) * plane];
+        let logits = unpad_and_resize(src, LOGIT_GRID, valid_w, valid_h, EOMT_MASK_SIDE);
+        queries.push(QueryMask { label: best_l, prob, logits });
+    }
+
+    let (instances, instance_labels) = build_instances(&queries);
+    EomtEncoded { queries, instances, instance_labels }
 }
 
 fn unpad_and_resize(src: &[f32], src_side: usize, valid_w: f32, valid_h: f32, dst_side: usize) -> Vec<f32> {
