@@ -25,8 +25,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch origin/main base ref
-        run: git fetch origin main:refs/remotes/origin/main
+      # The fork's main mirror can lag behind the upstream release used by ir.
+      - name: Fetch canonical upstream main for Fork Guard
+        run: git fetch --no-tags https://github.com/storytold/lightcraft.git refs/heads/main:refs/remotes/upstream/main
 
       - name: Setup Rust toolchain (rustfmt)
         uses: dtolnay/rust-toolchain@stable
