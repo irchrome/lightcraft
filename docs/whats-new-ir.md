@@ -1,5 +1,13 @@
 # What's new in LightCraft IR
 
+## LightCraft IR 0.23.0-ir.1-beta.3
+
+### Full `wgpu` GPU Acceleration for Open AI Masks, X-Touch Mini Mode-Aware V2 & Keyword Routing
+- **Full `BEN2` & `EoMT` neural inference on `wgpu` (`Metal` / `Vulkan` / `DX12`):** runs both `BEN2` foreground matting (Swin backbone + high-res decoder head) and `EoMT` panoptic semantic segmentation (`Subject` / `Sky` / `Background`) natively on cross-platform `wgpu` compute shaders across macOS, Windows, and Linux.
+- **GPU pipeline & UI responsiveness improvements:** moves the tile noise model (`nrcj.wgsl`) and `HighlightClipMap` white-balance blending (`map.wgsl`) onto the GPU, accelerates AI mask guided filtering, and defers inactive IR panel work during slider drags.
+- **Behringer X-Touch Mini Mode-Aware V2 & Windows WinMM fix:** upgrades `ir-controller` to a 5-mode × 7-group IR workflow (`IR-FALSE-COLOR`, `IR-MONO`, `MONO / DEBAYER`, `AEROCHROME`, `IR-SUPERBLUE`) with muscle-memory anchors (`Light + Smart WB`, `Tone Curve`, `Texture & Detail`, `Masks` with Subject/Sky/Background/Object creation + local adjustments, `Before/After`), hardware-icon bottom row (`Undo`, `Redo`, `Prev`, `Next`, `Mode ↻` with `Hold + Top 1..5` direct jump and fullscreen-safe section opening, `Reject`, `Pick`, `WB Picker`), `Layer A` (`Fine 0.25×`), `Layer B` (`Grid → Detail → Fullscreen`), 60 mm fader zoom (`Fit → 400%`), and independent input/output port health tracking on Windows WinMM.
+- **Keyword-driven IR Edit sections (`Settings ▸ IR Keywords`):** selecting a photo tagged with filter keywords (`590nm`, `aerochrome`, `superblue`, `irmono`, `debayer`, or custom user aliases) automatically opens the corresponding IR workspace in `Edit`.
+
 ## LightCraft IR 0.23.0-ir.1-beta.2
 
 ### Aerochrome Look Presets, Portrait Skin Protection & Wide IR WB Stability
