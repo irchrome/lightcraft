@@ -729,19 +729,58 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
+            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount, ir_mix: inherit|base|swapRB|swapRG|swapGB|rotateRGB|rotateRBG, ir_strength: 0..100, ir_preserve_luminance: bool}}",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
+                let obj = vals.as_object().ok_or_else(|| bad("mask.adjust", "values must be an object"))?;
+                let mut reset_ir_group = false;
+                if let Some(mix_v) = obj.get("ir_mix") {
+                    let mix_str = mix_v
+                        .as_str()
+                        .ok_or_else(|| bad("mask.adjust", "ir_mix must be a string (inherit|base|swapRB|swapRG|swapGB|rotateRGB|rotateRBG)"))?;
+                    let mode =
+                        lightcraft_develop::MaskIrMix::from_id(mix_str).ok_or_else(|| bad("mask.adjust", format!("unknown ir_mix `{mix_str}`")))?;
+                    if mode.is_inherit() {
+                        reset_ir_group = true;
+                    }
+                }
+                if let Some(str_v) = obj.get("ir_strength")
+                    && str_v.as_f64().is_none_or(|x| !x.is_finite())
+                {
+                    return Err(bad("mask.adjust", "ir_strength must be a finite number"));
+                }
+                if let Some(lum_v) = obj.get("ir_preserve_luminance")
+                    && !lum_v.is_boolean()
+                {
+                    return Err(bad("mask.adjust", "ir_preserve_luminance must be a boolean"));
+                }
                 let mid = mask_id(p, s.active_mask, "mask.adjust")?;
-                masks_edit(s, "mask.adjust", "Mask Adjustment", |masks, _| {
+                let mut applied_mode = lightcraft_develop::MaskIrMix::Inherit;
+                let mut out = masks_edit(s, "mask.adjust", "Mask Adjustment", |masks, _| {
                     let i = find(masks, mid, "mask.adjust")?;
                     let mut v = serde_json::to_value(masks[i].adjust).unwrap_or_default();
                     lightcraft_develop::presets::deep_merge(&mut v, &vals);
-                    let a: LocalAdjustments = serde_json::from_value(v).map_err(|e| bad("mask.adjust", e.to_string()))?;
-                    masks[i].adjust = clamp_local(a);
+                    let mut a: LocalAdjustments = serde_json::from_value(v).map_err(|e| bad("mask.adjust", e.to_string()))?;
+                    if reset_ir_group {
+                        a.ir_mix = lightcraft_develop::MaskIrMix::Inherit;
+                        a.ir_strength = 100.0;
+                        a.ir_preserve_luminance = false;
+                    }
+                    a = clamp_local(a);
+                    applied_mode = a.ir_mix;
+                    masks[i].adjust = a;
                     Ok(())
-                })
+                })?;
+                if !applied_mode.is_inherit()
+                    && let Some(id) = s.active()
+                    && let Some(d) = s.develop_of(id)
+                    && let Ok(Some((_, darker))) = lightcraft_pipeline::ir_swap::resolve_mask_ir_mix(&d, applied_mode)
+                    && darker > 0.0
+                {
+                    out["darker"] = json!(darker);
+                }
+                Ok(out)
             }
         ),
         cmd!("mask.select", "Select Mask", [], None, "{id|null}", has_active, |s, p| {
@@ -1284,6 +1323,7 @@ pub(crate) fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
     c(&mut a.color_hue, 0.0, 360.0);
     c(&mut a.color_sat, 0.0, 100.0);
     c(&mut a.amount, 0.0, 200.0);
+    a.ir_strength = if a.ir_strength.is_finite() { a.ir_strength.clamp(0.0, 100.0) } else { 100.0 };
     a
 }
 

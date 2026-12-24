@@ -1214,6 +1214,97 @@ pub struct Crop {
 // ---------------------------------------------------------------------------------------------
 // Masks and local adjustments
 
+/// IR fork: per-mask sRGB channel permutation mode (`LocalAdjustments::ir_mix`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaskIrMix {
+    /// No local replacement; lower masks and the global channel mixer remain visible.
+    #[default]
+    #[serde(rename = "inherit")]
+    Inherit,
+    /// Return to the pre-IR base mixer (`IrMixState::base`, or the current mixer if modified manually).
+    #[serde(rename = "base")]
+    Base,
+    /// Swap Red and Blue between sRGB primaries (BGR).
+    #[serde(rename = "swapRB")]
+    SwapRB,
+    /// Swap Red and Green between sRGB primaries (GRB).
+    #[serde(rename = "swapRG")]
+    SwapRG,
+    /// Swap Green and Blue between sRGB primaries (RBG).
+    #[serde(rename = "swapGB")]
+    SwapGB,
+    /// Cycle R → G → B → R between sRGB primaries (BRG).
+    #[serde(rename = "rotateRGB")]
+    RotateRGB,
+    /// Cycle R → B → G → R between sRGB primaries (GBR).
+    #[serde(rename = "rotateRBG")]
+    RotateRBG,
+}
+
+impl MaskIrMix {
+    /// Every local IR channel mix option in display order.
+    pub const ALL: [MaskIrMix; 7] =
+        [MaskIrMix::Inherit, MaskIrMix::Base, MaskIrMix::SwapRB, MaskIrMix::SwapRG, MaskIrMix::SwapGB, MaskIrMix::RotateRGB, MaskIrMix::RotateRBG];
+
+    /// Whether this mode leaves the area unchanged (`inherit`).
+    pub fn is_inherit(&self) -> bool {
+        *self == Self::Inherit
+    }
+
+    /// Command and JSON identifier.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Base => "base",
+            Self::SwapRB => "swapRB",
+            Self::SwapRG => "swapRG",
+            Self::SwapGB => "swapGB",
+            Self::RotateRGB => "rotateRGB",
+            Self::RotateRBG => "rotateRBG",
+        }
+    }
+
+    /// Inverse of [`MaskIrMix::id`].
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "inherit" => Some(Self::Inherit),
+            "base" => Some(Self::Base),
+            "swapRB" => Some(Self::SwapRB),
+            "swapRG" => Some(Self::SwapRG),
+            "swapGB" => Some(Self::SwapGB),
+            "rotateRGB" => Some(Self::RotateRGB),
+            "rotateRBG" => Some(Self::RotateRBG),
+            _ => None,
+        }
+    }
+
+    /// English UI label (translated via `i18n::tr`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Inherit",
+            Self::Base => "Base (Pre-IR)",
+            Self::SwapRB => "Red ↔ Blue",
+            Self::SwapRG => "Red ↔ Green",
+            Self::SwapGB => "Green ↔ Blue",
+            Self::RotateRGB => "Rotate R → G → B",
+            Self::RotateRBG => "Rotate R → B → G",
+        }
+    }
+
+    /// Output channel order description (for tooltips and accessible names).
+    pub fn output_order(self) -> &'static str {
+        match self {
+            Self::Inherit => "As below",
+            Self::Base => "RGB",
+            Self::SwapRB => "BGR",
+            Self::SwapRG => "GRB",
+            Self::SwapGB => "RBG",
+            Self::RotateRGB => "BRG",
+            Self::RotateRBG => "GBR",
+        }
+    }
+}
+
 /// The sliders available inside a mask (Lightroom's local adjustments).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1259,6 +1350,17 @@ pub struct LocalAdjustments {
     pub color_sat: f64,
     /// Local vignette/grain are not in Lightroom; we keep the struct extensible.
     pub amount: f64,
+    /// IR fork: per-mask sRGB channel permutation (`inherit` = no local replacement).
+    /// Omitted at default so masks without it keep their JSON (and hash).
+    #[serde(default, skip_serializing_if = "MaskIrMix::is_inherit")]
+    pub ir_mix: MaskIrMix,
+    /// IR fork: strength of the local channel mix, 0..100 (default 100).
+    /// Omitted at default (100.0) so masks without it keep their JSON (and hash).
+    #[serde(default = "default_ir_strength", skip_serializing_if = "is_hundred")]
+    pub ir_strength: f64,
+    /// IR fork: preserve linear Rec.2020 luminance when applying the local channel mix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ir_preserve_luminance: bool,
 }
 
 impl Default for LocalAdjustments {
@@ -1289,6 +1391,9 @@ impl Default for LocalAdjustments {
             color_hue: 0.0,
             color_sat: 0.0,
             amount: 100.0,
+            ir_mix: MaskIrMix::Inherit,
+            ir_strength: 100.0,
+            ir_preserve_luminance: false,
         }
     }
 }
@@ -1479,6 +1584,14 @@ pub struct Mask {
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+fn default_ir_strength() -> f64 {
+    100.0
+}
+
+fn is_hundred(v: &f64) -> bool {
+    *v == 100.0
 }
 
 fn is_false(v: &bool) -> bool {

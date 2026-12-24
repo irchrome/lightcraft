@@ -46,6 +46,7 @@ mod location;
 mod map;
 mod mask_effects;
 mod mask_geometry;
+mod mask_ir_mix;
 mod merge;
 mod move_to_share;
 #[cfg(unix)]
