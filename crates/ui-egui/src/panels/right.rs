@@ -48,6 +48,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         // (a sizing or measuring run in the pass leaves it for the real draw, which would else find it gone)
         let held = if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) { None } else { held_offset(ui.ctx()) };
         let Some(id) = app.session.active() else {
+            app.ui.ir_keyword_navigation = Default::default();
             // the Keyword List is the library's, not a photo's: it is there without a selection
             if app.ui.right == RightPanel::Keywords {
                 // (without a selection there is no Add keyword box for Add Keywords to put the cursor in)

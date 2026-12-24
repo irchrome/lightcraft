@@ -1312,6 +1312,18 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.legacy_dcp_selection = on.unwrap_or(!app.ui.legacy_dcp_selection);
             json!({"legacyDcpSelection": app.ui.legacy_dcp_selection})
         }),
+        "view.irKeywordSections" => (|| {
+            let on = bool_param(id, p, "on")?;
+            let settings = &mut app.ui.settings;
+            if let Some(rules) = p.get("rules") {
+                let text = rules.as_str().ok_or_else(|| format!("Pass rules as text to {id}."))?;
+                settings.ir_keyword_rules = text.to_owned().try_into()?;
+            }
+            if let Some(on) = on {
+                settings.ir_keyword_sections = on;
+            }
+            Ok(json!({"on": settings.ir_keyword_sections, "rules": settings.ir_keyword_rules.text()}))
+        })(),
         "view.filterBar" => {
             app.ui.filter_bar = !app.ui.filter_bar;
             if app.ui.filter_bar && !matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid) {
@@ -1440,6 +1452,11 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             let sec = &s["section.".len()..];
             if app.ui.right != RightPanel::Edit {
                 app.ui.right = RightPanel::Edit;
+            }
+            if let Some(photo) = app.session.active()
+                && crate::ir_keywords::follow_photo(app, photo)
+            {
+                app.ui.ir_keyword_navigation.section = None;
             }
             if solo == Some(true) {
                 app.ui.solo_section(sec);

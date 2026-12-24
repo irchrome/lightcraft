@@ -7,6 +7,7 @@ mod map;
 mod settings;
 mod view;
 
+pub use crate::ir_keywords::{Navigation as IrKeywordNavigation, Rules as IrKeywordRules};
 pub use dialog::{Dialog, NameEdit, SyncCounts, default_preset_groups};
 pub use map::MapUi;
 pub use settings::{
@@ -359,6 +360,9 @@ pub struct UiState {
     pub import_thumb_size: f32,
     /// Open Edit sections by id.
     pub open_sections: Vec<String>,
+    /// The automatic IR section for the current photo, until the user chooses a section.
+    #[serde(skip)]
+    pub ir_keyword_navigation: IrKeywordNavigation,
     /// Open flyouts (curve, mixer, grading…).
     pub open_flyouts: Vec<String>,
     /// Solo Mode (`view.soloSections`): opening one Edit section closes the others.
@@ -757,6 +761,9 @@ impl UiState {
         if self.right == self.right_seen {
             return;
         }
+        if self.right != RightPanel::Edit {
+            self.ir_keyword_navigation = Default::default();
+        }
         // F8 showing a tool it hid: the panel before that tool still holds (`None` is F8's hidden column, not
         // what the tool came from). A tool opened another way on the hidden column came from the hidden column.
         let back_from_f8 = self.right_seen == RightPanel::None && shown_by_f8 == Some(self.right);
@@ -883,6 +890,7 @@ impl Default for UiState {
             thumb_size: 220.0,
             import_thumb_size: crate::import::THUMB_SIZE_DEFAULT,
             open_sections: vec!["light".into()],
+            ir_keyword_navigation: Default::default(),
             open_flyouts: vec![],
             single_panel: false,
             show_clipping: false,
@@ -1093,19 +1101,29 @@ impl UiState {
     }
 
     pub fn section_open(&self, id: &str) -> bool {
+        if let Some(section) = self.ir_keyword_navigation.section
+            && (self.single_panel || crate::ir_keywords::Section::is_ir(id))
+        {
+            return section.edit_id() == id;
+        }
         self.open_sections.iter().any(|s| s == id)
     }
     pub fn toggle_section(&mut self, id: &str) {
-        if self.section_open(id) {
+        let open = self.section_open(id);
+        if self.single_panel || crate::ir_keywords::Section::is_ir(id) {
+            self.ir_keyword_navigation.section = None;
+        }
+        if open {
             self.open_sections.retain(|s| s != id);
         } else if self.single_panel {
             self.solo_section(id);
-        } else {
+        } else if !self.open_sections.iter().any(|s| s == id) {
             self.open_sections.push(id.to_string());
         }
     }
     /// Opens `id` and closes every other Edit section (⌥-click on a section header).
     pub fn solo_section(&mut self, id: &str) {
+        self.ir_keyword_navigation.section = None;
         self.open_sections.clear();
         self.open_sections.push(id.to_string());
     }

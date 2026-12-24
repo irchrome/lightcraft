@@ -15,6 +15,7 @@ use serde_json::json;
 use super::edit::{REL_TEMP, REL_TINT, apply_slider_out, control, k_to_rel, rel_to_k, sub_title};
 use super::ir_mix::{render_group, reset_swap_preview, run};
 use crate::icons::Icon;
+use crate::ir_keywords::{Section, follow_photo};
 use crate::theme::Tokens;
 use crate::widgets::{divider, icon_button, one_line, register, section_header, text_button};
 use crate::{HoverPreview, LightcraftApp};
@@ -75,10 +76,21 @@ fn family_filter_tip(key: &str) -> &'static str {
     }
 }
 
-fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui)) {
+fn ir_section(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    section: Section,
+    title: &str,
+    reveal: Option<Section>,
+    body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui),
+) {
+    let id = section.edit_id();
     let open = app.ui.section_open(id);
     let (resp, _) = section_header(ui, id, title, open, None);
     let resp = resp.on_hover_text(crate::i18n::tr(ir_section_tip(id)));
+    if reveal == Some(section) {
+        resp.scroll_to_me(Some(egui::Align::TOP));
+    }
     if resp.clicked() {
         let solo = ui.input(|i| i.modifiers.alt);
         if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
@@ -87,6 +99,11 @@ fn ir_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str,
     }
     super::edit::solo_context_menu(app, ui, &resp, id, title);
     if open {
+        if app.ui.ir_keyword_navigation.section == Some(section) {
+            let label = crate::i18n::tr_format!("Opened {section} from keywords", section = crate::i18n::tr(title));
+            let response = ui.label(egui::RichText::new(label).color(Tokens::get(ui.ctx()).text_dim));
+            crate::widgets::announce_live(&response);
+        }
         ui.push_id(("irSection", id), |ui| body(app, ui));
     }
     divider(ui);
@@ -482,11 +499,20 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
 
 /// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
-    ir_section(app, ui, "monoDebayer", "MONO / DEBAYER", |app, ui| super::debayer::section_body(app, ui, id));
-    ir_section(app, ui, "irFalseColor", "IR-FALSE-COLOR", |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
-    ir_section(app, ui, "irMono", "IR-MONO", |app, ui| mono_section(app, ui, d));
-    ir_section(app, ui, "irAerochrome", "AEROCHROME", |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
-    ir_section(app, ui, "irSuperBlue", "IR-SUPERBLUE", |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
+    let updated = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) && follow_photo(app, id);
+    if app.ui.ir_keyword_navigation.conflict() {
+        let response = ui.label(crate::i18n::tr("Keywords match multiple IR sections. Open a section below."));
+        if updated {
+            response.scroll_to_me(Some(egui::Align::TOP));
+        }
+        crate::widgets::announce_live(&response);
+    }
+    let reveal = if updated { app.ui.ir_keyword_navigation.section } else { None };
+    ir_section(app, ui, Section::Debayer, "MONO / DEBAYER", reveal, |app, ui| super::debayer::section_body(app, ui, id));
+    ir_section(app, ui, Section::FalseColor, "IR-FALSE-COLOR", reveal, |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, Section::Mono, "IR-MONO", reveal, |app, ui| mono_section(app, ui, d));
+    ir_section(app, ui, Section::Aerochrome, "AEROCHROME", reveal, |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
+    ir_section(app, ui, Section::SuperBlue, "IR-SUPERBLUE", reveal, |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
 }
 
 #[cfg(test)]
@@ -503,6 +529,73 @@ mod tests {
 
     const T: Duration = Duration::from_secs(20);
     const SETTLE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn ir_keywords_follow_the_active_photo_and_respect_manual_sections() {
+        let mut session = Session::new();
+        let mut ids = Vec::new();
+        for (name, keywords) in [
+            ("Chrome", &["IR_Chrome"][..]),
+            ("Swap", &["colour-swap"][..]),
+            ("Both", &["aerochrome", "ir_mono"][..]),
+            ("Ordinary", &["not-irchrome"][..]),
+        ] {
+            let id = session.catalog.alloc_photo_id();
+            let mut photo = Photo::new(id, Source::Demo { scene: 0 }, name, "JPEG", 600, 400, "2026-11-27");
+            photo.meta.keywords = keywords.iter().map(|keyword| keyword.to_string()).collect();
+            session.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+            ids.push(id);
+        }
+        let mut app = LightcraftApp::new(session, Services { png: None, ..Default::default() });
+        app.ui.right = RightPanel::Keywords;
+        app.ui.histogram = false;
+        app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+        app.run("develop.set", json!({"values": {"light.exposure": 0.5}})).unwrap();
+        let before = app.session.develop_of(ids[0]).unwrap();
+        let commits = app.session.commits();
+        let mut h = Headless::new(app, [1200.0, 1000.0], 1.0);
+        h.step();
+
+        h.app.run("panel.edit", json!({})).unwrap();
+        h.step();
+        assert!(h.app.ui.section_open("irAerochrome"));
+        assert!(h.app.ui.section_open("light"));
+        h.app.run("section.irAerochrome", json!({})).unwrap();
+        h.step();
+        assert!(!h.app.ui.section_open("irAerochrome"), "a manual close lasts on this photo");
+        h.app.run("panel.keywords", json!({})).unwrap();
+        h.app.run("section.light", json!({"solo": true})).unwrap();
+        h.step();
+        assert!(h.app.ui.section_open("light"));
+        assert!(!h.app.ui.section_open("irAerochrome"), "a shortcut to an explicit section takes precedence");
+
+        h.app.run("library.select", json!({"ids": [ids[1]]})).unwrap();
+        h.step();
+        assert!(h.app.ui.section_open("irFalseColor"));
+        assert!(!h.app.ui.section_open("irAerochrome"));
+
+        h.app.run("library.select", json!({"ids": [ids[2]]})).unwrap();
+        h.step();
+        assert!(h.app.ui.ir_keyword_navigation.conflict());
+        assert!(!h.app.ui.section_open("irFalseColor"));
+        assert!(!h.app.ui.section_open("irMono"));
+
+        h.app.run("library.select", json!({"ids": [ids[3]]})).unwrap();
+        h.step();
+        assert!(!h.app.ui.ir_keyword_navigation.conflict());
+        assert!(!h.app.ui.section_open("irAerochrome"));
+        assert!(h.app.ui.section_open("light"));
+
+        h.app.run("view.irKeywordSections", json!({"rules": "not_irchrome=superblue"})).unwrap();
+        h.step();
+        assert!(h.app.ui.section_open("irSuperBlue"), "the user's alias takes effect on the active photo");
+        h.app.run("view.irKeywordSections", json!({"on": false})).unwrap();
+        h.step();
+        assert!(!h.app.ui.section_open("irSuperBlue"));
+        assert_eq!(h.app.session.commits(), commits);
+        assert_eq!(h.app.session.develop_of(ids[0]).unwrap(), before);
+        h.settle(SETTLE);
+    }
 
     fn minimal_dcp(name: &str, camera: &str) -> Vec<u8> {
         let mut cam = camera.as_bytes().to_vec();
