@@ -103,6 +103,7 @@ pub fn list_midi_ports() -> (Vec<String>, Vec<String>) {
 
 struct ActiveConnection {
     port_name: String,
+    out_port_name: String,
     _in_conn: MidiInputConnection<()>,
     out_conn: MidiOutputConnection,
 }
@@ -131,9 +132,18 @@ fn try_connect(event_tx: &Sender<MidiEvent>, wake: &Arc<dyn Fn() + Send + Sync>)
 
     let midi_out = MidiOutput::new("LightCraft IR X-Touch Out").ok()?;
     let out_ports = midi_out.ports();
-    let out_port = out_ports.iter().find(|p| midi_out.port_name(p).ok().is_some_and(|n| is_xtouch_mini_port(&n)))?.clone();
+    let (out_port, out_port_name) = out_ports.iter().find_map(|p| {
+        let name = midi_out.port_name(p).ok()?;
+        is_xtouch_mini_port(&name).then_some((p.clone(), name))
+    })?;
 
-    let mut out_conn = midi_out.connect(&out_port, "lc-xtouch-out").ok()?;
+    let mut out_conn = match midi_out.connect(&out_port, "lc-xtouch-out") {
+        Ok(c) => c,
+        Err(e) => {
+            log::debug!("ir-controller: could not open MIDI output `{out_port_name}`: {e}");
+            return None;
+        }
+    };
     // Switch the X-Touch Mini into Mackie Control mode across all Global Channels (starting with Ch 11).
     for msg in mc_mode_broadcast_messages(true) {
         if let Err(e) = out_conn.send(&msg) {
@@ -147,34 +157,38 @@ fn try_connect(event_tx: &Sender<MidiEvent>, wake: &Arc<dyn Fn() + Send + Sync>)
     let wake_cb = Arc::clone(wake);
     let non_mc_streak = AtomicU8::new(0);
     let warned_standard = AtomicBool::new(false);
-    let in_conn = midi_in
-        .connect(
-            &in_port,
-            "lc-xtouch-in",
-            move |_ts, msg, ()| {
-                if let Some(ev) = decode_mc_message(msg) {
-                    non_mc_streak.store(0, Ordering::Relaxed);
-                    if tx_cb.send(MidiEvent::Input(ev)).is_ok() {
+    let in_conn = match midi_in.connect(
+        &in_port,
+        "lc-xtouch-in",
+        move |_ts, msg, ()| {
+            if let Some(ev) = decode_mc_message(msg) {
+                non_mc_streak.store(0, Ordering::Relaxed);
+                if tx_cb.send(MidiEvent::Input(ev)).is_ok() {
+                    wake_cb();
+                }
+            } else if msg.first().is_some_and(|&s| (0x80..0xF0).contains(&s)) {
+                let count = non_mc_streak.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                if count >= 3 && !warned_standard.swap(true, Ordering::Relaxed) {
+                    log::warn!(
+                        "ir-controller: received non-MC MIDI message {msg:02X?}; unit may be in Standard mode (hold MC while reconnecting USB)"
+                    );
+                    if tx_cb.send(MidiEvent::StandardModeDetected).is_ok() {
                         wake_cb();
                     }
-                } else if msg.first().is_some_and(|&s| (0x80..0xF0).contains(&s)) {
-                    let count = non_mc_streak.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                    if count >= 3 && !warned_standard.swap(true, Ordering::Relaxed) {
-                        log::warn!(
-                            "ir-controller: received non-MC MIDI message {msg:02X?}; unit may be in Standard mode (hold MC while reconnecting USB)"
-                        );
-                        if tx_cb.send(MidiEvent::StandardModeDetected).is_ok() {
-                            wake_cb();
-                        }
-                    }
                 }
-            },
-            (),
-        )
-        .ok()?;
+            }
+        },
+        (),
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            log::debug!("ir-controller: could not open MIDI input `{port_name}`: {e}");
+            return None;
+        }
+    };
 
-    log::info!("ir-controller: connected to `{port_name}` (MC mode enabled)");
-    Some(ActiveConnection { port_name, _in_conn: in_conn, out_conn })
+    log::info!("ir-controller: connected to in=`{port_name}` out=`{out_port_name}` (MC mode enabled)");
+    Some(ActiveConnection { port_name, out_port_name, _in_conn: in_conn, out_conn })
 }
 
 fn port_still_present(target_name: &str) -> bool {
@@ -214,7 +228,7 @@ fn worker_loop(event_tx: Sender<MidiEvent>, cmd_rx: Receiver<WorkerCommand>, sto
         if last_scan.elapsed() >= SCAN_INTERVAL {
             last_scan = Instant::now();
             if let Some(conn) = active.as_ref() {
-                if !port_still_present(&conn.port_name) {
+                if !port_still_present(&conn.out_port_name) {
                     log::info!("ir-controller: `{}` disconnected", conn.port_name);
                     active = None;
                     led_cache.invalidate();
