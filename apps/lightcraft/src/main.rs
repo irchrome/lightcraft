@@ -38,6 +38,8 @@ mod dialog_filter;
 mod editors;
 mod hdr_display;
 mod ir_controller;
+#[cfg(any(target_os = "macos", windows))]
+mod ir_controller_ops;
 mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
