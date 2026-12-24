@@ -5333,3 +5333,81 @@ fn ui_set_keeps_an_open_component_rename() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(h.app.ui.renaming_component, Some((1, 0, "Sk".into())));
 }
+
+/// U1–U3: IR Channel Mix panel group: keyboard navigation, Escape cancel with focus return,
+/// hover preview without committing, single-undo slider drag, and Reset preserving other adjustments.
+#[test]
+fn u1_u2_u3_mask_ir_mix_ui_keyboard_preview_and_reset() {
+    use lightcraft_develop::MaskIrMix;
+    let mut h = detail("panel.masking");
+    assert_eq!(h.request("ui.resize", json!({"width": 1200, "height": 1600}), T)["ok"], true);
+    exec(&mut h, "mask.add", json!({"kind": "radial"}));
+    exec(&mut h, "mask.adjust", json!({"values": {"exposure": 0.75}}));
+    h.settle(T);
+
+    // Header and dropdown are visible; default is Inherit.
+    assert!(h.app.widgets.iter().any(|(w, _)| w == "section:maskIrMix"), "IR Channel Mix disclosure present");
+    assert!(h.app.widgets.iter().any(|(w, _)| w == "dropdown:maskIrMix"), "IR Channel Mix dropdown present");
+    let pid = h.app.session.active().unwrap();
+    let adjust = |h: &Headless| h.app.session.develop_of(pid).unwrap().masks[0].adjust;
+    assert_eq!(adjust(&h).ir_mix, MaskIrMix::Inherit);
+    let hist_before = h.app.session.catalog.photo(pid).unwrap().history.len();
+
+    // U1: Open dropdown, move down twice (Inherit -> Base -> SwapRB), verify hover_preview, then Escape cancels without history.
+    let r = h.request("ui.clickWidget", json!({"id": "dropdown:maskIrMix"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(h.app.widgets.iter().any(|(w, _)| w == "maskIrMixOpt:swapRB"), "dropdown options rendered");
+
+    for _ in 0..2 {
+        assert_eq!(h.request("ui.key", json!({"key": "ArrowDown"}), T)["ok"], true);
+        h.step();
+    }
+    // U2: Keyboard focus on Base previews Base without changing committed state.
+    let prev = h.app.hover_preview.as_ref().expect("hover_preview active for focused Base");
+    assert_eq!(prev.settings.masks[0].adjust.ir_mix, MaskIrMix::Base);
+    assert_eq!(adjust(&h).ir_mix, MaskIrMix::Inherit, "committed state unchanged during preview");
+
+    // Move down once more to SwapRB: preview updates immediately to SwapRB (no stale Base).
+    assert_eq!(h.request("ui.key", json!({"key": "ArrowDown"}), T)["ok"], true);
+    h.step();
+    assert_eq!(h.app.hover_preview.as_ref().expect("preview SwapRB").settings.masks[0].adjust.ir_mix, MaskIrMix::SwapRB);
+
+    // Escape closes dropdown, clears preview, writes no history.
+    assert_eq!(h.request("ui.key", json!({"key": "Escape"}), T)["ok"], true);
+    h.step();
+    h.step();
+    assert!(h.app.hover_preview.is_none(), "preview cleared after Escape");
+    assert_eq!(adjust(&h).ir_mix, MaskIrMix::Inherit, "Escape did not commit");
+    assert_eq!(h.app.session.catalog.photo(pid).unwrap().history.len(), hist_before, "Escape wrote no history");
+
+    // Open again and click SwapRG to confirm.
+    let r = h.request("ui.clickWidget", json!({"id": "dropdown:maskIrMix"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    let r = h.request("ui.clickWidget", json!({"id": "maskIrMixOpt:swapRG"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(T);
+    assert_eq!(adjust(&h).ir_mix, MaskIrMix::SwapRG);
+    assert_eq!(h.app.session.catalog.photo(pid).unwrap().history.len(), hist_before + 1, "one history step for selection");
+
+    // U3: Toggle Preserve Luminance, adjust Strength, then Reset -> only IR group resets, Exposure stays 0.75.
+    let r = h.request("ui.clickWidget", json!({"id": "maskIrPreserveLuminance"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(T);
+    assert!(adjust(&h).ir_preserve_luminance);
+
+    let r = h.request("ui.clickWidget", json!({"id": "slider:ir_strength", "fx": 0.5}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(T);
+    assert!(adjust(&h).ir_strength < 90.0, "strength moved: {}", adjust(&h).ir_strength);
+
+    let r = h.request("ui.clickWidget", json!({"id": "button:maskIrMixReset"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(T);
+    let after = adjust(&h);
+    assert_eq!(after.ir_mix, MaskIrMix::Inherit);
+    assert_eq!(after.ir_strength, 100.0);
+    assert!(!after.ir_preserve_luminance);
+    assert_eq!(after.exposure, 0.75, "Reset left Exposure untouched");
+}

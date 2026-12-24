@@ -3127,3 +3127,127 @@ fn highlight_clip_wb_matches_cpu() {
         assert!(mean < 0.01 && max <= 1, "highlight_clip wb step {step}: mean {mean:.4}, max {max}");
     }
 }
+
+/// CPU <-> GPU parity for per-mask local IR channel mixes: overlapping partial-alpha masks,
+/// calibration, local colour adjustments, luminance preservation, both mask upload paths (fresh
+/// and cached StageCache after switching `ir_mix`), zero-effect, no-global-IR, windowed render,
+/// and deep export.
+#[test]
+fn mask_ir_channel_mix_matches_cpu_and_cache() {
+    use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskIrMix, MaskOp, MaskShape};
+    if !gpu() {
+        return;
+    }
+    let src = scene(3, 192, 128);
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(192, 128);
+    let cache = StageCache::default();
+
+    let verify = |label: &str, s: &DevelopSettings, r: &RenderRequest, c: Option<&StageCache>| {
+        let cpu = render(&src, &info, s, r).image;
+        let gpu = lightcraft_gpu::try_render(&src, &info, s, r, c).expect("GPU render without CPU fallback").image;
+        let (mean, max, _) = diff(&cpu, &gpu);
+        eprintln!("  [{label}] mean={mean:.4} LSB, max={max} LSB");
+        assert!(mean < MEAN_LSB && max <= MAX_LSB, "{label}: mean {mean:.3}, max {max}");
+    };
+
+    // 1. Overlapping partial-alpha masks with calibration, local Hue/Sat, and luminance preservation over global SwapRB.
+    let mut s = DevelopSettings::default();
+    lightcraft_pipeline::ir_swap::choose_ir_mix(&mut s, lightcraft_pipeline::ir_swap::IrMix::SwapRB).unwrap();
+    s.calibration.red_hue = 12.0;
+    s.calibration.blue_sat = 18.0;
+    s.calibration.shadows_tint = 15.0;
+    s.masks.push(Mask {
+        id: 1,
+        name: "Top".into(),
+        visible: true,
+        invert: false,
+        refine: 0.0,
+        on_photo: true,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.2, 0.5), end: Point::new(0.7, 0.5) },
+        }],
+        adjust: LocalAdjustments {
+            ir_mix: MaskIrMix::SwapRG,
+            ir_strength: 80.0,
+            ir_preserve_luminance: true,
+            hue: 10.0,
+            saturation: 15.0,
+            ..Default::default()
+        },
+    });
+    s.masks.push(Mask {
+        id: 2,
+        name: "Bottom".into(),
+        visible: true,
+        invert: false,
+        refine: 0.0,
+        on_photo: true,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.35, ry: 0.35, angle: 0.0, feather: 50.0, invert: false },
+        }],
+        adjust: LocalAdjustments { ir_mix: MaskIrMix::RotateRGB, ir_strength: 100.0, ..Default::default() },
+    });
+
+    // Fresh mask evaluation path (populates cache).
+    verify("overlap fresh", &s, &req, Some(&cache));
+    // Cached mask path: switch ir_mix variant without changing geometry.
+    s.masks[0].adjust.ir_mix = MaskIrMix::Base;
+    s.masks[0].adjust.ir_preserve_luminance = false;
+    verify("overlap cached switch to base", &s, &req, Some(&cache));
+    s.masks[0].adjust.ir_mix = MaskIrMix::RotateRBG;
+    verify("overlap cached switch to rotateRBG", &s, &req, Some(&cache));
+
+    // Windowed render parity.
+    let win_req = RenderRequest { window: Some(lightcraft_pipeline::PixelWindow { x: 32, y: 24, w: 96, h: 64 }), ..req };
+    verify("windowed overlap", &s, &win_req, None);
+
+    // Zero-effect (inherit + zero strength) parity.
+    let mut zero = s.clone();
+    zero.masks[0].adjust.ir_mix = MaskIrMix::Inherit;
+    zero.masks[1].adjust.ir_strength = 0.0;
+    verify("zero effect", &zero, &req, None);
+
+    // No global IR (smoothly blended local gamut compression on both stages, background untouched).
+    let mut no_global = DevelopSettings::default();
+    no_global.masks.push(s.masks[0].clone());
+    verify("no global IR", &no_global, &req, None);
+
+    // Deep export parity: CPU 16-bit sRGB matches 8-bit sRGB within 1 LSB, and GPU F32Hdr matches CPU F32Hdr.
+    let u16_req = RenderRequest { depth: lightcraft_pipeline::OutputDepth::U16, ..req };
+    let u8_ref = render(&src, &info, &s, &req).image;
+    let u16_deep = render(&src, &info, &s, &u16_req).deep.expect("CPU U16 deep");
+    if let lightcraft_pipeline::DeepSamples::U16(samples) = &u16_deep.samples {
+        let mut max_lsb = 0u8;
+        for (px, chunk) in u8_ref.data.iter().zip(samples.chunks_exact(3)) {
+            for c in 0..3 {
+                let q8 = ((u32::from(chunk[c]) * 255 + 32767) / 65535) as u8;
+                max_lsb = max_lsb.max(px[c].abs_diff(q8));
+            }
+        }
+        eprintln!("  [deep U16 vs U8] max={max_lsb} LSB");
+        assert!(max_lsb <= 2, "deep U16 vs U8 max diff {max_lsb}");
+    } else {
+        panic!("expected U16 deep samples");
+    }
+
+    let mut hdr_s = s.clone();
+    hdr_s.hdr.enabled = true;
+    let hdr_req = RenderRequest { depth: lightcraft_pipeline::OutputDepth::F32Hdr, ..req };
+    let cpu_hdr = render(&src, &info, &hdr_s, &hdr_req).deep.expect("CPU F32Hdr");
+    let gpu_hdr = lightcraft_gpu::try_render(&src, &info, &hdr_s, &hdr_req, None).expect("GPU F32Hdr").deep.expect("GPU F32Hdr deep");
+    if let (lightcraft_pipeline::DeepSamples::F32(a), lightcraft_pipeline::DeepSamples::F32(b)) = (&cpu_hdr.samples, &gpu_hdr.samples) {
+        let max_steps = a.iter().zip(b).map(|(x, y)| (x - y).abs() * 255.0).fold(0.0f32, f32::max);
+        let mean_steps = a.iter().zip(b).map(|(x, y)| (x - y).abs() * 255.0).sum::<f32>() / a.len() as f32;
+        eprintln!("  [deep F32Hdr] mean={mean_steps:.4} steps, max={max_steps:.4} steps");
+        assert!(f64::from(mean_steps) < HDR_MEAN_STEPS && f64::from(max_steps) <= HDR_MAX_STEPS, "F32Hdr mean {mean_steps}, max {max_steps}");
+    } else {
+        panic!("expected F32 deep samples");
+    }
+}

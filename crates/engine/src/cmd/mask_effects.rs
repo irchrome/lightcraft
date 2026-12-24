@@ -36,6 +36,7 @@ pub const FIELDS: &[&str] = &[
     "lens_blur",
     "color_hue",
     "color_sat",
+    "ir_mix",
 ];
 
 /// Brush settings an effect can carry (Lightroom keeps these per brush, not in presets).
@@ -114,14 +115,20 @@ impl Default for MaskEffect {
     }
 }
 
-/// Field `k` of `a` (0 for an unknown name).
+/// Field `k` of `a` (0 for an unknown or non-numeric name such as `ir_mix`).
 pub fn get(a: &LocalAdjustments, k: &str) -> f64 {
+    if k == "ir_mix" {
+        return 0.0;
+    }
     serde_json::to_value(a).ok().and_then(|v| v.get(k).and_then(Value::as_f64)).unwrap_or(0.0)
 }
 
-/// `a` with field `k` set to `v` (unchanged for an unknown name). A [`FIELDS`] slider counts as
-/// known also while its JSON leaves it out at 0 (`lens_blur`).
+/// `a` with field `k` set to `v` (unchanged for an unknown or non-numeric name such as `ir_mix`).
+/// A [`FIELDS`] slider counts as known also while its JSON leaves it out at 0 (`lens_blur`).
 pub fn set(a: &LocalAdjustments, k: &str, v: f64) -> LocalAdjustments {
+    if k == "ir_mix" {
+        return *a;
+    }
     let Ok(Value::Object(mut o)) = serde_json::to_value(a) else { return *a };
     if !(o.contains_key(k) || FIELDS.contains(&k)) || !v.is_finite() {
         return *a;
@@ -130,13 +137,23 @@ pub fn set(a: &LocalAdjustments, k: &str, v: f64) -> LocalAdjustments {
     serde_json::from_value(Value::Object(o)).unwrap_or(*a)
 }
 
-/// The sliders of `a` away from 0 (the colour's hue only with its saturation).
+/// The sliders of `a` away from 0 (the colour's hue only with its saturation; the IR channel mix
+/// group as a single `"ir_mix"` entry when not at default).
 pub fn changed_fields(a: &LocalAdjustments) -> Vec<String> {
-    let mut out: Vec<String> = FIELDS.iter().filter(|k| get(a, k).abs() > 1e-9 && **k != "color_hue").map(|k| k.to_string()).collect();
+    let mut out: Vec<String> =
+        FIELDS.iter().filter(|k| **k != "color_hue" && **k != "ir_mix" && get(a, k).abs() > 1e-9).map(|k| k.to_string()).collect();
     if a.color_sat.abs() > 1e-9 {
         out.push("color_hue".into());
     }
+    if !a.ir_mix.is_inherit() || (a.ir_strength - 100.0).abs() > 1e-9 || a.ir_preserve_luminance {
+        out.push("ir_mix".into());
+    }
     out
+}
+
+fn same_ir_mix_group(a: &LocalAdjustments, b: &LocalAdjustments) -> bool {
+    a.ir_mix == b.ir_mix
+        && (a.ir_mix.is_inherit() || ((a.ir_strength - b.ir_strength).abs() < 1e-6 && a.ir_preserve_luminance == b.ir_preserve_luminance))
 }
 
 impl MaskEffect {
@@ -149,7 +166,16 @@ impl MaskEffect {
         let mut out = if self.fields.is_empty() {
             LocalAdjustments { amount: a.amount, ..self.adjust }
         } else {
-            self.field_list().iter().fold(*a, |acc, k| set(&acc, k, get(&self.adjust, k)))
+            self.field_list().iter().fold(*a, |mut acc, k| {
+                if *k == "ir_mix" {
+                    acc.ir_mix = self.adjust.ir_mix;
+                    acc.ir_strength = self.adjust.ir_strength;
+                    acc.ir_preserve_luminance = self.adjust.ir_preserve_luminance;
+                    acc
+                } else {
+                    set(&acc, k, get(&self.adjust, k))
+                }
+            })
         };
         if self.with_amount {
             out.amount = self.adjust.amount;
@@ -162,8 +188,9 @@ impl MaskEffect {
         let fields = self.field_list();
         let colorless = |x: &LocalAdjustments| x.color_sat.abs() < 1e-9;
         let same = |k: &str| (get(&self.adjust, k) - get(a, k)).abs() < 1e-6;
-        fields.iter().all(|k| *k == "color_hue" && colorless(&self.adjust) && colorless(a) || same(k))
-            && (!self.with_amount || (self.adjust.amount - a.amount).abs() < 1e-6)
+        fields.iter().all(|k| {
+            if *k == "ir_mix" { same_ir_mix_group(&self.adjust, a) } else { *k == "color_hue" && colorless(&self.adjust) && colorless(a) || same(k) }
+        }) && (!self.with_amount || (self.adjust.amount - a.amount).abs() < 1e-6)
     }
     /// Does the effect set nothing (all its sliders at 0, nothing kept from an import)?
     pub fn is_empty(&self) -> bool {
@@ -175,6 +202,10 @@ impl MaskEffect {
         self.group = self.group.trim().to_string();
         let amount = if self.with_amount { self.adjust.amount } else { 100.0 };
         self.adjust = super::masks::clamp_local(LocalAdjustments { amount, ..self.adjust });
+        if self.adjust.ir_mix.is_inherit() {
+            self.adjust.ir_strength = 100.0;
+            self.adjust.ir_preserve_luminance = false;
+        }
         self.fields.retain(|f| FIELDS.contains(&f.as_str()));
         if self.fields.iter().any(|f| f == "color_sat") && !self.fields.iter().any(|f| f == "color_hue") {
             self.fields.push("color_hue".into());

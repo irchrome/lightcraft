@@ -629,10 +629,11 @@ fn mask_action(ui: &mut egui::Ui, id: &str, icon: Icon, size: egui::Vec2, active
     response
 }
 
-/// The selected mask's adjustments: Effect, Amount, the groups of sliders and Lens Blur.
+/// The selected mask's adjustments: Effect, IR Channel Mix, Amount, the groups of sliders and Lens Blur.
 fn adjustments(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, m: &lightcraft_develop::Mask) {
     divider(ui);
     super::mask_effects::effect_row(app, ui, m);
+    ir_mix_block(app, ui, id, m);
     let amt = ControlSpec {
         id: "amount",
         label: "Amount",
@@ -967,6 +968,215 @@ mod mask_local_track {
             cx.response.clone()
         }
     }
+}
+
+/// The mask's IR Channel Mix group (`section:maskIrMix`), placed right after the Effect row:
+/// compact disclosure header showing the active mix even when collapsed, dropdown with hover and
+/// keyboard-focus preview, Strength slider (0..100%), Preserve Luminance checkbox, and Reset.
+fn ir_mix_block(app: &mut LightcraftApp, ui: &mut egui::Ui, photo_id: PhotoId, m: &lightcraft_develop::Mask) {
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::Bind;
+    use craft::ui::contract::overlay::{Trigger, opened_from};
+    use lightcraft_develop::MaskIrMix;
+
+    let a = &m.adjust;
+    let t = Tokens::get(ui.ctx());
+    let open = !app.ui.section_folded("maskIrMix");
+    let active_label = crate::i18n::tr(a.ir_mix.label());
+    let order = crate::i18n::tr(a.ir_mix.output_order());
+    let header_title = crate::i18n::tr("IR Channel Mix");
+
+    // Compact disclosure row that always displays the active variant when collapsed.
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        let row_w = ui.available_width().max(40.0);
+        let (_, r) = ui.allocate_space(vec2(row_w, 24.0));
+        let header_name = format!("{header_title}: {active_label} ({order})");
+        let resp = Hit::new("section:maskIrMix", header_name.clone()).fill(Fill::on_hover(t.hover, 4.0)).show_at(ui, r);
+        crate::widgets::announce_disclosure(&resp.response, true, open, header_name);
+        let arrow = if open { "▾" } else { "▸" };
+        ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, arrow, t.font(11.0), t.text_dim);
+        let title_g = one_line(ui.painter(), header_title, t.semibold(12.0), t.text_label, (row_w * 0.55).max(40.0));
+        ui.painter().galley(pos2(r.left() + 16.0, r.center().y - title_g.size().y / 2.0), title_g, t.text_label);
+        let badge_c = if a.ir_mix.is_inherit() { t.text_dim } else { t.text };
+        let badge_max = (row_w * 0.42).max(24.0);
+        let badge_g = one_line(ui.painter(), active_label, t.font(11.5), badge_c, badge_max);
+        let badge_pos = pos2(r.right() - badge_g.size().x - 4.0, r.center().y - badge_g.size().y / 2.0);
+        ui.painter().galley(badge_pos, badge_g, badge_c);
+        if resp.clicked() && !measuring(ui) {
+            app.ui.toggle_folded("maskIrMix");
+        }
+    });
+
+    // Live-region announcement whenever the committed local IR mix changes away from focus.
+    let announce_id = egui::Id::unique(("mask-ir-mix-last", photo_id, m.id));
+    let prev_announced: Option<(MaskIrMix, u32, bool)> = ui.data(|d| d.get_temp(announce_id));
+    let cur_state = (a.ir_mix, a.ir_strength.round() as u32, a.ir_preserve_luminance);
+    if !measuring(ui) {
+        if prev_announced.is_some() && prev_announced != Some(cur_state) {
+            let live_resp = ui.interact(Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO), announce_id.with("live"), Sense::hover());
+            live_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{header_title}: {active_label} ({order}), {}%", cur_state.1))
+            });
+            crate::widgets::announce_live(&live_resp);
+        }
+        ui.data_mut(|d| d.insert_temp(announce_id, cur_state));
+    }
+
+    if !open {
+        return;
+    }
+
+    let tip_for = |mode: MaskIrMix| -> String {
+        let desc = match mode {
+            MaskIrMix::Inherit => crate::i18n::tr("No local replacement; lower masks and global channel mix remain visible"),
+            MaskIrMix::Base => crate::i18n::tr("Return to the pre-IR base mixer, keeping white balance and manual Channel Mixer edits"),
+            MaskIrMix::SwapRB => crate::i18n::tr("Swap Red and Blue between sRGB primaries"),
+            MaskIrMix::SwapRG => crate::i18n::tr("Swap Red and Green between sRGB primaries"),
+            MaskIrMix::SwapGB => crate::i18n::tr("Swap Green and Blue between sRGB primaries"),
+            MaskIrMix::RotateRGB => crate::i18n::tr("Cycle R → G → B → R between sRGB primaries"),
+            MaskIrMix::RotateRBG => crate::i18n::tr("Cycle R → B → G → R between sRGB primaries"),
+        };
+        format!("{desc} ({})", crate::i18n::tr(mode.output_order()))
+    };
+
+    let apply_mix = |app: &mut LightcraftApp, ctx: &egui::Context, mode: MaskIrMix| {
+        if mode == a.ir_mix {
+            return;
+        }
+        match app.run("mask.adjust", json!({"id": m.id, "values": {"ir_mix": mode.id()}})) {
+            Ok(r) => {
+                let darker = r["darker"].as_f64().unwrap_or(0.0);
+                if darker >= 0.05 {
+                    app.toast(ctx, crate::i18n::tr_format!("Darker by {ev:.1} EV to fit the mix in range: raise Exposure if needed", ev = darker));
+                }
+            }
+            Err(e) => app.toast_error(ctx, e),
+        }
+    };
+
+    // Dropdown row + Reset button (uses the SDK Menu/MenuItem for arrow navigation, Escape focus return & AccessKit).
+    let mut chosen_mode: Option<MaskIrMix> = None;
+    let mut preview_mode: Option<MaskIrMix> = None;
+    let mut reset_clicked = false;
+    let can_reset = !a.ir_mix.is_inherit() || (a.ir_strength - 100.0).abs() > 1e-6 || a.ir_preserve_luminance;
+
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let drop_max = (ui.available_width() - 62.0).max(80.0);
+            let drop_r = crate::widgets::dropdown_within(ui, "maskIrMix", active_label, t.font(12.0), t.text, drop_max);
+            let opener = drop_r.response.on_hover_text(tip_for(a.ir_mix));
+            if !measuring(ui) {
+                let mut rows = Vec::new();
+                Menu::new(header_title.to_owned()).id_salt(("mask-ir-mix-menu", photo_id, m.id)).values().opened_by(&opener, Trigger::Click).show(
+                    ui,
+                    |ui, _| {
+                        for mode in MaskIrMix::ALL {
+                            let selected = mode == a.ir_mix;
+                            let label = crate::i18n::tr(mode.label());
+                            let ord = crate::i18n::tr(mode.output_order());
+                            let item_text = format!("{label} ({ord})");
+                            let mut row = MenuItem::new(item_text.replace('&', "&&"))
+                                .id_salt(("mask-ir-mix-item", photo_id, m.id, mode.id()))
+                                .entry_checked(selected)
+                                .tooltip(tip_for(mode));
+                            if selected {
+                                row = row.default_stop();
+                            }
+                            let out = row.show(ui);
+                            if !measuring(ui) {
+                                rows.push((format!("maskIrMixOpt:{}", mode.id()), out.response.clone()));
+                                if out.response.hovered() || out.response.has_focus() {
+                                    preview_mode = Some(mode);
+                                }
+                                if out.ran {
+                                    chosen_mode = Some(mode);
+                                }
+                            }
+                        }
+                    },
+                );
+                let menu_is_open = opened_from(ui.ctx(), opener.id);
+                if menu_is_open {
+                    for (name, response) in &rows {
+                        crate::widgets::register_response(name.clone(), response.rect, response);
+                    }
+                } else {
+                    preview_mode = None;
+                }
+                ui.ctx().accesskit_node_builder(opener.id, |node| {
+                    node.set_role(egui::accesskit::Role::ComboBox);
+                    node.set_label(format!("{active_label} — {header_title}"));
+                    node.set_value(format!("{active_label} ({order})"));
+                    node.set_expanded(menu_is_open);
+                });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(can_reset, |ui| {
+                    if text_button(ui, "maskIrMixReset", crate::i18n::tr("Reset"), false)
+                        .on_hover_text(crate::i18n::tr("Reset IR Channel Mix to Inherit without changing other mask adjustments"))
+                        .clicked()
+                    {
+                        reset_clicked = true;
+                    }
+                });
+            });
+        });
+    });
+
+    if !measuring(ui) {
+        if reset_clicked {
+            let _ = app.run("mask.adjust", json!({"id": m.id, "values": {"ir_mix": "inherit"}}));
+        } else if let Some(mode) = chosen_mode {
+            apply_mix(app, ui.ctx(), mode);
+        } else if let Some(mode) = preview_mode
+            && mode != a.ir_mix
+            && let Some(d) = app.session.develop_of(photo_id)
+        {
+            let mut preview_d = (*d).clone();
+            if let Some(pm) = preview_d.masks.iter_mut().find(|pm| pm.id == m.id) {
+                pm.adjust.ir_mix = mode;
+                if mode.is_inherit() {
+                    pm.adjust.ir_strength = 100.0;
+                    pm.adjust.ir_preserve_luminance = false;
+                }
+                app.hover_preview =
+                    Some(crate::HoverPreview { label: format!("{header_title}: {}", crate::i18n::tr(mode.label())), settings: preview_d });
+            }
+        }
+    }
+
+    // Dependent controls: disabled while `inherit`.
+    let active_local = !a.ir_mix.is_inherit();
+    ui.add_enabled_ui(active_local, |ui| {
+        let strength_spec = ControlSpec {
+            id: "ir_strength",
+            label: "Strength",
+            section: Section::Light,
+            min: 0.0,
+            max: 100.0,
+            default: 100.0,
+            step: 1.0,
+            decimals: 0,
+            track: Track::Plain,
+        };
+        mask_local_scalar(app, ui, (photo_id, m.id), &strength_spec, a.ir_strength);
+
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+            let mut preserve = a.ir_preserve_luminance;
+            let shown = Checkbox::new(Bind::bound(&mut preserve))
+                .id_salt(("mask-ir-preserve-luma", photo_id, m.id))
+                .label(crate::i18n::tr("Preserve Luminance").to_owned())
+                .enabled(active_local)
+                .show(ui);
+            if !measuring(ui) {
+                crate::widgets::register_response("maskIrPreserveLuminance", shown.response.rect, &shown.response);
+            }
+            if !measuring(ui) && preserve != a.ir_preserve_luminance {
+                let _ = app.run("mask.adjust", json!({"id": m.id, "values": {"ir_preserve_luminance": preserve}}));
+            }
+        });
+    });
+    divider(ui);
 }
 
 /// The mask's Lens Blur block (`section:maskLensBlur`): a header that folds it and whose eye

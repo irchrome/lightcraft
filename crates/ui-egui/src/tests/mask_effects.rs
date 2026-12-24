@@ -53,8 +53,10 @@ fn setup() -> Headless {
     ] {
         exec(&mut h, "mask.adjust", json!({"values": values}));
         exec(&mut h, "mask.saveEffect", json!({"name": name, "group": group}));
-        let zero: serde_json::Map<String, serde_json::Value> =
-            lightcraft_engine::cmd::mask_effects::FIELDS.iter().map(|k| (k.to_string(), json!(0))).collect();
+        let zero: serde_json::Map<String, serde_json::Value> = lightcraft_engine::cmd::mask_effects::FIELDS
+            .iter()
+            .map(|k| (k.to_string(), if *k == "ir_mix" { json!("inherit") } else { json!(0) }))
+            .collect();
         exec(&mut h, "mask.adjust", json!({"values": zero}));
     }
     exec(&mut h, "mask.favoriteEffect", json!({"name": "21 Skin"}));

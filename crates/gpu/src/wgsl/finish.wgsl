@@ -714,6 +714,82 @@ fn ir_superblue_foliage(rgb: vec3<f32>) -> vec3<f32> {
     let l_out = max(l + w_blend * w_sat * pf(F_IR_SB_DL), 0.0);
     return oklab_inv(vec3<f32>(l_out, a_out, b_out));
 }
+
+// IR fork: `ir_swap::preserve_luminance_2020`.
+fn preserve_luminance_2020(g: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
+    let yg = lum2020(g);
+    let yt = lum2020(t);
+    if (!(yg > IR_LUMA_EPS) || !(yt > IR_LUMA_EPS)) {
+        return g;
+    }
+    let ratio = yg / yt;
+    if (!(ratio > 0.0) || !(ratio < 1e30)) {
+        return g;
+    }
+    let gain = min(ratio, IR_LUMA_MAX_GAIN);
+    let out = t * gain;
+    if (!(abs(out.x) < 1e30 && abs(out.y) < 1e30 && abs(out.z) < 1e30)) {
+        return g;
+    }
+    return out;
+}
+
+// IR fork: `finish::apply_mask_ir_mix`: returns `vec4(calibrated.rgb, local_ir_cov)`.
+fn apply_mask_ir_mix(x: vec3<f32>, i: u32, n: u32) -> vec4<f32> {
+    var g = x;
+    if (pu(F_CALIB) != 0u) {
+        g = mul3(mat_at(F_CALIB_M), x);
+    }
+    var result = g;
+    var cov = 0.0;
+    var touched = false;
+    let nm = pu(F_NMASK);
+    let base_off = pu(F_MASK_IR_OFF);
+    for (var rev = 0u; rev < nm; rev++) {
+        let m = nm - 1u - rev;
+        let o = base_off + m * MASK_IR_WORDS;
+        let strength = aux[o];
+        if (strength <= 0.0) {
+            continue;
+        }
+        let a = masks[m * n + i];
+        let w = clamp(a * strength, 0.0, 1.0);
+        if (w <= 0.0) {
+            continue;
+        }
+        touched = true;
+        let mat = array<vec3<f32>, 3>(
+            vec3<f32>(aux[o + 3u], aux[o + 4u], aux[o + 5u]),
+            vec3<f32>(aux[o + 6u], aux[o + 7u], aux[o + 8u]),
+            vec3<f32>(aux[o + 9u], aux[o + 10u], aux[o + 11u]),
+        );
+        var t = mul3(mat, x);
+        if (aux[o + 1u] > 0.5) {
+            t = preserve_luminance_2020(g, t);
+        }
+        result = result + (t - result) * w;
+        cov = cov + (aux[o + 2u] - cov) * w;
+    }
+    if (pu(F_CALIB) != 0u || touched) {
+        if (pu(F_IR_GAMUT) != 0u) {
+            result = ir_compress(result);
+        } else if (cov > 0.0) {
+            let comp = ir_compress(result);
+            result = result + (comp - result) * cov;
+        }
+        result = max(result, vec3<f32>(0.0));
+    }
+    let st = pf(F_SHADOW_TINT);
+    if (st != 0.0) {
+        let y0 = lum2020(result);
+        let sw = 1.0 - sstep(-5.0, -0.5, log2(max(y0, 1e-7) / 0.18));
+        result.y *= max(1.0 - SHADOW_TINT_K * st * sw, 0.0);
+        let y1 = max(lum2020(result), 1e-9);
+        result = result * y0 / y1;
+    }
+    return vec4<f32>(result, cov);
+}
+
 // `colorops::calibrate`: primaries matrix, then the shadows tint (luminance kept).
 fn calibrate(c0: vec3<f32>) -> vec3<f32> {
     var c = c0;
@@ -1190,8 +1266,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         c = c * exp2(delta);
     }
 
-    // --- calibration (scene linear, before the tone map)
-    if (pu(F_CALIB) != 0u || pf(F_SHADOW_TINT) != 0.0) {
+    // --- calibration & local IR channel mix (scene linear, before the tone map)
+    var local_ir_cov = 0.0;
+    if (pu(F_HAS_MASK_IR) != 0u) {
+        let mixed = apply_mask_ir_mix(c, i, n);
+        c = mixed.xyz;
+        local_ir_cov = mixed.w;
+    } else if (pu(F_CALIB) != 0u || pf(F_SHADOW_TINT) != 0.0) {
         c = calibrate(c);
     }
 
@@ -1318,6 +1399,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (pu(F_IR_GAMUT) != 0u) {
         r = ir_compress(r); // IR fork: soft, before the hard map below
+    } else if (local_ir_cov > 0.0) {
+        let comp = ir_compress(r);
+        r = r + (comp - r) * local_ir_cov;
     }
     let oy = vec3<f32>(pf(F_OUT_Y), pf(F_OUT_Y + 1u), pf(F_OUT_Y + 2u));
     let tg = gamut_scale(r, oy, peak);

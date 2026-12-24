@@ -319,6 +319,8 @@ impl ChromaBound {
 pub struct FinishParams {
     /// IR fork: soft gamut compression for infrared edits ([`crate::ir_gamut`]).
     pub ir_gamut: bool,
+    /// IR fork: per-mask local IR channel mixes ([`crate::ir_swap::prepare_mask_ir_mixes`]); empty when none differ from global.
+    pub mask_ir: Vec<crate::ir_swap::MaskIrMixEntry>,
     /// IR fork: native OkLab SuperBlue foliage recolouring ([`crate::ir_superblue`]).
     pub ir_sb_foliage: Option<crate::ir_superblue::SuperBlueFoliageParams>,
     /// A `.cube` LUT profile and its amount (0..2), applied to the display-encoded colour. Private:
@@ -471,8 +473,10 @@ impl FinishParams {
         // from V23; `base_tone` takes the camera curve exactly when the source is a raw with one
         let profile_rgb = s.process.process() >= Process::V23 && info.raw && info.camera_tone.is_some() && info.camera_tone_rgb;
         let rgb_tone = profile_rgb || crate::default_tone::for_source(s, info).is_some();
+        let mask_ir = crate::ir_swap::prepare_mask_ir_mixes(s, crate::masks::evaluated(&s.masks, frame, w, h));
         FinishParams {
             ir_gamut: crate::ir_gamut::active(s),                         // IR fork
+            mask_ir,                                                      // IR fork
             ir_sb_foliage: crate::ir_superblue::active_foliage_params(s), // IR fork
             peak,
             chroma_bound: (s.process.process() >= Process::V28 && !rgb_tone && tone.chroma_lut().iter().any(|&k| k != 1.0))
@@ -803,6 +807,7 @@ pub(crate) fn finish(p: &Prepared, plan: &crate::Plan<'_>, info: &SourceInfo, re
         && fp.mono.is_none()
         && !fp.ir_gamut
         && fp.ir_sb_foliage.is_none()
+        && fp.mask_ir.is_empty()
     {
         finish_sdr_rows(p, &fp)
     } else {
@@ -936,7 +941,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
         let local = if GLOBAL_ONLY { PixelLocalTerms { values: [0.0; MASK_SUMS], tint: None } } else { pixel_local_terms(p, &terms, i) };
         let l_sat = local.values[11];
         let l_hue = local.values[12];
-        let (c, base) = scene_for_tone(p, fp, i, raw, &local, highlight_curve.as_ref());
+        let (c, base, local_ir_cov) = scene_for_tone(p, fp, i, raw, &local, highlight_curve.as_ref());
 
         // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
         // Lightroom's chain (per channel, with its Highlights / Shadows)
@@ -1012,7 +1017,14 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             }
             None => mul3(to_out, d),
         };
-        r = crate::ir_gamut::output(r, fp.ir_gamut); // IR fork: soft, before the hard map below
+        r = if fp.ir_gamut {
+            crate::ir_gamut::compress(r) // IR fork: soft, before the hard map below
+        } else if local_ir_cov > 0.0 {
+            let comp = crate::ir_gamut::compress(r);
+            [r[0] + (comp[0] - r[0]) * local_ir_cov, r[1] + (comp[1] - r[1]) * local_ir_cov, r[2] + (comp[2] - r[2]) * local_ir_cov]
+        } else {
+            r
+        };
         let (mapped, t) = gamut_map_to(r, *out_luma, peak);
         if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
             warn = Some(crate::output::PROOF_DISPLAY_WARNING);
@@ -1221,7 +1233,7 @@ fn scene_for_tone(
     raw: [f32; 3],
     local: &PixelLocalTerms,
     range: Option<&crate::hs_range::HighlightCurve>,
-) -> ([f32; 3], f32) {
+) -> ([f32; 3], f32, f32) {
     let l_pre = p.log_l.data[i];
     let l0 = l_pre + fp.ev;
     let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, local);
@@ -1235,12 +1247,17 @@ fn scene_for_tone(
         c = c.map(|v| v * g);
     }
 
-    // --- calibration (scene linear, before the tone map)
-    if fp.calib.is_some() || fp.shadow_tint != 0.0 {
+    // --- calibration & local IR channel mix (scene linear, before the tone map)
+    let mut local_ir_cov = 0.0f32;
+    if !fp.mask_ir.is_empty() {
+        let (mixed, cov) = apply_mask_ir_mix(p, fp, i, c);
+        local_ir_cov = cov;
+        c = mixed;
+    } else if fp.calib.is_some() || fp.shadow_tint != 0.0 {
         c = crate::ir_gamut::calibrate(c, fp.calib.as_ref(), fp.shadow_tint, fp.ir_gamut); // IR fork
     }
 
-    (c, base)
+    (c, base, local_ir_cov)
 }
 
 /// Stage global SDR pixels together. This keeps the matrix and
@@ -1377,6 +1394,50 @@ fn global_tone_deltas(
 struct PixelLocalTerms {
     values: [f32; MASK_SUMS],
     tint: Option<([f32; 3], f32)>,
+}
+
+/// Apply per-mask local IR channel mixes bottom-to-top over `g = C·G·x`, then gamut compression,
+/// non-negative clamp and shadow tint. Returns `(calibrated_rgb, local_ir_cov)`.
+fn apply_mask_ir_mix(p: &Prepared, fp: &FinishParams, index: usize, x: [f32; 3]) -> ([f32; 3], f32) {
+    let g = match fp.calib {
+        Some(m) => mul3(&m, x),
+        None => x,
+    };
+    let mut result = g;
+    let mut cov = 0.0f32;
+    let mut touched = false;
+    let n = p.masks.len().min(fp.mask_ir.len());
+    for m_idx in (0..n).rev() {
+        let entry = &fp.mask_ir[m_idx];
+        if entry.strength <= 0.0 {
+            continue;
+        }
+        let alpha = p.masks[m_idx].alpha.data[index];
+        let w = (alpha * entry.strength).clamp(0.0, 1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        touched = true;
+        let mut t = mul3(&entry.matrix, x);
+        if entry.preserve_luma {
+            t = crate::ir_swap::preserve_luminance_2020(g, t);
+        }
+        result = [result[0] + (t[0] - result[0]) * w, result[1] + (t[1] - result[1]) * w, result[2] + (t[2] - result[2]) * w];
+        cov = cov + (entry.needs_gamut - cov) * w;
+    }
+    if fp.calib.is_some() || touched {
+        if fp.ir_gamut {
+            result = crate::ir_gamut::compress(result);
+        } else if cov > 0.0 {
+            let comp = crate::ir_gamut::compress(result);
+            result = [result[0] + (comp[0] - result[0]) * cov, result[1] + (comp[1] - result[1]) * cov, result[2] + (comp[2] - result[2]) * cov];
+        }
+        result = result.map(|v| v.max(0.0));
+    }
+    if fp.shadow_tint != 0.0 {
+        result = crate::colorops::calibrate(result, None, fp.shadow_tint);
+    }
+    (result, cov)
 }
 
 fn pixel_local_terms(p: &Prepared, terms: &[[f32; MASK_TERMS]], index: usize) -> PixelLocalTerms {

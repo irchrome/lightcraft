@@ -102,6 +102,9 @@ const FIELDS: &[(&str, usize)] = &[
     // IR fork: soft gamut compression for infrared edits (`lightcraft_pipeline::ir_gamut`): on, curve scale
     ("IR_GAMUT", 1),
     ("IR_GAMUT_S", 1),
+    // IR fork: per-mask local IR channel mixes (`lightcraft_pipeline::ir_swap::MaskIrMixEntry`): on, offset in `aux`
+    ("HAS_MASK_IR", 1),
+    ("MASK_IR_OFF", 1),
     // IR fork: native OkLab SuperBlue foliage recolouring (`lightcraft_pipeline::ir_superblue`):
     // on, target hue (rad), self-limiting sat boost, lightness offset
     ("IR_SB_FOL", 1),
@@ -374,6 +377,10 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     for m in masks {
         aux.extend_from_slice(m);
     }
+    let mask_ir_off = aux.len();
+    for entry in &fp.mask_ir {
+        aux.extend_from_slice(&entry.words());
+    }
     let light_off = aux.len();
     let light = fp.light.as_ref().map_or(&[][..], |l| &l.ops[..]);
     let light = &light[..light.len().min(2)];
@@ -509,9 +516,15 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
             },
         );
     }
+    if fp.ir_gamut || !fp.mask_ir.is_empty() {
+        p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
+    }
     if fp.ir_gamut {
         p.b("IR_GAMUT", true); // IR fork
-        p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
+    }
+    if !fp.mask_ir.is_empty() {
+        p.b("HAS_MASK_IR", true); // IR fork
+        p.u("MASK_IR_OFF", mask_ir_off as u32);
     }
     if let Some(sb) = fp.ir_sb_foliage {
         p.b("IR_SB_FOL", true); // IR fork

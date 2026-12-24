@@ -24,6 +24,7 @@ use super::masking::controls::{Fill, Hit, measuring};
 pub fn field_label(k: &str) -> &'static str {
     match k {
         "color_hue" | "color_sat" => "Color",
+        "ir_mix" => "IR Channel Mix",
         _ => super::masking::LOCAL.iter().find(|s| s.id == k).map_or("", |s| s.label),
     }
 }
@@ -40,11 +41,26 @@ pub fn summary(e: &MaskEffect) -> String {
         .iter()
         .filter(|k| fields.contains(&k.as_str()) && k.as_str() != "color_hue")
         .map(|k| {
-            let v = fx::get(&e.adjust, k);
-            match k.as_str() {
-                "exposure" => format!("{} {:+.2}", crate::i18n::tr(field_label(k)), v),
-                "color_sat" => format!("{} {:.0}°/{:.0}", crate::i18n::tr("Color"), e.adjust.color_hue, v),
-                _ => format!("{} {:+.0}", crate::i18n::tr(field_label(k)), v),
+            if k.as_str() == "ir_mix" {
+                let name = crate::i18n::tr(e.adjust.ir_mix.label());
+                if e.adjust.ir_mix.is_inherit() {
+                    format!("{} {}", crate::i18n::tr("IR Channel Mix"), name)
+                } else if (e.adjust.ir_strength - 100.0).abs() > 0.5 && e.adjust.ir_preserve_luminance {
+                    format!("{} {:.0}% · {}", name, e.adjust.ir_strength, crate::i18n::tr("Preserve Luminance"))
+                } else if (e.adjust.ir_strength - 100.0).abs() > 0.5 {
+                    format!("{} {:.0}%", name, e.adjust.ir_strength)
+                } else if e.adjust.ir_preserve_luminance {
+                    format!("{} · {}", name, crate::i18n::tr("Preserve Luminance"))
+                } else {
+                    name.to_string()
+                }
+            } else {
+                let v = fx::get(&e.adjust, k);
+                match k.as_str() {
+                    "exposure" => format!("{} {:+.2}", crate::i18n::tr(field_label(k)), v),
+                    "color_sat" => format!("{} {:.0}°/{:.0}", crate::i18n::tr("Color"), e.adjust.color_hue, v),
+                    _ => format!("{} {:+.0}", crate::i18n::tr(field_label(k)), v),
+                }
             }
         })
         .collect();
@@ -374,7 +390,8 @@ fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: &Mask, current: Option
     Divider::horizontal().show(ui);
     let mut close = false;
     if action(ui, "maskEffectMenu:reset", "Reset Sliders", true, true).clicked {
-        let zero: serde_json::Map<String, Value> = FIELDS.iter().map(|k| (k.to_string(), json!(0.0))).collect();
+        let zero: serde_json::Map<String, Value> =
+            FIELDS.iter().map(|k| (k.to_string(), if *k == "ir_mix" { json!("inherit") } else { json!(0.0) })).collect();
         let _ = app.run("mask.adjust", json!({"id": mask.id, "values": zero}));
         if let Some(tool) = fx::mask_tool(mask) {
             let _ = app.run("mask.toolEffect", json!({"tool": tool}));
