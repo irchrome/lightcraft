@@ -1,135 +1,38 @@
-//! Desktop host integration for hardware MIDI controllers (`lightcraft-ir-controller`).
+//! Desktop host integration for the Behringer X-Touch Mini v2 mode-centric architecture.
 //!
-//! Bridges the Behringer X-Touch Mini (MC mode) directly into [`LightcraftApp`]:
-//! - Drives every edit and view toggle through registered commands (`app.run`).
-//! - Coalesces rapid encoder ticks per frame and groups continuous turns into a single
-//!   Undo step via `develop.beginInteraction` / `develop.endInteraction`.
-//! - Syncs all 8 LED rings (using `ControlSpec::position`) and 18 button LEDs to the
-//!   active photo's live develop settings and UI toggle states.
-//! - Loads optional user overrides from `<settings_dir>/xtouch-mini.json`.
+//! - Bottom row (hardware icons): Undo, Redo, Prev, Next, Processing Mode cycle (hold + Top 1..5
+//!   = direct jump), Reject, Pick, WB Picker.
+//! - Right column: `Layer A` = Fine 0.25x, `Layer B` = View cycle (`Grid → Detail → Fullscreen`),
+//!   Fader = Smooth Zoom (`Fit → 50%..400%`).
+//! - Top row: `Top 1..7` select parameter groups inside the active mode (`Top 1` re-press toggles
+//!   Clipping; `Top 3` re-press cycles HSL Hue/Sat/Lum; `Top 4` re-press toggles Chrome Calibration/
+//!   Grading; `Top 7` = Masks); `Top 8` = Before/After Original.
 
 #[cfg(any(target_os = "macos", windows))]
 mod native {
     use std::time::{Duration, Instant};
 
     use lightcraft_engine::catalog::Flag;
-    use lightcraft_engine::develop::{DevelopSettings, LocalAdjustments, controls};
-    use lightcraft_engine::pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+    use lightcraft_engine::develop::controls;
+    use lightcraft_engine::develop::{DebayerMode, DevelopSettings, EqualizeMethod, MonoGamma, MonoToner};
+    use lightcraft_engine::pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome_base, active_chrome_look};
+    use lightcraft_engine::pipeline::ir_superblue::{SuperBlueBase, SuperBlueFoliage, active_superblue_look};
+    use lightcraft_engine::pipeline::ir_swap::active_hub_ir_mix;
     use lightcraft_ir_controller::midi::{MidiEvent, XTouchMidiHandle};
     use lightcraft_ir_controller::{
-        ButtonAction, ButtonId, ControllerProfile, FaderAction, LedState, RingStyle, XTouchEvent, XTouchLedFrame, ring_for_control,
+        ButtonId, ChromeSubGroup, EncoderBinding, EncoderSlot, FcFamily, HslChannel, LedState, MaskExtraKind, ProcessingMode, RingStyle, XTouchEvent,
+        XTouchLedFrame, group_for, ring_for_control,
     };
     use lightcraft_ui_egui::LightcraftApp;
-    use lightcraft_ui_egui::state::{BeforeAfter, RightPanel, ViewMode, Zoom};
+    use lightcraft_ui_egui::state::{BeforeAfter, RightPanel, ViewMode};
     use serde_json::json;
+
+    use crate::ir_controller_ops as ops;
 
     /// End an active knob-turn interaction after this much quiet time so it commits as one Undo step.
     const INTERACTION_IDLE: Duration = Duration::from_millis(600);
     /// Minimum normalized fader delta required to act (suppresses analog potentiometer jitter).
     const FADER_DEADBAND: f32 = 0.008;
-
-    /// Local mask adjustment binding used automatically on Banks 1–2 while the Masking panel is open.
-    #[derive(Clone, Copy)]
-    struct MaskSlot {
-        key: &'static str,
-        label: &'static str,
-        min: f64,
-        max: f64,
-        default: f64,
-        step: f64,
-        fine_step: f64,
-        decimals: usize,
-        ring: RingStyle,
-    }
-
-    impl MaskSlot {
-        const fn centered(key: &'static str, label: &'static str) -> Self {
-            Self { key, label, min: -100.0, max: 100.0, default: 0.0, step: 2.0, fine_step: 1.0, decimals: 0, ring: RingStyle::Trim }
-        }
-
-        fn read(self, a: &LocalAdjustments) -> f64 {
-            match self.key {
-                "exposure" => a.exposure,
-                "contrast" => a.contrast,
-                "highlights" => a.highlights,
-                "shadows" => a.shadows,
-                "whites" => a.whites,
-                "blacks" => a.blacks,
-                "temp" => a.temp,
-                "tint" => a.tint,
-                "texture" => a.texture,
-                "clarity" => a.clarity,
-                "dehaze" => a.dehaze,
-                "amount" => a.amount,
-                "saturation" => a.saturation,
-                "hue" => a.hue,
-                _ => self.default,
-            }
-        }
-
-        fn compute_delta(self, ticks: i8, fine: bool) -> f64 {
-            let base = if fine { self.fine_step } else { self.step };
-            let mag = f64::from(ticks.unsigned_abs());
-            let accel = if fine || mag <= 1.0 { mag } else { mag * (1.0 + 0.35 * (mag - 1.0)) };
-            let sign = if ticks < 0 { -1.0 } else { 1.0 };
-            sign * base * accel
-        }
-
-        fn position(self, val: f64) -> f64 {
-            let span = self.max - self.min;
-            if span <= 0.0 { 0.5 } else { ((val - self.min) / span).clamp(0.0, 1.0) }
-        }
-
-        fn format(self, val: f64) -> String {
-            let v = if val.abs() < 1e-6 { 0.0 } else { val };
-            if self.min >= 0.0 { format!("{:.*}", self.decimals, v) } else { format!("{:+.*}", self.decimals, v) }
-        }
-    }
-
-    const MASK_BANKS: [[MaskSlot; 8]; 2] = [
-        // Bank 1 (Mask): Light & WB
-        [
-            MaskSlot {
-                key: "exposure",
-                label: "Exposure",
-                min: -4.0,
-                max: 4.0,
-                default: 0.0,
-                step: 0.05,
-                fine_step: 0.01,
-                decimals: 2,
-                ring: RingStyle::Trim,
-            },
-            MaskSlot::centered("contrast", "Contrast"),
-            MaskSlot::centered("highlights", "Highlights"),
-            MaskSlot::centered("shadows", "Shadows"),
-            MaskSlot::centered("whites", "Whites"),
-            MaskSlot::centered("blacks", "Blacks"),
-            MaskSlot::centered("temp", "Temp"),
-            MaskSlot::centered("tint", "Tint"),
-        ],
-        // Bank 2 (Mask): Effects & Color
-        [
-            MaskSlot::centered("texture", "Texture"),
-            MaskSlot::centered("clarity", "Clarity"),
-            MaskSlot::centered("dehaze", "Dehaze"),
-            MaskSlot {
-                key: "amount",
-                label: "Amount",
-                min: 0.0,
-                max: 200.0,
-                default: 100.0,
-                step: 2.0,
-                fine_step: 1.0,
-                decimals: 0,
-                ring: RingStyle::Fan,
-            },
-            MaskSlot::centered("saturation", "Saturation"),
-            MaskSlot { ring: RingStyle::Single, ..MaskSlot::centered("hue", "Hue") },
-            MaskSlot::centered("temp", "Temp"),
-            MaskSlot::centered("tint", "Tint"),
-        ],
-    ];
 
     /// Live controller host owned by the desktop `App`.
     pub struct IrControllerHost {
@@ -138,17 +41,23 @@ mod native {
     }
 
     pub(super) struct ControllerState {
-        profile: ControllerProfile,
         connected: bool,
-        active_bank: usize,
+        mode: ProcessingMode,
+        active_group: usize,
+        hsl_channel: HslChannel,
+        chrome_sub: ChromeSubGroup,
+        fc_family: FcFamily,
+        mask_extra: MaskExtraKind,
+        mono_preset_idx: Option<usize>,
         fine_mode: bool,
+        mode_btn_held: bool,
+        mode_chord_used: bool,
         active_interaction: Option<ActiveInteraction>,
         last_fader: Option<f32>,
-        fader_picked_up: bool,
     }
 
     struct ActiveInteraction {
-        control: String,
+        key: String,
         last_tick: Instant,
     }
 
@@ -158,13 +67,9 @@ mod native {
             if std::env::var_os("LIGHTCRAFT_NO_CONTROLLER").is_some_and(|v| v == "1") {
                 return None;
             }
-            let profile_path = lightcraft_engine::config::config_dir().map(|d| d.join("xtouch-mini.json"));
-            let (profile, source) = ControllerProfile::load_or_default(profile_path.as_deref());
-            log::info!("ir-controller: loaded profile ({source:?}, {} banks)", profile.banks.len());
-
             let ctx_wake = ctx.clone();
             let handle = XTouchMidiHandle::spawn(move || ctx_wake.request_repaint())?;
-            Some(Self { handle, state: ControllerState::new(profile) })
+            Some(Self { handle, state: ControllerState::new() })
         }
 
         /// Process pending MIDI events and sync LED feedback to the current app state.
@@ -188,8 +93,22 @@ mod native {
     }
 
     impl ControllerState {
-        pub(super) fn new(profile: ControllerProfile) -> Self {
-            Self { profile, connected: false, active_bank: 0, fine_mode: false, active_interaction: None, last_fader: None, fader_picked_up: false }
+        pub(super) fn new() -> Self {
+            Self {
+                connected: false,
+                mode: ProcessingMode::IrFalseColor,
+                active_group: 0,
+                hsl_channel: HslChannel::Hue,
+                chrome_sub: ChromeSubGroup::Calibration,
+                fc_family: FcFamily::All,
+                mask_extra: MaskExtraKind::Brush,
+                mono_preset_idx: None,
+                fine_mode: false,
+                mode_btn_held: false,
+                mode_chord_used: false,
+                active_interaction: None,
+                last_fader: None,
+            }
         }
 
         pub(super) fn tick_interaction_timeout(&mut self, app: &mut LightcraftApp, ctx: &egui::Context) {
@@ -203,7 +122,6 @@ mod native {
         }
 
         pub(super) fn handle_events(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, events: Vec<MidiEvent>) {
-            // Coalesce multiple ticks of the same encoder within a single frame.
             let mut encoder_deltas = [0i16; 8];
             let mut pending_fader: Option<f32> = None;
 
@@ -212,17 +130,16 @@ mod native {
                     MidiEvent::Connected { port_name } => {
                         self.connected = true;
                         self.last_fader = None;
-                        self.fader_picked_up = false;
-                        let bank_name = self.current_bank_name();
-                        app.toast(ctx, format!("{port_name} connected — {bank_name}"));
+                        app.toast(ctx, format!("{port_name} connected — {}", self.mode.label()));
                     }
                     MidiEvent::Disconnected => {
                         self.connected = false;
+                        self.mode_btn_held = false;
                         self.finish_interaction(app);
                         app.toast(ctx, "X-Touch Mini disconnected");
                     }
                     MidiEvent::StandardModeDetected => {
-                        app.toast_for(ctx, "X-Touch Mini is in Standard mode — hold MC while reconnecting USB", 6.0);
+                        app.toast_error(ctx, "X-Touch Mini is in Standard mode — hold MC while plugging in USB to enable MC mode");
                     }
                     MidiEvent::Input(XTouchEvent::EncoderTurn { index, delta }) => {
                         if let Some(acc) = encoder_deltas.get_mut(usize::from(index)) {
@@ -231,14 +148,13 @@ mod native {
                     }
                     MidiEvent::Input(XTouchEvent::EncoderPress { index, pressed: true }) => {
                         self.flush_encoder_deltas(app, ctx, &mut encoder_deltas);
-                        self.reset_encoder(app, ctx, usize::from(index));
+                        self.handle_encoder_press(app, ctx, usize::from(index));
                     }
                     MidiEvent::Input(XTouchEvent::EncoderPress { pressed: false, .. }) => {}
-                    MidiEvent::Input(XTouchEvent::Button { button, pressed: true }) => {
+                    MidiEvent::Input(XTouchEvent::Button { button, pressed }) => {
                         self.flush_encoder_deltas(app, ctx, &mut encoder_deltas);
-                        self.handle_button(app, ctx, button);
+                        self.handle_button(app, ctx, button, pressed);
                     }
-                    MidiEvent::Input(XTouchEvent::Button { pressed: false, .. }) => {}
                     MidiEvent::Input(XTouchEvent::Fader { normalized }) => {
                         pending_fader = Some(normalized);
                     }
@@ -257,168 +173,330 @@ mod native {
                 *acc = 0;
                 if ticks != 0 {
                     let clamped = ticks.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8;
-                    self.apply_encoder_turn(app, ctx, idx, clamped);
+                    self.handle_encoder_turn(app, ctx, idx, clamped);
                 }
             }
         }
 
-        fn apply_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
+        fn current_binding(&self, index: usize) -> Option<EncoderBinding> {
+            let spec = group_for(self.mode, self.active_group, self.hsl_channel, self.chrome_sub);
+            spec.encoders.get(index).copied()
+        }
+
+        fn handle_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
+            let Some(binding) = self.current_binding(index) else { return };
+            match binding {
+                EncoderBinding::Control(slot) => self.adjust_control(app, ctx, slot, ticks),
+                EncoderBinding::SmartWbTemp => self.adjust_smart_wb(app, ctx, true, ticks),
+                EncoderBinding::SmartWbTint => self.adjust_smart_wb(app, ctx, false, ticks),
+                EncoderBinding::Empty | EncoderBinding::Action(_) => {}
+                EncoderBinding::IrFcSwapOrCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mix_list(app, ctx, &ops::swap_mixes(), ticks, "IR Swap");
+                }
+                EncoderBinding::IrFcMixCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mix_list(app, ctx, &ops::false_color_mixes(self.fc_family), ticks, "IR Mix");
+                }
+                EncoderBinding::IrFcFamilyCycle => {
+                    self.fc_family = self.fc_family.step(ticks);
+                    app.toast_for(ctx, format!("Mix Family: {}", self.fc_family.label()), 1.0);
+                }
+                EncoderBinding::IrMonoMixCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mix_list(app, ctx, &ops::ir_mono_mixes(), ticks, "IR Mono");
+                }
+                EncoderBinding::MonoPresetCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mono_preset(app, ctx, &mut self.mono_preset_idx, ticks);
+                }
+                EncoderBinding::MonoTonerCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mono_toner(app, ctx, ticks);
+                }
+                EncoderBinding::MonoGammaCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mono_gamma(app, ctx, ticks);
+                }
+                EncoderBinding::DebayerModeCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_debayer_mode(app, ctx, ticks);
+                }
+                EncoderBinding::DebayerEqCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_debayer_eq(app, ctx, ticks);
+                }
+                EncoderBinding::IrChromeBaseCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_chrome_base(app, ctx, ticks);
+                }
+                EncoderBinding::IrChromeFinishCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_chrome_finish(app, ctx, ticks);
+                }
+                EncoderBinding::SuperBlueBaseCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_superblue_base(app, ctx, ticks);
+                }
+                EncoderBinding::SuperBlueFoliageCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_superblue_foliage(app, ctx, ticks);
+                }
+                EncoderBinding::SuperBlueMonoCycle => {
+                    self.finish_interaction(app);
+                    ops::cycle_mix_list(app, ctx, &ops::superblue_mono_mixes(), ticks, "SB Mono");
+                }
+                EncoderBinding::Mask(knob) => {
+                    self.finish_interaction(app);
+                    ops::handle_mask_turn(app, ctx, knob, &mut self.mask_extra, ticks, self.fine_mode);
+                }
+            }
+        }
+
+        fn handle_encoder_press(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
+            let Some(binding) = self.current_binding(index) else { return };
+            self.finish_interaction(app);
+            match binding {
+                EncoderBinding::Control(slot) => reset_control(app, ctx, slot),
+                EncoderBinding::SmartWbTemp => ops::reset_smart_wb(app, ctx, true),
+                EncoderBinding::SmartWbTint => ops::reset_smart_wb(app, ctx, false),
+                EncoderBinding::Empty => {}
+                EncoderBinding::IrFcSwapOrCycle => {
+                    let _ = app.run("develop.mixerSwapRBsRGB", json!({}));
+                }
+                EncoderBinding::IrFcMixCycle | EncoderBinding::SuperBlueMonoCycle => {
+                    if app.run("develop.resetSection", json!({"section": "channelMixer"})).is_ok() {
+                        app.toast_for(ctx, "Reset IR Mix", 1.0);
+                    }
+                }
+                EncoderBinding::IrFcFamilyCycle => {
+                    self.fc_family = FcFamily::All;
+                    app.toast_for(ctx, "Mix Family: All", 1.0);
+                }
+                EncoderBinding::IrMonoMixCycle => {
+                    if app.run("develop.mixerIrMix", json!({"mix": "monoRed"})).is_ok() {
+                        app.toast_for(ctx, "IR Mono: Mono from Red", 1.0);
+                    }
+                }
+                EncoderBinding::MonoPresetCycle => {
+                    self.mono_preset_idx = None;
+                    let _ = app.run("develop.resetSection", json!({"section": "monoFilm"}));
+                    app.toast_for(ctx, "Reset Mono Film", 1.0);
+                }
+                EncoderBinding::MonoTonerCycle => ops::toggle_mono_toner(app, ctx),
+                EncoderBinding::MonoGammaCycle => {
+                    if app.run("mono.setFilm", json!({"gamma": MonoGamma::Default.as_str()})).is_ok() {
+                        app.toast_for(ctx, "Gamma: Default", 1.0);
+                    }
+                }
+                EncoderBinding::DebayerModeCycle => {
+                    if app.run("debayer.set", json!({"mode": DebayerMode::Auto.as_str()})).is_ok() {
+                        app.toast_for(ctx, "Debayer: Auto", 1.0);
+                    }
+                }
+                EncoderBinding::DebayerEqCycle => {
+                    let cur = app.session.active().and_then(|id| app.session.develop_of(id)).map(|d| d.debayer.equalize);
+                    let next = if cur == Some(EqualizeMethod::Adaptive) { EqualizeMethod::Off } else { EqualizeMethod::Adaptive };
+                    if app.run("debayer.set", json!({"equalize": next.as_str()})).is_ok() {
+                        app.toast_for(ctx, format!("Equalize: {}", next.label()), 1.0);
+                    }
+                }
+                EncoderBinding::IrChromeBaseCycle => {
+                    if app.run("develop.resetSection", json!({"section": "channelMixer"})).is_ok() {
+                        app.toast_for(ctx, "Reset IRChrome Base", 1.0);
+                    }
+                }
+                EncoderBinding::IrChromeFinishCycle => ops::toggle_chrome_finish(app, ctx),
+                EncoderBinding::SuperBlueBaseCycle => {
+                    let foliage = app
+                        .session
+                        .active()
+                        .and_then(|id| app.session.develop_of(id))
+                        .and_then(|d| active_superblue_look(&d))
+                        .map_or(SuperBlueFoliage::Base, |(_, f)| f);
+                    if app.run("develop.superBlueLook", json!({"base": SuperBlueBase::SnowCobalt.id(), "foliage": foliage.id()})).is_ok() {
+                        app.toast_for(ctx, "SuperBlue: SB Snow Cobalt", 1.0);
+                    }
+                }
+                EncoderBinding::SuperBlueFoliageCycle => {
+                    let base = app
+                        .session
+                        .active()
+                        .and_then(|id| app.session.develop_of(id))
+                        .and_then(|d| active_superblue_look(&d))
+                        .map_or(SuperBlueBase::SnowCobalt, |(b, _)| b);
+                    if app.run("develop.superBlueLook", json!({"base": base.id(), "foliage": SuperBlueFoliage::Base.id()})).is_ok() {
+                        app.toast_for(ctx, "Foliage: Base", 1.0);
+                    }
+                }
+                EncoderBinding::Action(action) => ops::run_toggle_action(app, ctx, action),
+                EncoderBinding::Mask(knob) => ops::handle_mask_press(app, ctx, knob, self.mask_extra),
+            }
+        }
+
+        fn adjust_control(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, slot: EncoderSlot, ticks: i8) {
+            let Some(spec) = controls::find(slot.control) else { return };
             if app.session.active().is_none() {
                 return;
             }
-            if app.ui.right == RightPanel::Masking {
-                self.apply_mask_encoder_turn(app, ctx, index, ticks);
-                return;
-            }
-            let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
-                return;
-            };
-            let Some(spec) = controls::find(&slot.control) else {
-                return;
-            };
-
-            let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.control != slot.control);
-            if need_begin {
-                self.finish_interaction(app);
-                let _ = app.run("develop.beginInteraction", json!({"label": slot.display_label(Some(spec))}));
-            }
-
-            let delta = slot.compute_delta(ticks, self.fine_mode, spec);
-            let res = apply_projected_ir_wb_delta(app, &slot.control, spec, delta)
-                .unwrap_or_else(|| app.run("develop.adjust", json!({"control": slot.control, "delta": delta})));
-            if res.is_ok() {
-                self.active_interaction = Some(ActiveInteraction { control: slot.control.clone(), last_tick: Instant::now() });
-                if let Some(val) = active_control_value(app, &slot.control) {
-                    let label = slot.display_label(Some(spec));
+            self.begin_interaction_for(app, slot.control, spec.label);
+            let delta = slot.compute_delta(ticks, self.fine_mode);
+            if app.run("develop.adjust", json!({"control": slot.control, "delta": delta})).is_ok() {
+                self.touch_interaction(slot.control);
+                if let Some(val) = active_control_value(app, slot.control) {
                     let suffix = if self.fine_mode { " [Fine]" } else { "" };
-                    app.toast_for(ctx, format!("{label}: {}{suffix}", spec.format(val)), 0.9);
+                    app.toast_for(ctx, format!("{}: {}{suffix}", spec.label, spec.format(val)), 0.9);
                 }
             }
         }
 
-        fn apply_mask_encoder_turn(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize, ticks: i8) {
-            let Some(slot) = MASK_BANKS.get(self.active_bank).and_then(|b| b.get(index)).copied() else {
-                app.toast_for(ctx, "Masking active — switch to Bank 1 or 2 (or close Masking)", 1.3);
-                return;
-            };
-            let Some(adjust) = active_mask_adjust(app) else {
-                app.toast_for(ctx, "Select or create a mask", 1.1);
-                return;
-            };
-            let key = format!("mask.{}", slot.key);
-            let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.control != key);
-            if need_begin {
-                self.finish_interaction(app);
-                let _ = app.run("develop.beginInteraction", json!({"label": format!("Mask {}", slot.label)}));
-            }
-            let next = (slot.read(&adjust) + slot.compute_delta(ticks, self.fine_mode)).clamp(slot.min, slot.max);
-            if app.run("mask.adjust", json!({"values": {slot.key: next}})).is_ok() {
-                self.active_interaction = Some(ActiveInteraction { control: key, last_tick: Instant::now() });
-                let suffix = if self.fine_mode { " [Fine]" } else { "" };
-                app.toast_for(ctx, format!("Mask {}: {}{suffix}", slot.label, slot.format(next)), 0.9);
-            }
-        }
-
-        fn reset_encoder(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
+        fn adjust_smart_wb(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, is_temp: bool, ticks: i8) {
             if app.session.active().is_none() {
                 return;
             }
-            if app.ui.right == RightPanel::Masking {
-                self.reset_mask_encoder(app, ctx, index);
-                return;
-            }
-            let Some(slot) = self.profile.banks.get(self.active_bank).and_then(|b| b.encoders.get(index)).cloned() else {
-                return;
-            };
-            let Some(spec) = controls::find(&slot.control) else {
-                return;
-            };
-            self.finish_interaction(app);
-            let res = reset_projected_ir_wb(app, &slot.control, spec.default)
-                .unwrap_or_else(|| app.run("develop.set", json!({"control": slot.control, "value": spec.default})));
-            if res.is_ok() {
-                let label = slot.display_label(Some(spec));
-                app.toast_for(ctx, format!("Reset {label}: {}", spec.format(spec.default)), 1.0);
+            let key = if is_temp { "smartWb.temp" } else { "smartWb.tint" };
+            let label = if is_temp { "Temp" } else { "Tint" };
+            self.begin_interaction_for(app, key, label);
+            if ops::adjust_smart_wb(app, ctx, is_temp, ticks, self.fine_mode) {
+                self.touch_interaction(key);
             }
         }
 
-        fn reset_mask_encoder(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, index: usize) {
-            let Some(slot) = MASK_BANKS.get(self.active_bank).and_then(|b| b.get(index)).copied() else {
-                app.toast_for(ctx, "Masking active — switch to Bank 1 or 2 (or close Masking)", 1.3);
-                return;
-            };
-            if active_mask_adjust(app).is_none() {
-                app.toast_for(ctx, "Select or create a mask", 1.1);
-                return;
-            }
-            self.finish_interaction(app);
-            if app.run("mask.adjust", json!({"values": {slot.key: slot.default}})).is_ok() {
-                app.toast_for(ctx, format!("Reset Mask {}: {}", slot.label, slot.format(slot.default)), 1.0);
+        fn begin_interaction_for(&mut self, app: &mut LightcraftApp, key: &str, label: &str) {
+            let need_begin = self.active_interaction.as_ref().is_none_or(|i| i.key != key);
+            if need_begin {
+                self.finish_interaction(app);
+                let _ = app.run("develop.beginInteraction", json!({"label": label}));
             }
         }
 
-        fn handle_button(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, button: ButtonId) {
-            let Some(action) = self.profile.button_action(button).cloned() else {
+        fn touch_interaction(&mut self, key: &str) {
+            self.active_interaction = Some(ActiveInteraction { key: key.to_string(), last_tick: Instant::now() });
+        }
+
+        fn handle_button(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, button: ButtonId, pressed: bool) {
+            if button == ButtonId::Bottom5 {
+                if pressed {
+                    self.mode_btn_held = true;
+                    self.mode_chord_used = false;
+                } else {
+                    let was_chord = self.mode_chord_used;
+                    self.mode_btn_held = false;
+                    self.mode_chord_used = false;
+                    if !was_chord {
+                        self.switch_mode(app, ctx, self.mode.next());
+                    }
+                }
                 return;
-            };
+            }
+            if !pressed {
+                return;
+            }
             self.finish_interaction(app);
 
-            match action {
-                ButtonAction::SelectBank { index } => {
-                    if index < self.profile.banks.len() {
-                        self.active_bank = index;
-                        self.fader_picked_up = false;
-                        let msg = if app.ui.right == RightPanel::Masking {
-                            match index {
-                                0 => "Bank 1 (Mask): Light & WB".into(),
-                                1 => "Bank 2 (Mask): Effects & Color".into(),
-                                _ => format!("Bank {} (close Masking for global edits)", index + 1),
-                            }
-                        } else {
-                            let name = self.current_bank_name();
-                            format!("Bank {}: {name}", index + 1)
-                        };
-                        app.toast_for(ctx, msg, 1.1);
-                    }
+            // Direct mode jump: hold Bottom5 (↻) + press Top1..Top5.
+            if self.mode_btn_held
+                && let Some(idx) = top_group_index(button)
+                && let Some(target) = ProcessingMode::from_index(idx)
+            {
+                self.mode_chord_used = true;
+                self.switch_mode(app, ctx, target);
+                return;
+            }
+
+            if let Some(group_idx) = top_group_index(button) {
+                self.select_group(app, ctx, group_idx);
+                return;
+            }
+
+            match button {
+                ButtonId::Top8 => {
+                    let _ = app.run("view.showOriginal", json!({}));
                 }
-                ButtonAction::ToggleFine => {
-                    self.fine_mode = !self.fine_mode;
-                    let msg = if self.fine_mode { "X-Touch: Fine mode ON" } else { "X-Touch: Normal mode" };
-                    app.toast_for(ctx, msg, 1.0);
+                ButtonId::Bottom1 => {
+                    let _ = app.run("edit.undo", json!({}));
                 }
-                ButtonAction::ToggleDetailGrid => {
-                    let cmd = if app.ui.view == ViewMode::Detail { "view.gridToggle" } else { "view.detail" };
-                    let _ = app.run(cmd, json!({}));
+                ButtonId::Bottom2 => {
+                    let _ = app.run("edit.redo", json!({}));
                 }
-                ButtonAction::Command { id, params } => {
-                    if let Err(e) = app.run(&id, params) {
-                        log::debug!("ir-controller: command `{id}` refused: {e}");
-                    }
+                ButtonId::Bottom3 => {
+                    let _ = app.run("library.previous", json!({}));
                 }
-                ButtonAction::TogglePick => {
-                    let current = active_flag(app);
-                    let next = if current == Flag::Pick { "none" } else { "pick" };
+                ButtonId::Bottom4 => {
+                    let _ = app.run("library.next", json!({}));
+                }
+                ButtonId::Bottom6 => {
+                    let next = if active_flag(app) == Flag::Reject { "none" } else { "reject" };
                     let _ = app.run("photo.flag", json!({"flag": next}));
                 }
-                ButtonAction::ToggleReject => {
-                    let current = active_flag(app);
-                    let next = if current == Flag::Reject { "none" } else { "reject" };
+                ButtonId::Bottom7 => {
+                    let next = if active_flag(app) == Flag::Pick { "none" } else { "pick" };
                     let _ = app.run("photo.flag", json!({"flag": next}));
                 }
-                ButtonAction::CycleRating => {
-                    let next = (active_rating(app) + 1) % 6;
-                    let _ = app.run("photo.rate", json!({"rating": next}));
-                }
-                ButtonAction::ToggleWbPicker => {
+                ButtonId::Bottom8 => {
                     if app.ui.tool == "wbPicker" {
-                        if app.run("tool.none", json!({})).is_ok() {
-                            app.toast_for(ctx, "WB Picker OFF", 0.9);
-                        }
-                    } else if app.run("tool.wbPicker", json!({})).is_ok() {
-                        app.toast_for(ctx, "WB Picker ON", 0.9);
+                        app.ui.tool.clear();
+                    } else {
+                        let _ = app.run("tool.wbPicker", json!({}));
                     }
                 }
+                ButtonId::LayerA => {
+                    self.fine_mode = !self.fine_mode;
+                    app.toast_for(ctx, if self.fine_mode { "Fine 0.25x: ON" } else { "Fine 0.25x: OFF" }, 1.0);
+                }
+                ButtonId::LayerB => cycle_view_mode(app),
+                _ => {}
             }
+        }
+
+        fn switch_mode(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, next: ProcessingMode) {
+            self.finish_interaction(app);
+            self.mode = next;
+            // Open the matching IR Edit section ONLY when NOT in fullscreen and right panel is visible.
+            if !app.ui.fullscreen && app.ui.view == ViewMode::Detail && app.ui.right != RightPanel::None {
+                let _ = app.run(next.section_command(), json!({"solo": true}));
+            }
+            let spec = group_for(self.mode, self.active_group, self.hsl_channel, self.chrome_sub);
+            app.toast_for(ctx, format!("{} · {}", self.mode.label(), spec.name), 1.3);
+        }
+
+        fn select_group(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, group_idx: usize) {
+            let same = self.active_group == group_idx;
+            if same {
+                // Re-press Group 1 toggles Clipping without leaving Light!
+                if group_idx == 0 {
+                    let _ = app.run("view.clipping", json!({}));
+                    app.toast_for(ctx, if app.ui.show_clipping { "Clipping: ON" } else { "Clipping: OFF" }, 0.9);
+                    return;
+                }
+                // Re-press Group 3 cycles HSL Hue -> Sat -> Lum in color modes.
+                if group_idx == 2 && matches!(self.mode, ProcessingMode::IrFalseColor | ProcessingMode::IrChrome | ProcessingMode::IrSuperBlue) {
+                    self.hsl_channel = self.hsl_channel.next();
+                    app.toast_for(ctx, self.hsl_channel.label(), 1.0);
+                    return;
+                }
+                // Re-press Group 4 toggles Calibration <-> Grading in IRChrome.
+                if group_idx == 3 && self.mode == ProcessingMode::IrChrome {
+                    self.chrome_sub = self.chrome_sub.toggle();
+                    app.toast_for(ctx, self.chrome_sub.label(), 1.0);
+                    return;
+                }
+            }
+
+            let was_masks = self.active_group == 6;
+            self.active_group = group_idx;
+
+            // Open Masking panel when entering Group 7 (unless fullscreen / panels hidden).
+            if group_idx == 6 {
+                if !app.ui.fullscreen && app.ui.view == ViewMode::Detail && app.ui.right != RightPanel::None && app.ui.right != RightPanel::Masking {
+                    let _ = app.run("panel.masking", json!({}));
+                }
+            } else if was_masks && !app.ui.fullscreen && app.ui.view == ViewMode::Detail && app.ui.right == RightPanel::Masking {
+                let _ = app.run(self.mode.section_command(), json!({"solo": true}));
+            }
+
+            let spec = group_for(self.mode, self.active_group, self.hsl_channel, self.chrome_sub);
+            app.toast_for(ctx, format!("{}: {}", group_idx + 1, spec.name), 1.0);
         }
 
         fn handle_fader(&mut self, app: &mut LightcraftApp, normalized: f32) {
@@ -428,38 +506,17 @@ mod native {
                 return;
             }
             self.last_fader = Some(normalized);
-
-            match &self.profile.fader {
-                FaderAction::Disabled => {}
-                FaderAction::Zoom => {
-                    if app.session.active().is_none() || app.ui.view != ViewMode::Detail {
-                        return;
-                    }
-                    let zoom = if normalized <= 0.03 {
-                        json!("fit")
-                    } else {
-                        // Exponential curve: 50% at bottom-above-fit up to 400% at top.
-                        let t = f64::from(((normalized - 0.03) / 0.97).clamp(0.0, 1.0));
-                        let pct = (50.0 * (8.0_f64).powf(t)).round();
-                        json!({"percent": pct})
-                    };
-                    let _ = app.run("view.navigate", json!({"zoom": zoom}));
-                }
-                FaderAction::Control { control } => {
-                    let control = control.clone();
-                    let Some(spec) = controls::find(&control) else { return };
-                    let Some(current) = active_control_value(app, &control) else { return };
-                    let current_pos = spec.position(current) as f32;
-                    if !self.fader_picked_up {
-                        if (normalized - current_pos).abs() > 0.06 {
-                            return;
-                        }
-                        self.fader_picked_up = true;
-                    }
-                    let target = spec.min + (spec.max - spec.min) * f64::from(normalized);
-                    let _ = app.run("develop.set", json!({"control": control, "value": target}));
-                }
+            if app.session.active().is_none() || app.ui.view != ViewMode::Detail {
+                return;
             }
+            let zoom = if normalized <= 0.03 {
+                json!("fit")
+            } else {
+                let t = f64::from(((normalized - 0.03) / 0.97).clamp(0.0, 1.0));
+                let pct = (50.0 * (8.0_f64).powf(t)).round();
+                json!({"percent": pct})
+            };
+            let _ = app.run("view.navigate", json!({"zoom": zoom}));
         }
 
         pub(super) fn finish_interaction(&mut self, app: &mut LightcraftApp) {
@@ -468,157 +525,158 @@ mod native {
             }
         }
 
-        fn current_bank_name(&self) -> String {
-            self.profile.banks.get(self.active_bank).map_or_else(|| "Bank".into(), |b| b.name.clone())
-        }
-
         pub(super) fn build_led_frame(&self, app: &LightcraftApp) -> XTouchLedFrame {
             let mut frame = XTouchLedFrame::default();
             let active_dev = app.session.active().and_then(|id| app.session.develop_of(id));
 
-            if app.ui.right == RightPanel::Masking {
-                if let (Some(adjust), Some(bank)) = (active_mask_adjust(app), MASK_BANKS.get(self.active_bank)) {
-                    for (idx, slot) in bank.iter().enumerate() {
-                        let val = slot.read(&adjust);
-                        frame.set_ring(idx, slot.ring, slot.position(val));
-                    }
-                }
-            } else if let (Some(dev), Some(bank)) = (active_dev.as_deref(), self.profile.banks.get(self.active_bank)) {
-                for (idx, slot) in bank.encoders.iter().enumerate() {
-                    if let Some(spec) = controls::find(&slot.control) {
-                        let val = display_control_value(dev, &slot.control).unwrap_or(spec.default);
-                        let (style, pos) = ring_for_control(spec, val);
-                        frame.set_ring(idx, style, pos);
-                    }
+            if let Some(dev) = active_dev.as_deref() {
+                let spec = group_for(self.mode, self.active_group, self.hsl_channel, self.chrome_sub);
+                for (idx, binding) in spec.encoders.into_iter().enumerate() {
+                    let (style, pos) = self.ring_for_binding(app, dev, binding);
+                    frame.set_ring(idx, style, pos);
                 }
             }
 
-            for &(button, ref action) in &self.profile.buttons {
-                let state = match action {
-                    ButtonAction::SelectBank { index } => bool_led(*index == self.active_bank),
-                    ButtonAction::ToggleFine => bool_led(self.fine_mode),
-                    ButtonAction::ToggleDetailGrid => bool_led(app.ui.view == ViewMode::Detail),
-                    ButtonAction::TogglePick => bool_led(active_flag(app) == Flag::Pick),
-                    ButtonAction::ToggleReject => bool_led(active_flag(app) == Flag::Reject),
-                    ButtonAction::CycleRating => bool_led(active_rating(app) > 0),
-                    ButtonAction::ToggleWbPicker => bool_led(app.ui.tool == "wbPicker"),
-                    ButtonAction::Command { id, .. } => command_led(app, active_dev.as_deref(), id),
-                };
-                frame.set_button(button, state);
-            }
-
-            // Blink bank indicator subtly if no photo is active.
-            if active_dev.is_none()
-                && let Some((btn, _)) =
-                    self.profile.buttons.iter().find(|(_, a)| matches!(a, ButtonAction::SelectBank { index } if *index == self.active_bank))
-            {
-                frame.set_button(*btn, LedState::Blink);
-            }
-
-            // Keep rings off when no active photo exists.
-            if active_dev.is_none() {
-                for idx in 0..8 {
-                    frame.set_ring(idx, RingStyle::Off, 0.0);
+            // Top row LEDs: while holding Mode button (Bottom5), show active mode on Top1..5.
+            if self.mode_btn_held {
+                if let Some(btn) = group_top_button(self.mode.index()) {
+                    frame.set_button(btn, LedState::Blink);
                 }
+            } else if let Some(btn) = group_top_button(self.active_group) {
+                let state = if active_dev.is_none() || (self.active_group == 0 && app.ui.show_clipping) { LedState::Blink } else { LedState::On };
+                frame.set_button(btn, state);
             }
 
+            frame.set_button(ButtonId::Top8, bool_led(app.ui.before_after == BeforeAfter::Original));
+            frame.set_button(ButtonId::Bottom5, bool_led(self.mode_btn_held));
+            frame.set_button(ButtonId::Bottom6, bool_led(active_flag(app) == Flag::Reject));
+            frame.set_button(ButtonId::Bottom7, bool_led(active_flag(app) == Flag::Pick));
+            frame.set_button(ButtonId::Bottom8, bool_led(app.ui.tool == "wbPicker"));
+            frame.set_button(ButtonId::LayerA, bool_led(self.fine_mode));
+            frame.set_button(
+                ButtonId::LayerB,
+                if app.ui.fullscreen {
+                    LedState::Blink
+                } else if app.ui.view == ViewMode::Detail {
+                    LedState::On
+                } else {
+                    LedState::Off
+                },
+            );
             frame
+        }
+
+        fn ring_for_binding(&self, app: &LightcraftApp, dev: &DevelopSettings, binding: EncoderBinding) -> (RingStyle, f64) {
+            match binding {
+                EncoderBinding::Control(slot) => controls::find(slot.control).map_or((RingStyle::Off, 0.0), |spec| {
+                    let val = controls::get(dev, slot.control).unwrap_or(spec.default);
+                    ring_for_control(spec, val)
+                }),
+                EncoderBinding::SmartWbTemp => ops::ring_smart_wb(app, dev, true),
+                EncoderBinding::SmartWbTint => ops::ring_smart_wb(app, dev, false),
+                EncoderBinding::Empty => (RingStyle::Off, 0.0),
+                EncoderBinding::IrFcSwapOrCycle => bool_ring(ops::has_ir_swap_or_mix(dev)),
+                EncoderBinding::IrFcMixCycle => bool_ring(active_hub_ir_mix(dev).is_some()),
+                EncoderBinding::IrFcFamilyCycle => {
+                    let idx = FcFamily::ALL.iter().position(|&f| f == self.fc_family).unwrap_or(0);
+                    (RingStyle::Single, idx as f64 / (FcFamily::ALL.len() - 1) as f64)
+                }
+                EncoderBinding::IrMonoMixCycle => bool_ring(active_hub_ir_mix(dev).is_some()),
+                EncoderBinding::MonoPresetCycle => bool_ring(self.mono_preset_idx.is_some()),
+                EncoderBinding::MonoTonerCycle => bool_ring(dev.mono.toner != MonoToner::None),
+                EncoderBinding::MonoGammaCycle => bool_ring(dev.mono.gamma != MonoGamma::Default),
+                EncoderBinding::DebayerModeCycle => bool_ring(dev.debayer.mode != DebayerMode::Auto),
+                EncoderBinding::DebayerEqCycle => bool_ring(dev.debayer.equalize != EqualizeMethod::Off),
+                EncoderBinding::IrChromeBaseCycle => {
+                    if let Some(b) = active_chrome_base(dev) {
+                        let idx = IrChromeBase::ALL.iter().position(|&x| x == b).unwrap_or(0);
+                        (RingStyle::Fan, (idx + 1) as f64 / IrChromeBase::ALL.len() as f64)
+                    } else {
+                        (RingStyle::Off, 0.0)
+                    }
+                }
+                EncoderBinding::IrChromeFinishCycle => bool_ring(active_chrome_look(dev).is_some_and(|(_, f, _)| f != IrChromeFinish::MatrixOnly)),
+                EncoderBinding::SuperBlueBaseCycle => {
+                    if let Some((b, _)) = active_superblue_look(dev) {
+                        let idx = SuperBlueBase::ALL.iter().position(|&x| x == b).unwrap_or(0);
+                        (RingStyle::Fan, (idx + 1) as f64 / SuperBlueBase::ALL.len() as f64)
+                    } else {
+                        (RingStyle::Off, 0.0)
+                    }
+                }
+                EncoderBinding::SuperBlueFoliageCycle => bool_ring(active_superblue_look(dev).is_some_and(|(_, f)| f != SuperBlueFoliage::Base)),
+                EncoderBinding::SuperBlueMonoCycle => {
+                    bool_ring(active_hub_ir_mix(dev).is_some_and(|s| s.family == "mono" && s.filters.contains(&"superblue")))
+                }
+                EncoderBinding::Action(action) => ops::toggle_action_ring(app, dev, action),
+                EncoderBinding::Mask(knob) => ops::mask_knob_ring(app, dev, knob, self.mask_extra),
+            }
         }
     }
 
-    fn bool_led(on: bool) -> LedState {
+    fn reset_control(app: &mut LightcraftApp, ctx: &egui::Context, slot: EncoderSlot) {
+        let Some(spec) = controls::find(slot.control) else { return };
+        if app.session.active().is_none() {
+            return;
+        }
+        if app.run("develop.set", json!({"control": slot.control, "value": spec.default})).is_ok() {
+            app.toast_for(ctx, format!("Reset {}: {}", spec.label, spec.format(spec.default)), 1.0);
+        }
+    }
+
+    fn cycle_view_mode(app: &mut LightcraftApp) {
+        if app.ui.fullscreen {
+            let _ = app.run("view.fullScreenPreview", json!({}));
+            let _ = app.run("view.gridToggle", json!({}));
+        } else if app.ui.view != ViewMode::Detail {
+            let _ = app.run("view.detail", json!({}));
+        } else {
+            let _ = app.run("view.fullScreenPreview", json!({}));
+        }
+    }
+
+    const fn top_group_index(button: ButtonId) -> Option<usize> {
+        match button {
+            ButtonId::Top1 => Some(0),
+            ButtonId::Top2 => Some(1),
+            ButtonId::Top3 => Some(2),
+            ButtonId::Top4 => Some(3),
+            ButtonId::Top5 => Some(4),
+            ButtonId::Top6 => Some(5),
+            ButtonId::Top7 => Some(6),
+            _ => None,
+        }
+    }
+
+    const fn group_top_button(idx: usize) -> Option<ButtonId> {
+        match idx {
+            0 => Some(ButtonId::Top1),
+            1 => Some(ButtonId::Top2),
+            2 => Some(ButtonId::Top3),
+            3 => Some(ButtonId::Top4),
+            4 => Some(ButtonId::Top5),
+            5 => Some(ButtonId::Top6),
+            6 => Some(ButtonId::Top7),
+            _ => None,
+        }
+    }
+
+    const fn bool_led(on: bool) -> LedState {
         if on { LedState::On } else { LedState::Off }
     }
 
-    fn command_led(app: &LightcraftApp, dev: Option<&lightcraft_engine::develop::DevelopSettings>, id: &str) -> LedState {
-        match id {
-            "panel.crop" => bool_led(app.ui.right == RightPanel::Crop),
-            "panel.masking" => bool_led(app.ui.right == RightPanel::Masking),
-            "develop.mixerSwapRBsRGB" => {
-                let active = dev.is_some_and(|d| d.ir_mix.as_ref().is_some_and(|m| m.mix == "swapRB"));
-                bool_led(active)
-            }
-            "view.showOriginal" => bool_led(app.ui.before_after == BeforeAfter::Original),
-            "view.beforeAfter" => bool_led(app.ui.before_after == BeforeAfter::SideBySide),
-            "view.beforeAfterSplit" => bool_led(app.ui.before_after == BeforeAfter::Split),
-            "view.clipping" => bool_led(app.ui.show_clipping),
-            "view.zoomToggle" => bool_led(!matches!(app.ui.zoom, Zoom::Fit)),
-            "tool.wbPicker" => bool_led(app.ui.tool == "wbPicker"),
-            _ => LedState::Off,
-        }
-    }
-
-    fn active_mask_adjust(app: &LightcraftApp) -> Option<LocalAdjustments> {
-        let mask_id = app.session.active_mask?;
-        let photo_id = app.session.active()?;
-        let dev = app.session.develop_of(photo_id)?;
-        dev.masks.iter().find(|m| m.id == mask_id).map(|m| m.adjust)
-    }
-
-    fn display_control_value(dev: &DevelopSettings, control: &str) -> Option<f64> {
-        if control == "wb.irTemp" || control == "wb.irTint" {
-            let perm = active_channel_permutation(dev);
-            if perm != [0, 1, 2] {
-                let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
-                return Some(if control == "wb.irTemp" { disp_t } else { disp_ti });
-            }
-        }
-        controls::get(dev, control)
-    }
-
-    fn apply_projected_ir_wb_delta(
-        app: &mut LightcraftApp,
-        control: &str,
-        spec: &controls::ControlSpec,
-        delta: f64,
-    ) -> Option<Result<serde_json::Value, String>> {
-        if control != "wb.irTemp" && control != "wb.irTint" {
-            return None;
-        }
-        let id = app.session.active()?;
-        let dev = app.session.develop_of(id)?;
-        let perm = active_channel_permutation(&dev);
-        if perm == [0, 1, 2] {
-            return None;
-        }
-        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
-        let (next_t, next_ti) = if control == "wb.irTemp" {
-            ((disp_t + delta).clamp(spec.min, spec.max), disp_ti)
-        } else {
-            (disp_t, (disp_ti + delta).clamp(spec.min, spec.max))
-        };
-        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
-        Some(app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})))
-    }
-
-    fn reset_projected_ir_wb(app: &mut LightcraftApp, control: &str, default_val: f64) -> Option<Result<serde_json::Value, String>> {
-        if control != "wb.irTemp" && control != "wb.irTint" {
-            return None;
-        }
-        let id = app.session.active()?;
-        let dev = app.session.develop_of(id)?;
-        let perm = active_channel_permutation(&dev);
-        if perm == [0, 1, 2] {
-            return None;
-        }
-        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
-        let (next_t, next_ti) = if control == "wb.irTemp" { (default_val, disp_ti) } else { (disp_t, default_val) };
-        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
-        Some(app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})))
+    const fn bool_ring(on: bool) -> (RingStyle, f64) {
+        if on { (RingStyle::Fan, 1.0) } else { (RingStyle::Off, 0.0) }
     }
 
     fn active_control_value(app: &LightcraftApp, control: &str) -> Option<f64> {
         let id = app.session.active()?;
         let dev = app.session.develop_of(id)?;
-        display_control_value(&dev, control)
+        controls::get(&dev, control)
     }
 
     fn active_flag(app: &LightcraftApp) -> Flag {
         app.session.active().and_then(|id| app.session.catalog.photo(id)).map_or(Flag::None, |p| p.flag)
-    }
-
-    fn active_rating(app: &LightcraftApp) -> u8 {
-        app.session.active().and_then(|id| app.session.catalog.photo(id)).map_or(0, |p| p.rating)
     }
 
     #[cfg(test)]
@@ -628,14 +686,20 @@ mod native {
         use lightcraft_ui_egui::Services;
 
         fn app_with_demo() -> (LightcraftApp, egui::Context) {
-            let app = LightcraftApp::new(Session::with_demo(), Services::default());
+            let mut app = LightcraftApp::new(Session::with_demo(), Services::default());
+            app.ui.view = ViewMode::Detail;
+            app.ui.right = RightPanel::Edit;
             (app, egui::Context::default())
         }
 
+        fn tap(button: ButtonId) -> Vec<MidiEvent> {
+            vec![MidiEvent::Input(XTouchEvent::Button { button, pressed: true }), MidiEvent::Input(XTouchEvent::Button { button, pressed: false })]
+        }
+
         #[test]
-        fn encoder_turn_adjusts_exposure_and_press_resets_it() {
+        fn encoder_turn_adjusts_exposure_and_repress_top1_toggles_clipping() {
             let (mut app, ctx) = app_with_demo();
-            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+            let mut state = ControllerState::new();
 
             let initial = active_control_value(&app, "light.exposure").unwrap_or(0.0);
             state.handle_events(
@@ -649,160 +713,110 @@ mod native {
             state.finish_interaction(&mut app);
 
             let raised = active_control_value(&app, "light.exposure").unwrap_or(0.0);
-            assert!(raised > initial + 0.5, "exposure should rise noticeably after clockwise ticks: {initial} -> {raised}");
+            assert!(raised > initial + 0.5, "exposure should rise: {initial} -> {raised}");
+            assert!(state.build_led_frame(&app).rings[0] > 22);
 
-            let frame = state.build_led_frame(&app);
-            assert!(frame.rings[0] > 22, "Trim ring should move right of center (22), got {}", frame.rings[0]);
+            // Re-pressing Top1 while in Group 1 toggles Clipping and blinks Top1 LED.
+            assert!(!app.ui.show_clipping);
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top1));
+            assert!(app.ui.show_clipping);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top1.index()], LedState::Blink);
 
-            // Push encoder 0 resets Exposure back to 0.0.
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 0, pressed: true })]);
-            let reset = active_control_value(&app, "light.exposure").unwrap_or(99.0);
-            assert!(reset.abs() < 1e-6, "encoder push should reset exposure to 0, got {reset}");
-
-            // Two Undos: first undoes reset, second undoes the coalesced turn in one step.
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom3, pressed: true })]);
-            let after_first_undo = active_control_value(&app, "light.exposure").unwrap_or(0.0);
-            assert!((after_first_undo - raised).abs() < 1e-6, "first undo restores raised value: {after_first_undo} vs {raised}");
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom3, pressed: true })]);
-            let after_second_undo = active_control_value(&app, "light.exposure").unwrap_or(99.0);
-            assert!((after_second_undo - initial).abs() < 1e-6, "second undo restores initial value in one step");
+            // Undo (Bottom1) undoes the entire coalesced exposure turn in one step.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Bottom1));
+            let after_undo = active_control_value(&app, "light.exposure").unwrap_or(99.0);
+            assert!((after_undo - initial).abs() < 1e-6);
         }
 
         #[test]
-        fn crop_masking_and_wb_picker_buttons_toggle_with_led_sync() {
+        fn mode_cycle_respects_fullscreen_and_supports_direct_chord_jump() {
             let (mut app, ctx) = app_with_demo();
-            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+            let mut state = ControllerState::new();
 
-            // Initially Bank 1 is active, Crop / Masking / WB Picker are off.
-            let initial_leds = state.build_led_frame(&app);
-            assert_eq!(initial_leds.buttons[ButtonId::Top1.index()], LedState::On);
-            assert_eq!(initial_leds.buttons[ButtonId::Top2.index()], LedState::Off);
-            assert_eq!(initial_leds.buttons[ButtonId::Top5.index()], LedState::Off);
-            assert_eq!(initial_leds.buttons[ButtonId::Top7.index()], LedState::Off);
-            assert_eq!(initial_leds.buttons[ButtonId::Top8.index()], LedState::Off);
+            // Normal Detail mode: cycling to IR-MONO opens section.irMono.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Bottom5));
+            assert_eq!(state.mode, ProcessingMode::IrMono);
+            assert!(app.ui.section_open("irMono"));
 
-            // Press Top 5 (Crop) and Top 2 (Bank 2).
-            state.handle_events(
-                &mut app,
-                &ctx,
-                vec![
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top2, pressed: true }),
-                ],
-            );
-            assert_eq!(app.ui.right, RightPanel::Crop);
-            let leds = state.build_led_frame(&app);
-            assert_eq!(leds.buttons[ButtonId::Top1.index()], LedState::Off);
-            assert_eq!(leds.buttons[ButtonId::Top2.index()], LedState::On);
-            assert_eq!(leds.buttons[ButtonId::Top5.index()], LedState::On);
+            // Enter Fullscreen via LayerB; switching mode must NOT exit fullscreen or open panels.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::LayerB));
+            assert!(app.ui.fullscreen);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::LayerB.index()], LedState::Blink);
 
-            // Press Top 8 (WB Picker) twice: toggles ON then OFF.
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top8, pressed: true })]);
-            assert_eq!(app.ui.tool, "wbPicker");
-            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top8.index()], LedState::On);
-
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top8, pressed: true })]);
-            assert_eq!(app.ui.tool, "");
-            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top8.index()], LedState::Off);
-        }
-
-        #[test]
-        fn masking_panel_routes_bank1_and_bank2_encoders_to_active_mask() {
-            let (mut app, ctx) = app_with_demo();
-            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
-
-            // Create a mask and open the Masking panel via Top 7.
-            let _ = app.run("mask.add", json!({"kind": "linear"}));
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top7, pressed: true })]);
-            assert_eq!(app.ui.right, RightPanel::Masking);
-            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Top7.index()], LedState::On);
-
-            // Bank 1 encoder 1 edits mask exposure without touching global exposure.
-            let global_before = active_control_value(&app, "light.exposure").unwrap_or(0.0);
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 6 })]);
-            state.finish_interaction(&mut app);
-            assert!((active_control_value(&app, "light.exposure").unwrap_or(0.0) - global_before).abs() < 1e-6);
-            let mask_exp = active_mask_adjust(&app).map_or(0.0, |a| a.exposure);
-            assert!(mask_exp > 0.4, "mask exposure should increase on Bank 1 knob 1, got {mask_exp}");
-            assert!(state.build_led_frame(&app).rings[0] > 22, "mask exposure LED ring should reflect positive shift");
-
-            // Bank 2 encoder 3 edits mask dehaze, and pushing it resets mask dehaze to 0.
-            state.handle_events(
-                &mut app,
-                &ctx,
-                vec![
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top2, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 2, delta: 6 }),
-                ],
-            );
-            state.finish_interaction(&mut app);
-            assert!(active_mask_adjust(&app).map_or(0.0, |a| a.dehaze) > 10.0);
-
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 2, pressed: true })]);
-            assert!(active_mask_adjust(&app).map_or(99.0, |a| a.dehaze).abs() < 1e-6);
-
-            // Closing Masking via Top 7 returns encoders to global develop settings.
-            state.handle_events(
-                &mut app,
-                &ctx,
-                vec![
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top7, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top1, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 4 }),
-                ],
-            );
-            state.finish_interaction(&mut app);
-            assert_ne!(app.ui.right, RightPanel::Masking);
-            assert!(active_control_value(&app, "light.exposure").unwrap_or(0.0) > global_before + 0.2);
-        }
-
-        #[test]
-        fn culling_buttons_toggle_pick_and_cycle_rating_with_led_sync() {
-            let (mut app, ctx) = app_with_demo();
-            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
-
+            // Hold Bottom5 + tap Top5 -> direct jump to IR-SUPERBLUE without disturbing fullscreen.
             state.handle_events(
                 &mut app,
                 &ctx,
                 vec![
                     MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: true }),
-                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom7, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: true }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Top5, pressed: false }),
+                    MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: false }),
                 ],
             );
-            assert_eq!(active_flag(&app), Flag::Pick);
-            assert_eq!(active_rating(&app), 1);
-            let leds = state.build_led_frame(&app);
-            assert_eq!(leds.buttons[ButtonId::Bottom5.index()], LedState::On);
-            assert_eq!(leds.buttons[ButtonId::Bottom7.index()], LedState::On);
+            assert_eq!(state.mode, ProcessingMode::IrSuperBlue);
+            assert!(app.ui.fullscreen, "fullscreen must stay active when switching modes");
 
-            // Pressing Pick again clears the flag.
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::Button { button: ButtonId::Bottom5, pressed: true })]);
-            assert_eq!(active_flag(&app), Flag::None);
-            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Bottom5.index()], LedState::Off);
+            // LayerB again returns from Fullscreen to Grid.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::LayerB));
+            assert!(!app.ui.fullscreen);
+            assert_ne!(app.ui.view, ViewMode::Detail);
         }
 
         #[test]
-        fn ir_temp_encoder_stays_perceptually_aligned_after_rb_swap() {
+        fn top2_swap_knob_and_top3_hsl_cycle_and_bottom_culling_work() {
             let (mut app, ctx) = app_with_demo();
-            let mut state = ControllerState::new(ControllerProfile::default_xtouch_mini());
+            let mut state = ControllerState::new();
 
-            // Enable R<->B swap, then turn Bank 1 encoder 7 (wb.irTemp) clockwise enough
-            // to cross an LED-ring step on the -200..+200 range.
-            let _ = app.run("develop.mixerSwapRBsRGB", json!({}));
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 6, delta: 8 })]);
-            state.finish_interaction(&mut app);
+            // Enter Group 2 (IR-FALSE-COLOR Mixes) and push Knob 1 -> Swap R<->B.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top2));
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 0, pressed: true })]);
+            let swapped = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| ops::has_ir_swap_or_mix(&d));
+            assert!(swapped);
+            assert_eq!(state.build_led_frame(&app).rings[0], 43, "Swap active should light full Fan ring");
 
-            let disp = active_control_value(&app, "wb.irTemp").unwrap_or(0.0);
-            let raw = app.session.active().and_then(|id| app.session.develop_of(id)).map_or(0.0, |d| d.wb.ir_temp);
-            assert!(disp > 25.0, "clockwise turn on swapped IR Temp should move display Temp positively, got {disp}");
-            assert!(raw < -25.0, "under R<->B swap, positive display Temp should unproject to negative sensor ir_temp, got {raw}");
-            let frame = state.build_led_frame(&app);
-            assert!(frame.rings[6] > 22, "swapped IR Temp LED ring should move right of center (22), got {}", frame.rings[6]);
+            // Enter Group 3 (HSL) and re-press to cycle Hue -> Sat -> Lum.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top3));
+            assert_eq!(state.hsl_channel, HslChannel::Hue);
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top3));
+            assert_eq!(state.hsl_channel, HslChannel::Sat);
 
-            // Pushing encoder 7 resets display IR Temp back to 0.
-            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 6, pressed: true })]);
-            let reset = active_control_value(&app, "wb.irTemp").unwrap_or(99.0);
-            assert!(reset.abs() < 1e-4, "push-to-reset should return display IR Temp to 0, got {reset}");
+            // Bottom7 = Pick, Bottom6 = Reject.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Bottom7));
+            assert_eq!(active_flag(&app), Flag::Pick);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Bottom7.index()], LedState::On);
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Bottom6));
+            assert_eq!(active_flag(&app), Flag::Reject);
+            assert_eq!(state.build_led_frame(&app).buttons[ButtonId::Bottom6.index()], LedState::On);
+        }
+
+        #[test]
+        fn top7_masks_group_creates_linear_mask_and_adjusts_local_exposure() {
+            let (mut app, ctx) = app_with_demo();
+            let mut state = ControllerState::new();
+
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top7));
+            assert_eq!(app.ui.right, RightPanel::Masking);
+
+            // Scroll Knob 5 to Linear Gradient and press Knob 5 to create it.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 4, delta: 1 })]);
+            assert_eq!(state.mask_extra, MaskExtraKind::Linear);
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderPress { index: 4, pressed: true })]);
+            assert!(app.session.active_mask.is_some(), "creating Linear mask should select it");
+
+            // Turn Knob 1 to adjust local Mask Exposure.
+            state.handle_events(&mut app, &ctx, vec![MidiEvent::Input(XTouchEvent::EncoderTurn { index: 0, delta: 4 })]);
+            let mask_exp = app
+                .session
+                .active()
+                .and_then(|id| app.session.develop_of(id))
+                .and_then(|d| d.masks.first().map(|m| m.adjust.exposure))
+                .unwrap_or(0.0);
+            assert!(mask_exp > 0.1, "local mask exposure should increase, got {mask_exp}");
+
+            // Returning to Group 1 switches back to Edit panel.
+            state.handle_events(&mut app, &ctx, tap(ButtonId::Top1));
+            assert_eq!(app.ui.right, RightPanel::Edit);
         }
     }
 }

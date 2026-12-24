@@ -68,6 +68,8 @@ use lightcraft_ui_egui::{LightcraftApp, Services, UiState};
 
 mod gpu_crash;
 mod ir_controller;
+#[cfg(any(target_os = "macos", windows))]
+mod ir_controller_ops;
 mod launch;
 mod launch_profile;
 mod nightly_session;
