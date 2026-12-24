@@ -712,6 +712,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     // the panel a tool panel took the place of, to put back when it closes, survives a ui.set
                     u.tool_return = app.ui.tool_return;
                     u.right_seen = app.ui.right_seen;
+                    u.ir_keyword_navigation = app.ui.ir_keyword_navigation.clone();
                     // (and what a panel toggle replaced, so pressing its key again still puts that back)
                     u.toggle_return = app.ui.toggle_return.clone();
                     u.right_shown_by_f8 = app.ui.right_shown_by_f8;
@@ -750,6 +751,14 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     if right_changed {
                         // noted now, as a command does: the next request may open a tool before a frame is drawn
                         app.ui.note_right();
+                    }
+                    if p.get("openSections").is_some()
+                        && app.ui.right == crate::state::RightPanel::Edit
+                        && let Some(photo) = app.session.active()
+                    {
+                        // An explicit choice of open sections supersedes this photo's automatic section.
+                        crate::ir_keywords::follow_photo(app, photo);
+                        app.ui.ir_keyword_navigation.section = None;
                     }
                     crate::i18n::set_language(app.ui.language);
                     ctx.request_repaint();

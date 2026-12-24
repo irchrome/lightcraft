@@ -58,6 +58,29 @@ fn copyright(h: &mut Headless) -> Value {
 }
 
 #[test]
+fn ir_keyword_rules_can_be_saved_from_the_keyboard_and_restored() {
+    let mut h = demo();
+    show(&mut h, "irKeywords");
+    let defaults = h.app.run("view.irKeywordSections", json!({})).unwrap();
+    click(&mut h, "field:irKeywordRules");
+    assert_eq!(h.request("ui.key", json!({"key": "A", "cmd": true}), T)["ok"], true);
+    assert_eq!(h.request("ui.text", json!({"text": "series-590=falsecolor"}), T)["ok"], true);
+    steps(&mut h);
+    assert_eq!(h.app.run("view.irKeywordSections", json!({})).unwrap(), defaults);
+    key(&mut h, "Tab");
+    let (_, save) = h.app.widget_hits.iter().find(|(name, _)| name == "button:irKeywordRulesSave").unwrap();
+    assert_eq!(h.view.ctx.memory(|memory| memory.focused()), Some(save.id));
+    key(&mut h, "Enter");
+    assert_eq!(h.app.run("view.irKeywordSections", json!({})).unwrap()["rules"], "series-590=falsecolor");
+    click(&mut h, "check:irKeywordSections");
+    assert_eq!(h.app.run("view.irKeywordSections", json!({})).unwrap()["on"], false);
+    click(&mut h, "button:irKeywordRulesRestore");
+    let restored = h.app.run("view.irKeywordSections", json!({})).unwrap();
+    assert_eq!(restored["rules"], defaults["rules"]);
+    assert_eq!(restored["on"], false);
+}
+
+#[test]
 fn esc_in_copyright_gives_the_text_back_and_leaves_settings_open() {
     let mut h = demo();
     show(&mut h, "import");
