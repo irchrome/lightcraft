@@ -1,4 +1,4 @@
-//! The Settings dialog (⌘,): General, Import, Performance (incl. where AI masks run), Display,
+//! The Settings dialog (⌘,): General, Import, IR Keywords, Performance (incl. where AI masks run), Display,
 //! Interface, Slideshow, Map, Faces, AI Denoise, AI Defringe, AI Agents.
 //!
 //! Changes apply immediately (no OK/Cancel). Where they are stored:
@@ -28,6 +28,7 @@ mod controls;
 mod display;
 mod general;
 mod import;
+mod ir_keywords;
 mod libraries;
 mod map;
 mod performance;
@@ -56,6 +57,7 @@ pub mod slide_titles;
 pub const TABS: &[(&str, &str)] = &[
     ("general", "General"),
     ("import", "Import"),
+    ("irKeywords", "IR Keywords"),
     ("performance", "Performance"),
     ("display", "Display"),
     ("interface", "Interface"),
@@ -77,6 +79,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &str) {
     let t = Tokens::get(ui.ctx());
     match tab {
         "import" => import_tab(app, ui, &t),
+        "irKeywords" => ir_keywords::show(app, ui, &t),
         "performance" => performance_tab(app, ui, &t),
         "display" => display_tab(app, ui, &t),
         "interface" => interface_tab(app, ui, &t),

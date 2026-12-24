@@ -194,6 +194,10 @@ pub struct AppSettings {
     /// The Keywording box: whole keyword paths, or grouped by the keyword they are inside.
     #[serde(deserialize_with = "lenient")]
     pub keyword_chips: KeywordChips,
+    /// Settings ▸ IR Keywords: open an Edit section based on the active photo's keywords.
+    pub ir_keyword_sections: bool,
+    /// User-editable keyword=section rules for automatic IR section selection.
+    pub ir_keyword_rules: super::IrKeywordRules,
     /// View ▸ Loupe Overlay ▸ Focus Point: draw the box the camera focused on (`view.focusPoint`).
     pub focus_point: bool,
     /// View ▸ Loupe Overlay ▸ Zoom to Focus Point: Toggle Zoom (Z) centres the zoomed view on the camera's focus point
@@ -268,6 +272,8 @@ impl Default for AppSettings {
             favorite_themes: Vec::new(),
             display_profile: String::new(),
             keyword_chips: KeywordChips::default(),
+            ir_keyword_sections: true,
+            ir_keyword_rules: Default::default(),
             focus_point: false,
             zoom_to_focus: true,
             loupe_info: LoupeInfo::default(),

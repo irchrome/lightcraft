@@ -34,6 +34,7 @@ pub mod headless;
 pub mod i18n;
 pub mod icons;
 pub mod ir_fork; // IR fork
+mod ir_keywords;
 pub mod lens_db;
 pub mod lightroom_import;
 pub mod links;
