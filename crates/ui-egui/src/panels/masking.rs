@@ -1767,6 +1767,29 @@ pub(crate) fn start_object(app: &mut LightcraftApp, ctx: &egui::Context, op: &st
     if needs_model(app, "object", op) {
         return;
     }
+    if op != "new"
+        && let (Some(pid), Some(mid)) = (app.session.active(), app.session.active_mask)
+        && let Some(d) = app.session.develop_of(pid)
+        && let Some(m) = d.masks.iter().find(|m| m.id == mid)
+        && let Some((last_idx, last)) = m.components.iter().enumerate().next_back()
+        && matches!(
+            (&last.op, op),
+            (lightcraft_develop::MaskOp::Add, "add")
+                | (lightcraft_develop::MaskOp::Subtract, "subtract")
+                | (lightcraft_develop::MaskOp::Intersect, "intersect")
+        )
+        && matches!(
+            &last.shape,
+            MaskShape::Object { hint, exclude, seg: None, detail, .. }
+                if hint.is_empty() && exclude.is_empty() && detail.is_empty()
+        )
+        && app.session.segmenter.pending_clicks().is_none_or(|q| (q.photo, q.mask, q.comp) != (pid, mid, last_idx))
+    {
+        let _ = app.run("segment.prepare", json!({}));
+        app.ui.tool = "object".into();
+        app.toast(ctx, crate::i18n::tr("Click the object to select it · ⌥-click leaves a part out"));
+        return;
+    }
     let r = if op == "new" {
         app.run_typed("mask.add", json!({"kind": "object"}))
     } else {

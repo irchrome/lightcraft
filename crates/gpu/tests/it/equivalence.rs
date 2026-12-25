@@ -2299,6 +2299,51 @@ fn mask_ir_channel_mix_matches_cpu_and_cache() {
     s.masks[0].adjust.ir_mix = MaskIrMix::RotateRBG;
     verify("overlap cached switch to rotateRBG", &s, &req, Some(&cache));
 
+    // Multi-object mask: add an empty waiting Object component + a second segmented Object component
+    // onto an already-swapped mask with a warm StageCache.
+    {
+        let seg_box = |x0: usize, x1: usize| {
+            let side = 32usize;
+            let mut logits = vec![-10.0f32; side * side];
+            for y in 6..26 {
+                for x in x0..x1 {
+                    logits[y * side + x] = 10.0;
+                }
+            }
+            lightcraft_develop::SegMask::from_logits(side, &logits)
+        };
+        let mut multi = s.clone();
+        multi.masks = vec![Mask {
+            id: 5,
+            name: "MultiObject".into(),
+            visible: true,
+            invert: false,
+            refine: 0.0,
+            on_photo: true,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Object { hint: vec![Point::new(0.25, 0.5)], exclude: vec![], seg: Some(seg_box(4, 12)), detail: vec![], edge: 0.0 },
+            }],
+            adjust: LocalAdjustments { ir_mix: MaskIrMix::RotateRBG, ir_strength: 100.0, ..Default::default() },
+        }];
+        verify("multi-object first object", &multi, &req, Some(&cache));
+        multi.masks[0].components.push(MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+        });
+        multi.masks[0].components.push(MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Object { hint: vec![Point::new(0.75, 0.5)], exclude: vec![], seg: Some(seg_box(20, 28)), detail: vec![], edge: 0.0 },
+        });
+        verify("multi-object second object added after swap", &multi, &req, Some(&cache));
+    }
+
     // Windowed render parity.
     let win_req = RenderRequest { window: Some(lightcraft_pipeline::PixelWindow { x: 32, y: 24, w: 96, h: 64 }), ..req };
     verify("windowed overlap", &s, &win_req, None);

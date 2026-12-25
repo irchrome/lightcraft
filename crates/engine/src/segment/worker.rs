@@ -67,6 +67,7 @@ pub enum Kind {
     Detail {
         prompt: Prompt,
         region: [f64; 4],
+        coarse: Option<SegMask>,
     },
     /// Panics (tests of the worker's recovery).
     #[cfg(test)]
@@ -717,7 +718,7 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
         },
         Kind::Subject { focus } => Operation::Subject(focus.map(|(x, y)| [x, y])),
         Kind::Clicks(clicks) => Operation::Clicks(clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()),
-        Kind::Detail { prompt, region: r } => {
+        Kind::Detail { prompt, region: r, .. } => {
             region = Some(r);
             let (rw, rh) = (r[2] - r[0], r[3] - r[1]);
             if !(rw > 0.0 && rh > 0.0) {
@@ -819,6 +820,82 @@ fn open_text_owlv2(m: &mut OpenMasks, cache: &mut LoadedEncoded, shared: &Shared
     };
     let (sam2, owl) = m.sam2_and_owlv2()?;
     Ok(owl.segment_text(owl_enc, sam2, sam2_enc, text)?.map(|p| SegMask::from_logits(SAM2_MASK_SIDE, &p.logits)))
+}
+
+/// For a coarse full-photo segmentation `coarse` and a zoomed `region = [rx0, ry0, rx1, ry1]`,
+/// returns `(coarse_positive_fraction_in_region, optional_box_xyxy_in_region)` in `region`-local
+/// `[0, 1]` coordinates.
+fn coarse_in_region(coarse: &SegMask, region: [f64; 4]) -> Option<(f32, Option<[f32; 4]>)> {
+    let side = coarse.side as usize;
+    if side == 0 {
+        return None;
+    }
+    let logits = coarse.logits()?;
+    let bounds = coarse.bounds()?;
+    let (bw, bh) = (bounds[2] - bounds[0], bounds[3] - bounds[1]);
+    let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
+    if !(bw > 0.0 && bh > 0.0 && rw > 0.0 && rh > 0.0) {
+        return None;
+    }
+    let cell_w = bw / side as f64;
+    let cell_h = bh / side as f64;
+    let mut total_in_region = 0usize;
+    let mut pos_in_region = 0usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for iy in 0..side {
+        let cy0 = bounds[1] + iy as f64 * cell_h;
+        let cy1 = cy0 + cell_h;
+        let cy = 0.5 * (cy0 + cy1);
+        if cy < region[1] || cy > region[3] {
+            continue;
+        }
+        for ix in 0..side {
+            let cx0 = bounds[0] + ix as f64 * cell_w;
+            let cx1 = cx0 + cell_w;
+            let cx = 0.5 * (cx0 + cx1);
+            if cx < region[0] || cx > region[2] {
+                continue;
+            }
+            total_in_region += 1;
+            if logits.get(iy * side + ix).copied().unwrap_or(-16.0) > 0.0 {
+                pos_in_region += 1;
+                x0 = x0.min(cx0);
+                y0 = y0.min(cy0);
+                x1 = x1.max(cx1);
+                y1 = y1.max(cy1);
+            }
+        }
+    }
+    if total_in_region == 0 {
+        return None;
+    }
+    let frac = pos_in_region as f32 / total_in_region as f32;
+    let bbox = if pos_in_region > 0 && x1 > x0 && y1 > y0 {
+        let lx0 = ((x0 - region[0]) / rw).clamp(0.0, 1.0) as f32;
+        let ly0 = ((y0 - region[1]) / rh).clamp(0.0, 1.0) as f32;
+        let lx1 = ((x1 - region[0]) / rw).clamp(0.0, 1.0) as f32;
+        let ly1 = ((y1 - region[1]) / rh).clamp(0.0, 1.0) as f32;
+        (lx1 > lx0 && ly1 > ly0).then_some([lx0, ly0, lx1, ly1])
+    } else {
+        None
+    };
+    Some((frac, bbox))
+}
+
+/// Whether a zoomed detail pass catastrophically collapsed a non-trivial coarse object selection
+/// (e.g. picking a single leaf inside a zoomed bush crop when no negative exclusion click asked
+/// to shrink it, or dropping one of multiple clicked objects).
+fn detail_collapsed(coarse_frac: Option<f32>, fine_logits: &[f32], pos_clicks: usize, has_neg_click: bool) -> bool {
+    if has_neg_click || fine_logits.is_empty() {
+        return false;
+    }
+    let Some(c_frac) = coarse_frac.filter(|&f| f >= 0.02) else {
+        return false;
+    };
+    let fine_pos = fine_logits.iter().filter(|&&v| v > 0.0).count();
+    let fine_frac = fine_pos as f32 / fine_logits.len() as f32;
+    let min_ratio = if pos_clicks >= 2 { 0.55 } else { 0.35 };
+    fine_frac < c_frac * min_ratio
 }
 
 fn ben2_mask(logits: Option<&[f32]>, invert: bool) -> Option<SegMask> {
@@ -988,7 +1065,7 @@ fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super:
             false => Err(Failure::Model("a test error on the GPU".into())),
             true => Ok(None),
         },
-        Kind::Detail { prompt, region } => {
+        Kind::Detail { prompt, region, coarse } => {
             let input = render(job)?;
             let m = open_model(state, shared, dirs, job.cpu, failed)?;
             let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
@@ -1003,12 +1080,24 @@ fn run_open_job(state: &mut State, shared: &Shared, job: &mut Job, dirs: &super:
                         .filter(|(x, y, _)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y))
                         .map(|(x, y, positive)| lightcraft_segment::Click { x: x as f32, y: y as f32, positive })
                         .collect();
-                    if !inside.iter().any(|c| c.positive) {
+                    let pos_count = inside.iter().filter(|c| c.positive).count();
+                    if pos_count == 0 {
                         return Ok(None);
                     }
+                    let has_neg = inside.iter().any(|c| !c.positive);
+                    let prior = coarse.as_ref().and_then(|c| coarse_in_region(c, region));
                     let sam2 = m.sam2()?;
                     let enc = sam2.encode(&input.rgb, input.w, input.h)?;
-                    let p = sam2.segment_clicks_guided(&enc, &inside, &[])?;
+                    let p = if pos_count == 1
+                        && let Some((_, Some(bx))) = prior
+                    {
+                        sam2.segment_box(&enc, bx, &inside)?
+                    } else {
+                        sam2.segment_clicks_guided(&enc, &inside, &[])?
+                    };
+                    if detail_collapsed(prior.map(|(f, _)| f), &p.logits, pos_count, has_neg) {
+                        return Ok(None);
+                    }
                     Ok(Some(SegMask::from_logits_in(SAM2_MASK_SIDE, &p.logits, region)))
                 }
                 Prompt::Text(text) => {
@@ -1100,7 +1189,7 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&st
             false => Err(Failure::Model("a test error on the GPU".into())),
             true => Ok(None),
         },
-        Kind::Detail { prompt, region } => {
+        Kind::Detail { prompt, region, .. } => {
             let input = render(job)?;
             let m = model(state, shared, &job.dir, job.cpu, failed)?;
             let t = web_time::Instant::now();
@@ -1491,5 +1580,47 @@ mod tests {
         assert!(b.fallback.as_deref().is_some_and(|f| f.contains("device lost")), "{b:?}");
         assert_eq!((b.encode_ms, b.analyze_ms), (Some(812), Some(900)), "the last photo's times");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn coarse_box_in_region_and_detail_collapse_guard_protect_whole_object_selections() {
+        // Coarse bush covers [0.60..0.67, 0.58..0.64] on a 64x64 grid; zoomed region is [0.58, 0.53, 0.70, 0.69].
+        let side = 64usize;
+        let mut logits = vec![-8.0f32; side * side];
+        for y in 0..side {
+            let ny = (y as f64 + 0.5) / side as f64;
+            for x in 0..side {
+                let nx = (x as f64 + 0.5) / side as f64;
+                if (0.60..=0.67).contains(&nx) && (0.58..=0.64).contains(&ny) {
+                    logits[y * side + x] = 6.0;
+                }
+            }
+        }
+        let coarse = SegMask::from_logits(side, &logits);
+        let region = [0.58, 0.53, 0.70, 0.69];
+        let (frac, bbox) = coarse_in_region(&coarse, region).expect("coarse in region");
+        let bx = bbox.expect("bounding box inside region");
+        assert!(frac > 0.15 && frac < 0.35, "expected ~22% coverage in region, got {frac}");
+        assert!(bx[0] > 0.10 && bx[2] < 0.85 && bx[1] > 0.25 && bx[3] < 0.75, "mapped box: {bx:?}");
+
+        // Single-leaf collapse (~1.5% of region) without negative clicks is rejected.
+        let mut collapsed = vec![-8.0f32; 64 * 64];
+        for y in 30..38 {
+            for x in 30..38 {
+                collapsed[y * 64 + x] = 6.0;
+            }
+        }
+        assert!(detail_collapsed(Some(frac), &collapsed, 1, false));
+        // With a negative exclusion click, shrinking is intentional and allowed.
+        assert!(!detail_collapsed(Some(frac), &collapsed, 1, true));
+
+        // Genuine edge refinement preserving the bush (~20% of region) is accepted.
+        let mut refined = vec![-8.0f32; 64 * 64];
+        for y in 20..44 {
+            for x in 12..46 {
+                refined[y * 64 + x] = 6.0;
+            }
+        }
+        assert!(!detail_collapsed(Some(frac), &refined, 1, false));
     }
 }
