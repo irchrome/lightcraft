@@ -727,6 +727,15 @@ impl Session {
         d.optics.remove_ca = false;
         d.optics.ca_red = 0.0;
         d.optics.ca_blue = 0.0;
+        // Feed the pre-IR-swap base mixer into RGB-trained segmentation models so changing
+        // global IR channel swaps (including degenerate `monoRed`) neither invalidates cached
+        // image embeddings nor collapses colour contrast between sky, foliage and objects.
+        if lightcraft_pipeline::ir_swap::active_hub_ir_mix(&d).is_some()
+            && let Some(ir) = d.ir_mix.as_ref()
+        {
+            d.channel_mixer = ir.base;
+        }
+        d.ir_mix = None;
         let content = crate::media::content_key(p);
         let mut h = mix(0xcbf2_9ce4_8422_2325, d.hash64());
         h = mix(h, id.0);
@@ -1174,7 +1183,7 @@ impl Session {
         }) {
             Ok(()) => {
                 polled.changed = true;
-                if self.active() == Some(photo) && (!self.segmenter.uses_open_stack() || seg_side < 320) {
+                if self.active() == Some(photo) && !self.segmenter.uses_open_stack() && seg_side < 320 {
                     polled.refine = Some(mask);
                 }
             }
@@ -1251,7 +1260,7 @@ impl Session {
         let Some(region) = detail_region(&seg, aspect) else { return Ok(false) };
         #[cfg(feature = "sam")]
         {
-            let kind = worker::Kind::Detail { prompt, region };
+            let kind = worker::Kind::Detail { prompt, region, coarse: Some(seg) };
             let tag = Tag::Detail { photo: id, mask, comp, shape: strip_detail(shape) };
             if self.segmenter.background {
                 if self.segmenter.detail_busy() {
@@ -1438,7 +1447,9 @@ impl Session {
                     Ok(()) => {
                         polled.changed = true;
                         // (a Subject's selection is not refined by a zoomed-in pass, which would ask for people again)
-                        polled.refine = (!as_subject).then_some(mask);
+                        if !as_subject && !self.segmenter.uses_open_stack() {
+                            polled.refine = Some(mask);
+                        }
                     }
                     Err(e) => polled.messages.push(e.to_string()),
                 }
@@ -1473,7 +1484,7 @@ impl Session {
                 match r {
                     Ok(_) => {
                         polled.changed = true;
-                        if !self.segmenter.uses_open_stack() || seg_side < 320 {
+                        if !self.segmenter.uses_open_stack() && seg_side < 320 {
                             polled.refine = self.active_mask;
                         }
                         if let Some(id) = self.active_mask.filter(|_| self.masks_past_limit(photo).len() > left_out) {

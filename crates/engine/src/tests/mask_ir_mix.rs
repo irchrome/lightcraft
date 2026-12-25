@@ -240,3 +240,86 @@ fn s5_mask_effects_full_partial_legacy_and_export_import() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Global IR swap preset changes keep `segment_key` stable and feed the pre-IR base mixer
+/// (not degenerate `monoRed` or swapped false-colour channels) into AI segmentation models.
+#[test]
+fn global_ir_swap_keeps_segment_key_and_uses_base_mixer_for_ai_masks() {
+    use lightcraft_pipeline::ir_swap::{IrMix, choose_ir_mix};
+
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let (key_base, d_base) = s.segment_key(id).unwrap();
+
+    for preset in [IrMix::SwapRB, IrMix::SwapRG, IrMix::RotateRBG, IrMix::MonoRed] {
+        let mut d = (*s.develop_of(id).unwrap()).clone();
+        choose_ir_mix(&mut d, preset).unwrap();
+        s.set_develop(id, d, "IR Swap").unwrap();
+
+        let (key_after, seg_d) = s.segment_key(id).unwrap();
+        assert_eq!(key_after, key_base, "global IR preset {preset:?} must not invalidate AI embedding cache");
+        assert_eq!(seg_d.channel_mixer, d_base.channel_mixer, "AI segmentation sees pre-IR base mixer for {preset:?}");
+        assert!(seg_d.ir_mix.is_none());
+    }
+}
+
+/// Adding a second Object component after setting `ir_mix` on a mask (including with an empty
+/// waiting Object component in between, as happens when clicking `+ -> Object` twice) applies
+/// the mask's local IR swap across both objects identically.
+#[test]
+fn adding_second_object_to_already_swapped_mask_applies_swap_to_both_objects() {
+    use lightcraft_develop::SegMask;
+    use lightcraft_pipeline::{RenderRequest, SourceInfo, ir_swap::IrMix, ir_swap::choose_ir_mix, render};
+    use lightcraft_raster::Rgb32f;
+
+    let seg_rect = |x0: usize, x1: usize| {
+        let side = 32usize;
+        let mut logits = vec![-12.0f32; side * side];
+        for y in 8..24 {
+            for x in x0..x1 {
+                logits[y * side + x] = 12.0;
+            }
+        }
+        serde_json::to_value(SegMask::from_logits(side, &logits)).unwrap()
+    };
+
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    choose_ir_mix(&mut d, IrMix::SwapRB).unwrap();
+    s.set_develop(id, d, "Global SwapRB").unwrap();
+
+    // 1. Add Object 1 (left side x in 4..12), then set mask IR swap to RotateRBG.
+    s.execute("mask.add", &json!({"kind": "object", "points": [[0.25, 0.5]], "seg": seg_rect(4, 12)})).unwrap();
+    let mid = s.active_mask.unwrap();
+    s.execute("mask.adjust", &json!({"id": mid, "values": {"ir_mix": "rotateRBG"}})).unwrap();
+
+    // 2. Add an empty waiting Object component, then add Object 2 (right side x in 20..28).
+    s.segmenter.dir = None;
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.masks[0].components.push(lightcraft_develop::MaskComponent {
+        name: None,
+        op: lightcraft_develop::MaskOp::Add,
+        invert: false,
+        shape: lightcraft_develop::MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+    });
+    s.set_develop(id, d, "Waiting Object").unwrap();
+    s.execute("mask.addComponent", &json!({"id": mid, "op": "add", "kind": "object", "points": [[0.75, 0.5]], "seg": seg_rect(20, 28)})).unwrap();
+
+    let final_d = (*s.develop_of(id).unwrap()).clone();
+    assert_eq!(final_d.masks[0].adjust.ir_mix, MaskIrMix::RotateRBG);
+    assert_eq!(final_d.masks[0].components.len(), 3);
+
+    // Uniform chromatic foliage-like IR scene: both objects must render the exact same RotateRBG colour,
+    // distinct from the unmasked SwapRB background.
+    let (w, h) = (64, 64);
+    let src = Rgb32f { width: w, height: h, data: vec![[0.62, 0.24, 0.14]; w * h] };
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let out = render(&src, &info, &final_d, &RenderRequest::fit(w, h)).image;
+
+    let bg = out.data[2 * w + 2];
+    let obj1 = out.data[32 * w + 16]; // x = 0.25 (inside Object 1)
+    let obj2 = out.data[32 * w + 48]; // x = 0.75 (inside Object 2)
+    assert_eq!(obj1, obj2, "second added object must receive the exact same local IR swap as the first object");
+    assert_ne!(obj2, bg, "second added object must differ from the global swap background");
+}

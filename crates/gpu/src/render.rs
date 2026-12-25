@@ -2515,6 +2515,14 @@ fn masks(
                     own = Some(eval_seg_gpu(cx, lin, &prep.log_l, &alpha, seg.as_ref(), detail, *edge, comp.invert, frame, w, h));
                     None
                 }
+                MaskShape::Object { hint, seg: None, detail, .. } if hint.is_empty() && detail.is_empty() && !comp.invert => {
+                    own = Some(cx.zeroed(n));
+                    None
+                }
+                MaskShape::Prompt { seg: None, detail, .. } if detail.is_empty() && !comp.invert => {
+                    own = Some(cx.zeroed(n));
+                    None
+                }
                 _ => None,
             };
             let plane = match kind {

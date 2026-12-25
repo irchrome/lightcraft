@@ -1493,7 +1493,9 @@ fn object_tool(
         let exclude = ui.input(|i| i.modifiers.alt);
         match app.run_typed("mask.objectPoint", json!({"x": n.x, "y": n.y, "exclude": exclude})) {
             Ok(_) => {
-                if let Some(mid) = app.session.active_mask {
+                if !app.session.segmenter.uses_open_stack()
+                    && let Some(mid) = app.session.active_mask
+                {
                     app.ui.detail_due = Some((app.tick_now() + 1.0, mid));
                 }
             }
