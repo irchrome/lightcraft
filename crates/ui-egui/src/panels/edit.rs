@@ -7,7 +7,6 @@ use egui::epaint::{Mesh, Vertex};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, DevelopSettings, Section, Track, WbMode, controls};
-use lightcraft_engine::cmd::dcp_profiles::is_dcp_id;
 use lightcraft_geom::Point;
 use lightcraft_pipeline::{PARAM_AMOUNTS, ParametricGraph};
 use lightcraft_raster::Histogram;

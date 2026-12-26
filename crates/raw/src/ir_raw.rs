@@ -410,20 +410,30 @@ mod tests {
     fn compressed_orf_decodes_measured_profile_and_rejects_unverified_fields() {
         let original = profile_fields();
         let bytes = compressed_fixture(compressed_exif(&original), 16, compressed_strip());
+        let expected = [32, 0, 64, 0, 0, 0, 0, 0, 4, 0, 34, 0, 0, 0, 0, 0];
         let img = crate::decode(&bytes).unwrap();
         assert_eq!(img.bits, 12);
         let RawData::U16(s) = &img.data else { panic!("expected u16") };
-        assert_eq!(s, &[32, 0, 64, 0, 0, 0, 0, 0, 4, 0, 34, 0, 0, 0, 0, 0]);
+        assert_eq!(s, &expected);
         assert!(crate::probe_info(&bytes).is_ok());
+
+        // Direct check on the fork fallback (`try_olympus12`), since `craft_raw` in v0.24+
+        // also ships a general ORF decoder and only falls back on `RawError::Unsupported`.
+        let fb_img = super::fallback_decode(&bytes, Some(RawFormat::Orf), Mode::Full).expect("measured profile matched").unwrap();
+        assert_eq!(fb_img.bits, 12);
+        let RawData::U16(fb_s) = &fb_img.data else { panic!("expected u16") };
+        assert_eq!(fb_s, &expected);
+        assert!(super::fallback_decode(&bytes, Some(RawFormat::Orf), Mode::Header).is_some_and(|r| r.is_ok()));
 
         let mut unverified = original.clone();
         unverified[1].1 = Value::Short(vec![1]);
         let bad = compressed_fixture(compressed_exif(&unverified), 16, compressed_strip());
-        assert!(matches!(crate::decode(&bad), Err(RawError::Unsupported(_))));
-        assert!(matches!(crate::probe_info(&bad), Err(RawError::Unsupported(_))));
+        assert!(matches!(super::fallback_decode(&bad, Some(RawFormat::Orf), Mode::Full), Some(Err(RawError::Unsupported(_)))));
+        assert!(matches!(super::fallback_decode(&bad, Some(RawFormat::Orf), Mode::Header), Some(Err(RawError::Unsupported(_)))));
 
         let bad_bits = compressed_fixture(compressed_exif(&original), 14, compressed_strip());
-        assert!(matches!(crate::decode(&bad_bits), Err(RawError::Unsupported(_))));
+        assert!(matches!(super::fallback_decode(&bad_bits, Some(RawFormat::Orf), Mode::Full), Some(Err(RawError::Unsupported(_)))));
+        assert!(matches!(super::fallback_decode(&bad_bits, Some(RawFormat::Orf), Mode::Header), Some(Err(RawError::Unsupported(_)))));
     }
 
     #[test]

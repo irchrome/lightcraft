@@ -17,7 +17,6 @@
 
 #[cfg(feature = "sam")]
 pub(crate) mod download;
-#[cfg(feature = "sam")]
 mod paste;
 #[cfg(feature = "sam")]
 mod worker;
@@ -2104,10 +2103,7 @@ mod tests {
             .unwrap();
         let polled = s.segment_poll();
         assert!(polled.messages.is_empty(), "{:?}", polled.messages);
-        assert_eq!(
-            s.segmenter.pending_clicks(),
-            Some(&PendingClicks { photo, mask: 7, comp: 0, sent_as: 0, hint: vec![point], exclude: vec![] })
-        );
+        assert_eq!(s.segmenter.pending_clicks(), Some(&PendingClicks { photo, mask: 7, comp: 0, sent_as: 0, hint: vec![point], exclude: vec![] }));
         // Drain worker job cleanly before deleting tempdir.
         let t = web_time::Instant::now();
         while s.segmenter.busy() && t.elapsed() < std::time::Duration::from_secs(5) {

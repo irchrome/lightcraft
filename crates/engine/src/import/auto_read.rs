@@ -322,6 +322,7 @@ impl AutoReader {
             outliers: r.info.kind == lightcraft_catalog::MediaKind::Raw,
             infrared,
             lens: None,
+            debayer: Default::default(),
             reduced: None,
         }
     }

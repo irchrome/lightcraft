@@ -179,7 +179,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let rule = s.media.matching_debayer_rule(photo).cloned();
                 let profile = s.media.camera_profile_of(photo);
                 let lens = crate::media::chosen_lens(photo);
-                let facts = s.media.source_facts_for(photo, s.source_info(id), profile.as_ref().map(|(id, _)| id.as_str()), lens.as_deref());
+                let facts = s.media.source_facts(photo, s.source_info(id), profile.as_ref().map(|(id, _)| id.as_str()), lens.as_deref());
                 Ok(json!({
                     "camera": photo.meta.camera,
                     "serial": photo.meta.serial_number,

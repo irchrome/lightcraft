@@ -3270,7 +3270,7 @@ fn mask_ir_channel_mix_matches_cpu_and_cache() {
     let u16_deep = render(&src, &info, &s, &u16_req).deep.expect("CPU U16 deep");
     if let lightcraft_pipeline::DeepSamples::U16(samples) = &u16_deep.samples {
         let mut max_lsb = 0u8;
-        for (px, chunk) in u8_ref.data.iter().zip(samples.chunks_exact(3)) {
+        for (px, chunk) in u8_ref.data.iter().zip(samples.as_chunks::<3>().0) {
             for c in 0..3 {
                 let q8 = ((u32::from(chunk[c]) * 255 + 32767) / 65535) as u8;
                 max_lsb = max_lsb.max(px[c].abs_diff(q8));

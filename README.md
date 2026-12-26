@@ -1,6 +1,6 @@
 # LightCraft IR
 
-A free, open-source, pure-Rust photo library and non-destructive RAW editor for **infrared and monochrome photography** — an independent fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) rebased on upstream `v0.23.0`.
+A free, open-source, pure-Rust photo library and non-destructive RAW editor for **infrared and monochrome photography** — an independent fork of [storytold/lightcraft](https://github.com/storytold/lightcraft) rebased on upstream `v0.24.0`.
 
 Open an IR RAW file, set white balance where you want it, swap channels or dial in an Aerochrome look, and keep editing non-destructively — **no custom DCP profiles, no intermediate TIFFs**.
 
@@ -97,11 +97,11 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
   - **Keyword-driven section opening:** tagging photos with filter keywords (`590nm`, `aerochrome`, `superblue`, `irmono`, `debayer`, or custom aliases in `Settings ▸ IR Keywords`) automatically opens the right Edit section when you select the photo.
 - **Native MIDI hardware controller (`Behringer X-Touch Mini` Mode-Aware V2, macOS & Windows):** plug-and-play USB MIDI (`midir`) with a 5-mode × 7-group IR workflow (`IR-FALSE-COLOR`, `IR-MONO`, `MONO / DEBAYER`, `AEROCHROME`, `IR-SUPERBLUE`), hardware-icon bottom row (`Undo`, `Redo`, `Prev`, `Next`, `Mode ↻`, `Reject`, `Pick`, `WB Picker`), AI mask creation & local routing, Fine mode (`0.25×`), `Grid → Detail → Fullscreen` cycle, push-to-reset, Undo grouping, bidirectional LED rings, and 60 mm fader zoom.
 - **Accurate IR white balance, neutral mixes & highlight protection:** pole-free `wb.irTemp` / `wb.irTint` (`±200`) for DCP-free RAWs on built-in `Color`, clean spectral camera matrices for extreme-WB IR RAWs, perceptual Temp/Tint projection across all 6 RGB channel permutations, `1300 K` lower Kelvin floor, post-WB `HueSatMap` / `LookTable` evaluation for both `.dcp` profiles and DNGs, `HighlightClipMap` highlight neutrality under strong WB shifts (CPU + GPU), and single-step `Undo` swap reset on profile switch.
-- **GPU-accelerated Open AI Masking (`SAM 2.1`, `BEN2`, `EoMT`, `OWLv2`):** permissive Apache-2.0 / MIT local interactive segmentation, foreground matting (with degenerate landscape-fill fallback), semantic Subject/Sky/Background masks, and open-vocabulary text masks running alongside SAM 3 ([`tools/install-open-masks.sh`](tools/install-open-masks.sh)), with full `wgpu` GPU neural execution for `BEN2` and `EoMT`.
+- **GPU-accelerated Open AI Masking (`SAM 2.1`, `BEN2`, `EoMT`, `OWLv2`) & Per-Mask IR Channel Mixing:** permissive Apache-2.0 / MIT local interactive segmentation, foreground matting (with degenerate landscape-fill fallback), semantic Subject/Sky/Background masks, and open-vocabulary text masks running alongside SAM 3 ([`tools/install-open-masks.sh`](tools/install-open-masks.sh)), full `wgpu` GPU neural execution for `BEN2` and `EoMT`, pre-IR embedding cache preservation across global IR swaps, and independent per-mask **`IR Channel Mix`** (`Inherit`, `Base`, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G` with `Strength` and `Preserve Luminance`).
 - **Soft gamut compression (`ir_gamut`):** ACES Reference Gamut Compression on CPU and GPU (active only with a user `.dcp`, non-neutral channel mixer, or wide IR WB) to prevent flat yellow/cyan fills in saturated IR skies while leaving normal photos untouched.
 - **Camera-bound `.dcp` profiles & Lightroom recovery:** `.dcp` profiles match strictly by `UniqueCameraModel` and recover missing camera/lens metadata from imported `.lrcat` catalogs and RAW EXIF headers.
 - **Extended RAW decoding:** compressed 12-bit Olympus `.ORF` support (`ir_olympus12`), optional local Nikon High Efficiency `.NEF` (`HE` / `HE★`), and automatic NEF capability re-probe.
-- **Standalone macOS app, Linux `.deb`/`.rpm`, & isolated Alpha/test flavors:** distinct infrared praying-mantis app icon, disabled upstream auto-update checks, isolated side-by-side `LightCraft IR 0.23 Alpha` / feature test macOS bundles (`tools/install-macos-app.sh`), and Linux `.deb` / `.rpm` packaging (`tools/package-linux-ir.sh`).
+- **Standalone macOS app, Linux `.deb`/`.rpm`, & isolated Alpha/test flavors:** distinct infrared praying-mantis app icon, disabled upstream auto-update checks, isolated side-by-side `LightCraft IR 0.24 Alpha` / feature test macOS bundles (`tools/install-macos-app.sh`), and Linux `.deb` / `.rpm` packaging (`tools/package-linux-ir.sh`).
 
 ## Quick IR Workflow
 
@@ -116,7 +116,7 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
 See [`AGENTS.md`](AGENTS.md), [`IR-FORK.md`](IR-FORK.md), [`docs/IR-FORK-INVENTORY.md`](docs/IR-FORK-INVENTORY.md), and [`docs/roadmap-ir-2027.md`](docs/roadmap-ir-2027.md).
 
 ```sh
-./tools/install-macos-app.sh --flavor alpha --install   # macOS side-by-side 0.23 Alpha app
+./tools/install-macos-app.sh --flavor alpha --install   # macOS side-by-side 0.24 Alpha app
 ./tools/package-linux-ir.sh --formats "deb rpm"         # Linux .deb and .rpm via nfpm
 ```
 

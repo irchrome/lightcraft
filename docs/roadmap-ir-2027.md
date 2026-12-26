@@ -1,6 +1,6 @@
 # LightCraft IR — 2027 Strategy & Roadmap
 
-> **Status:** Active plan · **Latest release:** `v0.23.0-ir.1-beta.2` (`ir` branch advancing toward `beta.3` / `v0.24-ir`) · **Updated:** 2026-12-24
+> **Status:** Active plan · **Latest release:** `v0.23.0-ir.1-beta.3` (`ir` branch rebased onto upstream `v0.24.0` as `0.24.0-ir.1-beta.1`) · **Updated:** 2026-12-26
 >
 > This document tracks **LightCraft IR** fork strategy and 2027 milestones. Upstream parity tracking stays untouched in [`ROADMAP.md`](../ROADMAP.md).
 
@@ -10,12 +10,14 @@ LightCraft IR has crossed the core feature-parity threshold for infrared and mon
 
 In **2027**, the goal shifts from adding isolated features to building a **complete, fast, end-to-end spectral photography ecosystem** — covering **Infrared (550–850 nm), Aerochrome / 80A, SuperBlue, Monochrome Sensors, and Ultraviolet (320–400 nm)** — from fast culling to multi-device storage sync and a focused mobile companion.
 
-### Recently Landed on `ir` (Dec 23–24, 2026 — ahead of Q1 schedule)
+### Recently Landed on `ir` (Dec 23–26, 2026 — ahead of Q1 schedule)
 
-- **Performance Pack & Full `wgpu` AI Masking (`e7f404c8f`, `b3c69e55b`, `c4f14d739`, `a98611dfa`):** GPU tile noise model (`nrcj.wgsl`), GPU `highlight_clip` white balance (`map.wgsl`), faster AI mask guided filter, lazy IR panel work, and **full `BEN2` matting + `EoMT` panoptic segmentation running natively on `wgpu`** (Metal / Vulkan / DX12).
-- **Keyword-Driven Edit Section Auto-Opening (`#4`, `7400653ae`):** selecting a photo tagged with filter keywords (`590nm`, `aerochrome`, `superblue`, `irmono`, `debayer`, or custom aliases in `Settings ▸ IR Keywords`) automatically opens the corresponding IR Edit workspace.
-- **Canonical Upstream Fork Guard CI (`#5`, `a2aa864c0`):** `ir-ci.yml` compares the fork directly against canonical `upstream/main`.
-- **Behringer X-Touch Mini Mode-Aware V2 (`irchrome/controller`, `48e102ec0`, ready to merge):** 5-mode IR workflow with hardware-icon bottom row, AI masks, and fullscreen-safe switching.
+- **Upstream `v0.24.0` Rebase (`0.24.0-ir.1-beta.1`):** full 29-commit IR stack rebased cleanly onto upstream `v0.24.0` (`3fce8cc39`), integrating grouped mask sections, per-mask `AlphaCache`, GPU `SpotMode::Fill`, transactional mask paste, `KelvinScale` (`1300 K` floor), and `v0.24` pipeline fast paths.
+- **Per-Mask Local IR Channel Mixing & Pre-IR AI Cache (`34800497f`, `412eec101`):** independent per-mask sRGB channel permutations (`Inherit`, `Base`, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G`) with `Strength`, `Preserve Luminance`, CPU/GPU parity, and pre-IR `segment_key` normalization keeping AI mask caches warm across global IR swaps.
+- **Performance Pack, Full `wgpu` AI Masking & `v0.23.0-ir.1-beta.3` Release:** GPU tile noise model (`nrcj.wgsl`), GPU `highlight_clip` white balance (`map.wgsl`), faster AI mask guided filter, lazy IR panel work, and **full `BEN2` matting + `EoMT` panoptic segmentation running natively on `wgpu`** (Metal / Vulkan / DX12), shipped in `v0.23.0-ir.1-beta.3`.
+- **Keyword-Driven Edit Section Auto-Opening (`#4`, `0836b3586`):** selecting a photo tagged with filter keywords (`590nm`, `aerochrome`, `superblue`, `irmono`, `debayer`, or custom aliases in `Settings ▸ IR Keywords`) automatically opens the corresponding IR Edit workspace.
+- **Canonical Upstream Fork Guard CI (`#5`, `e972ac91c`):** `ir-ci.yml` compares the fork directly against canonical `upstream/main`.
+- **Behringer X-Touch Mini Mode-Aware V2 (`1fe933dea`, `44c8820d9`, shipped in `beta.3`):** 5-mode IR workflow with hardware-icon bottom row, AI masks, fullscreen-safe switching, and Windows WinMM output-port tracking.
 - **Public Community Launch & Ecosystem Positioning:** published 590 nm and Aerochrome showcases, clarified complementary desktop-catalog positioning alongside upstream LightCraft and browser darkrooms like `irlab.uk`.
 
 ### Four Pillars for 2027
@@ -39,12 +41,12 @@ flowchart LR
 
 ## 2. Quarterly Roadmap (2027)
 
-### Q1 2027 (Jan–Mar) — `v0.23-ir` (`beta.3`) → `v0.24-ir`: IR Culling, Controllers, Upstream `v0.24` & UV R&D
+### Q1 2027 (Jan–Mar) — `v0.23-ir` (`beta.3`, shipped) → `v0.24-ir`: IR Culling, Controllers, Upstream `v0.24` & UV R&D
 
-- **[Done on `ir` → ship in `beta.3`] Performance Pack & Full `wgpu` AI Masking:** GPU tile noise model, GPU `highlight_clip` WB, fast AI mask guided filter, lazy IR panels, and full `wgpu` `BEN2` + `EoMT` inference (`e7f404c8f..a98611dfa`), plus keyword-driven IR Edit section opening (`#4`).
+- **[Done — shipped in `v0.23.0-ir.1-beta.3`] Performance Pack, Full `wgpu` AI Masking, X-Touch Mini V2 & Keyword Routing:** GPU tile noise model, GPU `highlight_clip` WB, fast AI mask guided filter, lazy IR panels, full `wgpu` `BEN2` + `EoMT` inference, Mode-Aware V2 MIDI workflow + WinMM fix, and keyword-driven IR Edit section opening (`#4`).
+- **[Done on `ir` (`0.24.0-ir.1-beta.1`)] Upstream `v0.24.0` Sync & Per-Mask IR Channel Mixing:** `ir` stack rebased onto upstream `v0.24.0` (`3fce8cc39`), including per-mask local IR channel permutations (`IR Channel Mix`) and pre-IR AI embedding cache preservation.
 - **[P0] Quick Culling Preview Look (IR Culling MVP):** fast non-destructive live preview look in Grid/Loupe (`720nm Swap`, `Aerochrome E-6`, `SuperBlue`, `IR-Mono`) so photographers cull by real IR colour instead of magenta camera JPEGs, paired with raw per-channel IR highlight clipping warnings and keyboard/controller culling shortcuts.
-- **[P0] Multi-Controller Architecture (X-Touch Mini V2 merge + TourBox Elite):** land the built X-Touch Mini Mode-Aware V2 (`48e102ec0`), refactor `crates/ir-controller` into a clean device/profile layer with Preferences UI, and add **TourBox Elite** support (USB-C / BLE + haptic dial steps + IR/culling bindings).
-- **[P1] Upstream `v0.24.0` Sync & `beta.3` Release:** rebase the `ir` stack onto upstream `v0.24.0` (released late Dec 2026) and ship macOS / Windows / Linux builds with the new `wgpu` AI speedups and keyword routing.
+- **[P0] Multi-Controller Architecture (Device Layer + TourBox Elite):** refactor `crates/ir-controller` (building on landed X-Touch Mini V2) into a clean multi-device/profile layer with Preferences UI, and add **TourBox Elite** support (USB-C / BLE + haptic dial steps + IR/culling bindings).
 - **[P1] UV Processing R&D (`UV-SPEC.md`):** research UV photography workflows across filter stacks (Baader U, ZWB2+BG39, Kolari U, LaLaU, UV+IR dual-band), PTFE white balance, NIR leakage behaviour, and camera UV response; assemble clean-room UV test corpus.
 - **[P2] Optics, UX Benchmark & Hub Sync:** fix `Local`-mode `lens_refresh` / `photo.chooseLensProfile`, complete clean-room black-box UX evaluation of browser IR tools (`irlab.uk`) to sharpen onboarding/culling ergonomics, optional `NikonNEFInfo 0xc7d5` for local `nikon-he` builds, and sync `742/760nm` & `550nm` recipes from `ir-profiles-hub`.
 

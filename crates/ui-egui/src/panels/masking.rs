@@ -499,7 +499,7 @@ fn mask_row(
         if let Some(more) = &more {
             menu = menu.opened_by(&more.response, Trigger::Click);
         }
-        menu.show(ui, |ui, _| mask_menu(app, ui, m.id, &m.name, m.visible, index, count));
+        menu.show(ui, |ui, _| mask_menu(app, ui, m, index, count));
     }
 }
 
@@ -993,8 +993,8 @@ fn ir_mix_block(app: &mut LightcraftApp, ui: &mut egui::Ui, photo_id: PhotoId, m
         let header_name = format!("{header_title}: {active_label} ({order})");
         let resp = Hit::new("section:maskIrMix", header_name.clone()).fill(Fill::on_hover(t.hover, 4.0)).show_at(ui, r);
         crate::widgets::announce_disclosure(&resp.response, true, open, header_name);
-        let arrow = if open { "▾" } else { "▸" };
-        ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, arrow, t.font(11.0), t.text_dim);
+        let chev = Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(13.0, 13.0));
+        paint(ui.painter(), chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
         let title_g = one_line(ui.painter(), header_title, t.semibold(12.0), t.text_label, (row_w * 0.55).max(40.0));
         ui.painter().galley(pos2(r.left() + 16.0, r.center().y - title_g.size().y / 2.0), title_g, t.text_label);
         let badge_c = if a.ir_mix.is_inherit() { t.text_dim } else { t.text };

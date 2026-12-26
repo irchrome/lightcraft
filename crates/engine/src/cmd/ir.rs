@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn ir_chrome_look_applies_toggles_undoes_and_clears_on_profile_or_swap_change() {
+    fn ir_chrome_look_applies_toggles_and_undoes() {
         use lightcraft_pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, active_chrome_look};
 
         let mut s = Session::with_demo();
@@ -642,6 +642,14 @@ mod tests {
         // Undo restores the active base+rolloff
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(active_chrome_look(&s.develop_of(pid).unwrap()), Some((IrChromeBase::Cooling80ANative, IrChromeFinish::MatrixOnly, true)));
+    }
+
+    #[test]
+    fn ir_chrome_look_clears_on_profile_swap_or_reset() {
+        use lightcraft_pipeline::ir_chrome::active_chrome_look;
+
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
 
         // Switching to swapRB clears Chrome finish & roll-off
         s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();

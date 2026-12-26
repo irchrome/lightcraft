@@ -1,5 +1,16 @@
 # What's new in LightCraft IR
 
+## LightCraft IR 0.24.0-ir.1-beta.1
+
+### Per-Mask Local IR Channel Mixing & Pre-IR AI Segmentation Cache
+- **Per-mask local IR channel permutations (`IR Channel Mix` in Masks):** adds independent local sRGB channel mixing per mask (`Inherit`, `Base` returning to the pre-IR base mixer while keeping WB and manual Channel Mixer edits, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G`) with `Strength` (`0–100%`), linear Rec.2020 `Preserve Luminance`, smooth local `ir_gamut` coverage blending, full CPU/GPU equivalence, `mask.adjust` automation, `MaskEffect` preset grouping, and live hover + keyboard-focus preview.
+- **Stable AI segmentation across global IR swaps & multi-object masks:** normalizes `Session::segment_key` to the pre-IR base mixer when a global IR swap is active (so switching global IR mixes neither invalidates cached `SAM 2.1` / `EoMT` / `BEN2` embeddings nor feeds monochrome/false-colour channels into RGB-trained segmenters), preserves active local IR swaps when adding second/subsequent `Object` components on GPU, and guides explicit `SAM 2.1` detail passes with coarse bounding boxes while guarding against area collapse.
+
+### Rebased on upstream LightCraft v0.24.0
+- **Masking & local editing:** grouped mask adjustment sections (`Light`, `Color`, `Effects`, `Detail`), per-mask `AlphaCache` on CPU and GPU, GPU-accelerated `Heal`/`Fill` (`SpotMode::Fill`), transactional AI mask pasting (`Session::paste_settings`), rectangle drag selection for `Color Range` masks, and `Delete All Masks`.
+- **Colour, grading & scopes:** `Global` wheel in `Color Grading`, live `Color Mixer` band range preview, live `White Balance Selector` preview, `KelvinScale` options (`Lightroom`, `Logarithmic`, `Mired`) extended cleanly down to the fork's `1300 K` IR floor, camera-restricted creative profiles (`crs:CameraModelRestriction`), and movable `Vectorscope` and `Waveform` scopes.
+- **Library, metadata & localization:** system-language startup and `Language: Sync with System`, exposure compensation preserved in rendered exports, `Locate Missing File` metadata backfill for unread Lightroom catalog records, virtual-copy deduplication in Assisted Culling, and clean shared-sidecar moves on import.
+
 ## LightCraft IR 0.23.0-ir.1-beta.3
 
 ### Full `wgpu` GPU Acceleration for Open AI Masks, X-Touch Mini Mode-Aware V2 & Keyword Routing

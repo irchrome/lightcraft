@@ -143,6 +143,12 @@ pub struct Navigation {
 
 impl Navigation {
     pub(crate) fn update(&mut self, library: u64, photo: PhotoId, matched: Match) -> bool {
+        if matched == Match::None {
+            let changed = self.seen.is_some() || self.section.is_some();
+            self.seen = None;
+            self.section = None;
+            return changed;
+        }
         let current = Some((library, photo, matched));
         if self.seen == current {
             return false;

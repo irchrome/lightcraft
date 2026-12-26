@@ -141,17 +141,6 @@ pub(crate) fn paste_items(s: &mut Session, ids: &[PhotoId], source: Option<&str>
     PasteItems { settings, kept_profiles, failed }
 }
 
-/// The ops that put the settings `partial` names on `ids` (a paste or a sync). A conversion that comes without its
-/// measurement onto a photo with none is measured on that photo's own scan ([`super::negative::measure_unmeasured`]);
-/// the photos that could not be measured are returned with the reason.
-fn paste_ops(s: &mut Session, ids: &[PhotoId], source: Option<&str>, partial: &Value, label: &str) -> (Vec<Op>, super::negative::NotMeasured) {
-    let PasteItems { settings, kept_profiles, failed } = paste_items(s, ids, source, partial);
-    let keep = crate::LensBlurKeep::of_partial(partial);
-    // (a photo the camera rule leaves as it was, its own profile kept by this carry, gets no History entry)
-    let ops = settings.into_iter().filter_map(|(id, d)| s.develop_op_carried(id, d, label, keep, kept_profiles.contains(&id))).collect();
-    (ops, failed)
-}
-
 /// For a Convert Negative group the preset holds (`conversion`: the film, tone and sliders, `measurement`: the
 /// scan's levels) that `current` has no keys for, because the photo had nothing to state there (its conversion is off,
 /// or it has no measurement): the preset's own values, so a later update from a photo that has them can still bring

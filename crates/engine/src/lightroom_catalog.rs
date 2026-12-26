@@ -795,7 +795,7 @@ fn read_file(path: &Path, document: &Path, source: &Path, cancel: &AtomicBool, d
     let members = optional_table("AgLibraryCollectionImage", &mut warnings)?;
     let unkeyed = members.iter().filter(|m| image_of(m).is_none()).count();
     warn_unkeyed("AgLibraryCollectionImage", unkeyed, "added to no album", &mut warnings);
-    let mut harvested = crate::ir_lightroom_meta::read_harvested(&mut |name| optional_table(name, &mut warnings))?;
+    let mut harvested = crate::ir_lightroom_meta::read_harvested(&mut |name| reader.optional_table(name, &mut warnings))?;
     let mut out = CatalogImport {
         source: source.to_string_lossy().into(),
         catalog_id: reader.catalog_id(),

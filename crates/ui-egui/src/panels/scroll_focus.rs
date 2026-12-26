@@ -118,7 +118,7 @@ pub(crate) fn reveal_focus(ui: &mut egui::Ui, key: egui::Id) {
     {
         ctx.data_mut(|d| d.remove::<(egui::Id, u64)>(navigation_key().with("requested")));
         if !ui.clip_rect().contains_rect(rect) {
-            ui.scroll_to_rect(rect, None);
+            ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
             ctx.request_discard("the requested slider is outside the visible panel");
         }
         return;

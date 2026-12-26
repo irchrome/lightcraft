@@ -16,12 +16,12 @@ pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
 /// The fork author's English CV.
 pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
 /// Default fork version shown when `LIGHTCRAFT_IR_VERSION` is not set at compile time.
-pub const FORK_VERSION: &str = "0.23.0-ir.1-beta.3";
+pub const FORK_VERSION: &str = "0.24.0-ir.1-beta.1";
 
 /// Isolated test-build flavors installed alongside master `LightCraft IR.app`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TestFlavor {
-    /// Side-by-side 0.23 Alpha build (`LightCraft IR 0.23 Alpha.app`).
+    /// Side-by-side 0.24 Alpha build (`LightCraft IR 0.24 Alpha.app`).
     Alpha,
     /// Open AI Masking test build (`LightCraft SAM.app`).
     Sam,
@@ -51,7 +51,7 @@ impl TestFlavor {
     /// Standalone `.app` / OS window title for Mission Control and the Dock.
     pub const fn app_name(self) -> &'static str {
         match self {
-            Self::Alpha => "LightCraft IR 0.23 Alpha",
+            Self::Alpha => "LightCraft IR 0.24 Alpha",
             Self::Sam => "LightCraft SAM",
             Self::SuperBlue => "LightCraft SuperBlue",
             Self::IrChrome => "LightCraft IRChrome",
@@ -63,7 +63,7 @@ impl TestFlavor {
     /// Full top-bar badge label (shape prefix + uppercase name so color is never the sole cue).
     pub const fn badge_label(self) -> &'static str {
         match self {
-            Self::Alpha => "\u{25B2} 0.23 \u{00B7} ALPHA",
+            Self::Alpha => "\u{25B2} 0.24 \u{00B7} ALPHA",
             Self::Sam => "\u{25C6} SAM \u{00B7} TEST",
             Self::SuperBlue => "\u{25B2} SUPER BLUE \u{00B7} TEST",
             Self::IrChrome => "\u{25CF} IRCHROME \u{00B7} TEST",
@@ -75,7 +75,7 @@ impl TestFlavor {
     /// Compact label used when narrow windows leave less room before the search box.
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::Alpha => "\u{25B2} 0.23\u{03B1}",
+            Self::Alpha => "\u{25B2} 0.24\u{03B1}",
             Self::Sam => "\u{25C6} SAM",
             Self::SuperBlue => "\u{25B2} SB",
             Self::IrChrome => "\u{25CF} CHR",
@@ -122,9 +122,15 @@ fn parse_flavor_str(raw: &str) -> Option<FlavorChoice> {
     }
     match norm.as_str() {
         "ir" | "master" | "main" | "none" | "stable" | "art.irchrome.lightcraft-ir" | "lightcraft ir" => Some(FlavorChoice::MasterIr),
-        "alpha" | "0.23-alpha" | "0.23.0-ir.1-alpha.1" | "art.irchrome.lightcraft-ir-alpha" | "lightcraft ir 0.23 alpha" | "lightcraft-ir-alpha" => {
-            Some(FlavorChoice::Test(TestFlavor::Alpha))
-        }
+        "alpha"
+        | "0.24-alpha"
+        | "0.24.0-ir.1-alpha.1"
+        | "0.23-alpha"
+        | "0.23.0-ir.1-alpha.1"
+        | "art.irchrome.lightcraft-ir-alpha"
+        | "lightcraft ir 0.24 alpha"
+        | "lightcraft ir 0.23 alpha"
+        | "lightcraft-ir-alpha" => Some(FlavorChoice::Test(TestFlavor::Alpha)),
         "sam" | "sam2" | "sam3" | "masks" | "art.irchrome.lightcraft-sam" | "lightcraft sam" => Some(FlavorChoice::Test(TestFlavor::Sam)),
         "super-blue" | "superblue" | "super_blue" | "super-blue-ir" | "sb" | "art.irchrome.lightcraft-superblue" | "lightcraft superblue" => {
             Some(FlavorChoice::Test(TestFlavor::SuperBlue))
@@ -197,7 +203,10 @@ fn detect_from_bundle_path(exe_path: &Path) -> Option<FlavorChoice> {
         }
     }
     let full_lower = exe_path.to_string_lossy().to_ascii_lowercase();
-    if full_lower.contains("lightcraft-ir-alpha") || full_lower.contains("lightcraft ir 0.23 alpha") {
+    if full_lower.contains("lightcraft-ir-alpha")
+        || full_lower.contains("lightcraft ir 0.24 alpha")
+        || full_lower.contains("lightcraft ir 0.23 alpha")
+    {
         return Some(FlavorChoice::Test(TestFlavor::Alpha));
     }
     None
@@ -262,7 +271,7 @@ pub fn is_non_alpha_test_flavor() -> bool {
     matches!(active_flavor(), Some(f) if f != TestFlavor::Alpha)
 }
 
-/// Isolated profile root (`Settings/`, `Settings/logs/`, `Library/`) for `0.23.0-ir.1-alpha.1`.
+/// Isolated profile root (`Settings/`, `Settings/logs/`, `Library/`) for `0.24.0-ir.1-alpha.1`.
 pub fn alpha_profile_root() -> Option<std::path::PathBuf> {
     alpha_profile_root_with(|k| std::env::var_os(k))
 }
@@ -271,15 +280,15 @@ fn alpha_profile_root_with(get_env: impl Fn(&str) -> Option<std::ffi::OsString>)
     #[cfg(target_os = "macos")]
     {
         let home = get_env("HOME").filter(|v| !v.is_empty())?;
-        Some(std::path::PathBuf::from(home).join("Library/Application Support/LightCraft IR 0.23 Alpha"))
+        Some(std::path::PathBuf::from(home).join("Library/Application Support/LightCraft IR 0.24 Alpha"))
     }
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = get_env("APPDATA").filter(|v| !v.is_empty()) {
-            return Some(std::path::PathBuf::from(appdata).join("LightCraft IR 0.23 Alpha"));
+            return Some(std::path::PathBuf::from(appdata).join("LightCraft IR 0.24 Alpha"));
         }
         let home = get_env("USERPROFILE").filter(|v| !v.is_empty())?;
-        Some(std::path::PathBuf::from(home).join("AppData").join("Roaming").join("LightCraft IR 0.23 Alpha"))
+        Some(std::path::PathBuf::from(home).join("AppData").join("Roaming").join("LightCraft IR 0.24 Alpha"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -407,7 +416,7 @@ pub fn about_ui(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     };
     ui.label(egui::RichText::new(version_line).font(t.semibold(13.0)).color(t.text));
     ui.label(crate::i18n::tr(
-        "Adds dedicated Infrared, SuperBlue, and Monochrome Debayer sections, clean-room IR Chrome (Classic E-6) and 80A looks, 29 monochrome film presets, open AI masking (SAM 2.1, BEN2, EoMT, OWLv2), wide DCP-free IR WB, opt-in legacy DCP profiles, native MIDI controller support (Behringer X-Touch Mini), and optional Nikon High Efficiency NEF support.",
+        "Adds dedicated Infrared, SuperBlue, and Monochrome Debayer sections, clean-room IR Chrome (Classic E-6) and 80A looks, per-mask local IR channel mixing, 29 monochrome film presets, open AI masking (SAM 2.1, BEN2, EoMT, OWLv2), wide DCP-free IR WB, opt-in legacy DCP profiles, native MIDI controller support (Behringer X-Touch Mini), and optional Nikon High Efficiency NEF support.",
     ));
     ui.horizontal(|ui| {
         ui.label(crate::i18n::tr("Maintained by"));
@@ -442,6 +451,7 @@ mod tests {
     fn every_test_flavor_maps_cleanly_and_master_stays_unbadged() {
         assert_eq!(parse_flavor_str("ir"), Some(FlavorChoice::MasterIr));
         assert_eq!(parse_flavor_str("alpha"), Some(FlavorChoice::Test(TestFlavor::Alpha)));
+        assert_eq!(parse_flavor_str("0.24.0-ir.1-alpha.1"), Some(FlavorChoice::Test(TestFlavor::Alpha)));
         assert_eq!(parse_flavor_str("0.23.0-ir.1-alpha.1"), Some(FlavorChoice::Test(TestFlavor::Alpha)));
         assert_eq!(parse_flavor_str("sam3"), Some(FlavorChoice::Test(TestFlavor::Sam)));
         assert_eq!(parse_flavor_str("super-blue"), Some(FlavorChoice::Test(TestFlavor::SuperBlue)));

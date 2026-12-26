@@ -22,9 +22,9 @@ struct FlavorSpec {
 
 func specFor(_ flavor: String) -> FlavorSpec {
     switch flavor.lowercased() {
-    case "alpha", "0.23-alpha", "0.23.0-ir.1-alpha.1":
+    case "alpha", "0.24-alpha", "0.24.0-ir.1-alpha.1", "0.23-alpha", "0.23.0-ir.1-alpha.1":
         return FlavorSpec(
-            badge: "0.23\u{03B1}",
+            badge: "0.24\u{03B1}",
             rgbGain: (1.22, 0.96, 0.56),
             contrast: 1.08,
             monochrome: false,

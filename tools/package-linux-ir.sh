@@ -42,7 +42,7 @@ detect_flavor() {
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [[ "$raw" != "auto" && -n "$raw" ]]; then
     case "$raw" in
-      alpha | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
+      alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
       ir | master | main) echo "ir" ;;
       *) echo "error: unsupported Linux package flavor '$1' (use alpha or ir)" >&2; exit 2 ;;
     esac
@@ -82,7 +82,7 @@ if [[ "$FLAVOR" == "alpha" ]]; then
   BIN_NAME="lightcraft-ir-alpha"
   CLI_NAME="lightcraft-ir-alpha-cli"
   APP_ID="art.irchrome.lightcraft-ir-alpha"
-  APP_TITLE="LightCraft IR 0.23 Alpha"
+  APP_TITLE="LightCraft IR 0.24 Alpha"
 else
   PKG_NAME="lightcraft-ir"
   BIN_NAME="lightcraft-ir"

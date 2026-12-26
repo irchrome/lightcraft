@@ -270,7 +270,7 @@ impl MediaCache {
     /// (with a smart preview's stored camera tone curve). Only sources developed with `profile` (the photo's imported
     /// camera profile tag, [`Self::camera_profile_of`], or none), the photo's infrared mode and its chosen lens
     /// ([`chosen_lens`]) count.
-    pub(super) fn source_facts(&self, p: &Photo, header: SourceInfo, profile: Option<&str>, lens: Option<&EmbeddedLens>) -> SourceInfo {
+    pub(crate) fn source_facts(&self, p: &Photo, header: SourceInfo, profile: Option<&str>, lens: Option<&EmbeddedLens>) -> SourceInfo {
         let id = p.id;
         let infrared = super::uses_infrared(p, &p.develop);
         let debayer = self.effective_debayer(p);
@@ -480,8 +480,12 @@ impl MediaCache {
         let lens = chosen_lens(p);
         let debayer = self.effective_debayer(p);
         let wanted = self.camera_profile_of(p);
-        self.get_source(p.id, level)
-            .filter(|a| a.fits_outliers(outliers) && a.fits_lens(lens.as_deref()) && a.fits_debayer(&debayer) && self.cached_source_stands_in(a, p, wanted.as_ref()))
+        self.get_source(p.id, level).filter(|a| {
+            a.fits_outliers(outliers)
+                && a.fits_lens(lens.as_deref())
+                && a.fits_debayer(&debayer)
+                && self.cached_source_stands_in(a, p, wanted.as_ref())
+        })
     }
 
     /// Where the White Balance Selector reads photo `p` from, at preview level: the preview source in

@@ -229,6 +229,7 @@ impl ScanReader {
                     outliers: d.removes_hot_pixels(),
                     infrared: crate::media::uses_infrared(&p, d),
                     lens: crate::media::chosen_lens(&p),
+                    debayer: Box::new(d.debayer),
                     reduced: None,
                 };
                 (from, profile.map(|(id, _)| id))

@@ -17,7 +17,7 @@ use super::ir_mix::{render_group, reset_swap_preview, run};
 use crate::icons::Icon;
 use crate::ir_keywords::{Section, follow_photo};
 use crate::theme::Tokens;
-use crate::widgets::{divider, icon_button, one_line, register, section_header, text_button};
+use crate::widgets::{HitArea, HitAreaOutput, divider, icon_button, one_line, register, text_button};
 use crate::{HoverPreview, LightcraftApp};
 
 const FALSE_COLOR_FAMILIES: &[(&str, &str)] = &[
@@ -76,6 +76,28 @@ fn family_filter_tip(key: &str) -> &'static str {
     }
 }
 
+fn ir_section_header(ui: &mut egui::Ui, id: &str, title: &str, open: bool) -> HitAreaOutput {
+    let title = crate::i18n::tr(title);
+    let t = Tokens::get(ui.ctx());
+    let font = Tokens::role(ui, craft::theme::TypeRole::BodyStrong);
+    let w = ui.available_width();
+    let h = if open { 34.0 } else { 24.0 };
+    let (_, r) = ui.allocate_space(vec2(w, h));
+    let resp = HitArea::new(title.to_string(), ui.scope_id().with(("section", id))).widget(format!("section:{id}")).expanded(open).show_at(ui, r);
+    let p = ui.painter();
+    if ui.rect_contains_pointer(r) {
+        p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
+    }
+    let chev = egui::Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(14.0, 14.0));
+    crate::icons::paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
+    p.text(pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, title, font, if open { t.text } else { t.text_label });
+    if !open {
+        p.line_segment([pos2(r.left() + 16.0, r.bottom() - 0.5), pos2(r.right() - 16.0, r.bottom() - 0.5)], Stroke::new(1.0, t.divider));
+    }
+    resp.face_under_ring();
+    resp
+}
+
 fn ir_section(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -86,7 +108,7 @@ fn ir_section(
 ) {
     let id = section.edit_id();
     let open = app.ui.section_open(id);
-    let (resp, _) = section_header(ui, id, title, open, None, false);
+    let resp = ir_section_header(ui, id, title, open);
     let resp = resp.on_hover_text(crate::i18n::tr(ir_section_tip(id)));
     if reveal == Some(section) {
         resp.scroll_to_me(Some(egui::Align::TOP));
@@ -105,8 +127,8 @@ fn ir_section(
             crate::widgets::announce_live(&response);
         }
         ui.push_id(("irSection", id), |ui| body(app, ui));
+        divider(ui);
     }
-    divider(ui);
 }
 
 pub(crate) fn ir_wb_sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {

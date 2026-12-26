@@ -37,7 +37,8 @@ pub fn stale(s: &mut Session, all: bool) -> Vec<Stale> {
         })
         .filter(|p| {
             p.preview_only_stale()
-                || (p.kind == lightcraft_catalog::MediaKind::Raw
+                || (p.copy_of.is_none()
+                    && p.kind == lightcraft_catalog::MediaKind::Raw
                     && p.preview_only.is_none()
                     && p.preview_checked.is_empty()
                     && p.meta.camera.trim().is_empty())

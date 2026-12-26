@@ -321,6 +321,30 @@ fn proraw_fields(p: &mut Block, aux: &mut Vec<f32>, fp: &FinishParams) {
     }
 }
 
+/// IR fork fields in the `finish` parameter block and per-mask IR mix words in `aux`.
+fn ir_fields(p: &mut Block, aux: &mut Vec<f32>, fp: &FinishParams) {
+    let mask_ir_off = aux.len();
+    for entry in &fp.mask_ir {
+        aux.extend_from_slice(&entry.words());
+    }
+    if fp.ir_gamut || !fp.mask_ir.is_empty() {
+        p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
+    }
+    if fp.ir_gamut {
+        p.b("IR_GAMUT", true);
+    }
+    if !fp.mask_ir.is_empty() {
+        p.b("HAS_MASK_IR", true);
+        p.u("MASK_IR_OFF", mask_ir_off as u32);
+    }
+    if let Some(sb) = fp.ir_sb_foliage {
+        p.b("IR_SB_FOL", true);
+        p.f("IR_SB_H", sb.target_h);
+        p.f("IR_SB_SAT", sb.sat_boost);
+        p.f("IR_SB_DL", sb.dl);
+    }
+}
+
 /// The `finish` kernel's parameter block and auxiliary table (tone LUT | chroma curve | sRGB LUT | curve LUTs |
 /// mask terms | light operator tables | ProRAW tone tables | LUT profile) for `fp` with `masks` (their local adjustments' terms). The crystal
 /// grain's tables go after `aux` in the kernel's buffer ([`crate::render`] copies them there).
@@ -377,17 +401,14 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     for m in masks {
         aux.extend_from_slice(m);
     }
-    let mask_ir_off = aux.len();
-    for entry in &fp.mask_ir {
-        aux.extend_from_slice(&entry.words());
-    }
+    let mut p = Block::new();
+    ir_fields(&mut p, &mut aux, fp);
     let light_off = aux.len();
     let light = fp.light.as_ref().map_or(&[][..], |l| &l.ops[..]);
     let light = &light[..light.len().min(2)];
     for op in light {
         aux.extend_from_slice(&op.lut[..]);
     }
-    let mut p = Block::new();
     proraw_fields(&mut p, &mut aux, fp);
     let lut_off = aux.len();
     if let Some((l, _)) = fp.lut() {
@@ -515,22 +536,6 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
                 VignetteStyle::ColorPriority => 0,
             },
         );
-    }
-    if fp.ir_gamut || !fp.mask_ir.is_empty() {
-        p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
-    }
-    if fp.ir_gamut {
-        p.b("IR_GAMUT", true); // IR fork
-    }
-    if !fp.mask_ir.is_empty() {
-        p.b("HAS_MASK_IR", true); // IR fork
-        p.u("MASK_IR_OFF", mask_ir_off as u32);
-    }
-    if let Some(sb) = fp.ir_sb_foliage {
-        p.b("IR_SB_FOL", true); // IR fork
-        p.f("IR_SB_H", sb.target_h);
-        p.f("IR_SB_SAT", sb.sat_boost);
-        p.f("IR_SB_DL", sb.dl);
     }
     if let Some(m) = &fp.calib {
         p.b("CALIB", true);

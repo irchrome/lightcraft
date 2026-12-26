@@ -410,6 +410,7 @@ fn the_aspect_list_changed_just_before_quitting_is_saved() {
         PrefsWriter { path: Some(path.clone()), ..Default::default() },
         None,
         NightlyExit::none(),
+        None,
         #[cfg(target_os = "macos")]
         None,
     );
@@ -1516,6 +1517,7 @@ fn on_exit_remembers_a_default_library_it_first_puts_on_disk() {
             writer,
             None,
             NightlyExit::none(),
+            None,
             #[cfg(target_os = "macos")]
             None,
         );

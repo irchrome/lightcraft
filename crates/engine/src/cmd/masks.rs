@@ -961,7 +961,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "mask.recompute",
             "Update AI Masks",
-            ["Photo"],
+            [],
             None,
             "{id?: maskId, ids?: [photoId]} — recompute AI masks (Subject, Sky, Background, Describe, Object) for the photo(s)",
             has_active,

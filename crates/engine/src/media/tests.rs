@@ -477,6 +477,7 @@ fn fallback_job(dir: &std::path::Path) -> RenderJob {
         outliers: false,
         infrared: false,
         lens: None,
+        debayer: Default::default(),
         reduced: None,
     };
     job

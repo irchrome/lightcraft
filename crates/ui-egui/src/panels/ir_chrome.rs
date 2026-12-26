@@ -496,7 +496,9 @@ mod tests {
 
         // Expand More Filter Bands, HSL, and Calibration flyouts and check fit
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irChromeMoreBands"}), T)["ok"], true);
+        h.step();
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irAeroHsl"}), T)["ok"], true);
+        h.step();
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:irAeroCalib"}), T)["ok"], true);
         h.settle(SETTLE);
         assert_fits(

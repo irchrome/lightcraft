@@ -179,11 +179,8 @@ impl Session {
             && let Some(p) = self.catalog.photo(id)
             && is_unknown_camera_raw(p)
         {
-            let luts = self
-                .lut_profiles
-                .iter()
-                .filter(|lut| self.profile_fits_photo(&lut.id, id))
-                .map(|p| (p.id.clone(), p.name.clone(), p.group.clone()));
+            let luts =
+                self.lut_profiles.iter().filter(|lut| self.profile_fits_photo(&lut.id, id)).map(|p| (p.id.clone(), p.name.clone(), p.group.clone()));
             let dcps = self
                 .dcp_profiles
                 .iter()
@@ -345,6 +342,8 @@ mod session_tests {
             name: "Look".into(),
             group: "Looks".into(),
             file: String::new(),
+            look: None,
+            imported_as: None,
         });
         let ids = |s: &Session, p: Option<PhotoId>| s.imported_profiles_for(p).into_iter().map(|p| p.0).collect::<Vec<_>>();
         assert_eq!(ids(&f.s, Some(f.olympus)), ["lut:look".to_string(), f.olympus_dcp.clone()]);
@@ -542,7 +541,9 @@ mod session_tests {
         s.execute("photo.relink", &json!({"id": a_id.0, "path": real_dng.to_string_lossy()})).unwrap();
         assert_eq!(s.catalog.photo(a_id).unwrap().meta.camera, "NIKON CORPORATION NIKON Z f");
         assert_eq!(s.catalog.photo(a_id).unwrap().meta.make, "NIKON CORPORATION");
+        s.execute("photo.relink", &json!({"id": a_vc.0, "path": real_dng.to_string_lossy()})).unwrap();
         assert_eq!(s.catalog.photo(a_vc).unwrap().meta.camera, "NIKON CORPORATION NIKON Z f");
+        assert_eq!(s.catalog.photo(a_vc).unwrap().meta.make, "NIKON CORPORATION");
 
         // 2. Master B + virtual copy B_vc pointing to real file on disk, with empty meta.camera
         let b_id = s.catalog.alloc_photo_id();
@@ -564,10 +565,15 @@ mod session_tests {
         let r = s.execute("library.recheckPreviewOnly", &json!({})).unwrap();
         assert_eq!(r["checked"], 1);
         assert_eq!(s.catalog.photo(b_id).unwrap().meta.camera, "NIKON CORPORATION NIKON Z f");
-        assert_eq!(s.catalog.photo(b_vc).unwrap().meta.camera, "NIKON CORPORATION NIKON Z f");
+        // Automatic recheck in v0.24+ keeps a virtual copy's independent catalog metadata untouched,
+        // while `raw_camera` still resolves the copy's camera from its shared on-disk RAW header and
+        // an explicit `photo.reload` on the copy fills its catalog `meta.camera`.
+        assert_eq!(super::raw_camera(s.catalog.photo(b_vc).unwrap()), Some((Some("NIKON CORPORATION".into()), Some("NIKON Z f".into()))),);
         // Second pass skips already-recovered RAWs
         let r2 = s.execute("library.recheckPreviewOnly", &json!({})).unwrap();
         assert_eq!(r2["checked"], 0);
+        s.execute("photo.reload", &json!({"ids": [b_vc.0]})).unwrap();
+        assert_eq!(s.catalog.photo(b_vc).unwrap().meta.camera, "NIKON CORPORATION NIKON Z f");
 
         s.close_library().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

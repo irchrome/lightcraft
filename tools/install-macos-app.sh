@@ -9,7 +9,7 @@
 #
 # Flavors (auto-detected from git branch / FORK_VERSION so alpha & feature branches NEVER
 # overwrite master `/Applications/LightCraft IR.app` unless `--flavor ir` is passed):
-#   alpha       -> /Applications/LightCraft IR 0.23 Alpha.app (art.irchrome.lightcraft-ir-alpha)
+#   alpha       -> /Applications/LightCraft IR 0.24 Alpha.app (art.irchrome.lightcraft-ir-alpha)
 #   ir          -> /Applications/LightCraft IR.app            (art.irchrome.lightcraft-ir)
 #   sam         -> /Applications/LightCraft SAM.app           (art.irchrome.lightcraft-sam)
 #   super-blue  -> /Applications/LightCraft SuperBlue.app     (art.irchrome.lightcraft-superblue)
@@ -58,7 +58,7 @@ detect_flavor() {
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [[ "$raw" != "auto" && -n "$raw" ]]; then
     case "$raw" in
-      alpha | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
+      alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
       ir | master | main) echo "ir" ;;
       sam | sam2 | sam3 | masks) echo "sam" ;;
       super-blue | superblue | super_blue | super-blue-ir | sb) echo "super-blue" ;;
@@ -96,7 +96,7 @@ detect_flavor() {
 FLAVOR="$(detect_flavor "$FLAVOR_ARG")"
 case "$FLAVOR" in
   alpha)
-    APP_TITLE="LightCraft IR 0.23 Alpha"
+    APP_TITLE="LightCraft IR 0.24 Alpha"
     BUNDLE_ID="art.irchrome.lightcraft-ir-alpha"
     VER_SUFFIX="ir.1-alpha.1"
     ;;

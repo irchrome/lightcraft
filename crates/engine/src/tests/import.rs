@@ -8343,7 +8343,10 @@ fn a_sidecars_own_auto_white_balance_survives_an_import_with_presets() {
     use crate::import::ImportOptions;
     use lightcraft_develop::{DevelopSettings, WbMode, WbScale, WhiteBalance};
     let src = temp_dir("auto-wb-sidecar-own");
-    let sidecar = DevelopSettings { wb: WhiteBalance { mode: WbMode::Auto, temp: 4800.0, tint: 12.0, scale: WbScale::Kelvin }, ..Default::default() };
+    let sidecar = DevelopSettings {
+        wb: WhiteBalance { mode: WbMode::Auto, temp: 4800.0, tint: 12.0, scale: WbScale::Kelvin, ..Default::default() },
+        ..Default::default()
+    };
     let xmp = lightcraft_meta::write_xmp_lc(
         &lightcraft_meta::Metadata { rating: Some(3), ..Default::default() },
         &[("settings", serde_json::to_string(&sidecar).unwrap().as_str())],
@@ -8437,8 +8440,10 @@ fn the_import_look_gets_its_own_auto_when_a_sidecar_names_white_balance() {
     use lightcraft_develop::{DevelopSettings, WbMode, WbScale, WhiteBalance};
     let src = temp_dir("auto-wb-look-sidecar");
     write_png(&src.join("one.png"), 40);
-    let sidecar =
-        DevelopSettings { wb: WhiteBalance { mode: WbMode::Custom, temp: 4800.0, tint: 12.0, scale: WbScale::Kelvin }, ..Default::default() };
+    let sidecar = DevelopSettings {
+        wb: WhiteBalance { mode: WbMode::Custom, temp: 4800.0, tint: 12.0, scale: WbScale::Kelvin, ..Default::default() },
+        ..Default::default()
+    };
     let xmp = lightcraft_meta::write_xmp_lc(
         &lightcraft_meta::Metadata { rating: Some(3), ..Default::default() },
         &[("settings", serde_json::to_string(&sidecar).unwrap().as_str())],

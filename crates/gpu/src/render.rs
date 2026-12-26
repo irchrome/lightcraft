@@ -1616,7 +1616,8 @@ fn linear(
     if !lightcraft_pipeline::lens_blur::renders(s, lightcraft_pipeline::masks::max_masks(&plan.frame, w, h)) {
         return (img, measured_noise);
     }
-    device_lens_blur(cx, img, plan).unwrap_or_else(|original| host_lens_blur(cx, &original, plan))
+    let img = device_lens_blur(cx, img, plan).unwrap_or_else(|original| host_lens_blur(cx, &original, plan));
+    (img, measured_noise)
 }
 
 /// The linear image is private until it enters the cache. A single pass can overwrite it
@@ -1642,7 +1643,7 @@ fn host_lens_blur(cx: &mut Cx<'_>, img: &Buf, plan: &Plan<'_>) -> Buf {
     let s = &*plan.settings;
     let mut host_img = cx.read_rgb(img, w, h);
     lightcraft_pipeline::lens_blur::apply_with(&mut host_img, s, &plan.frame, plan.px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
-    (cx.gpu.upload(rgb_words(&host_img)), measured_noise)
+    cx.gpu.upload(rgb_words(&host_img))
 }
 
 /// Defringe (`optics::defringe`) of the white-balanced image.
