@@ -46,26 +46,24 @@ If a single channel-swap profile in Lightroom covers everything you shoot, that 
 
 ## Download (macOS, Windows & Linux)
 
-Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) — **0.23 Beta** (recommended, rebased on upstream `v0.23.0`) and **0.22 Beta** (previous `v0.22.0` baseline kept available during the transition):
+Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/lightcraft/releases) — **0.24 Beta** (recommended, rebased on upstream `v0.24.0`) and **0.23 Beta** (previous `v0.23.0` baseline kept available during the transition):
 
 | Release | Upstream base | Platforms | Link |
 |---|---|---|---|
-| **0.23.0-ir.1-beta.3** *(recommended)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.3](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.3) |
-| **0.22.0-ir.1-beta.6** *(previous beta)* | `v0.22.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP) | [Download v0.22.0-ir.1-beta.6](https://github.com/irchrome/lightcraft/releases/tag/v0.22.0-ir.1-beta.6) |
+| **0.24.0-ir.1-beta.1** *(recommended)* | `v0.24.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.24.0-ir.1-beta.1](https://github.com/irchrome/lightcraft/releases/tag/v0.24.0-ir.1-beta.1) |
+| **0.23.0-ir.1-beta.3** *(previous beta)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.3](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.3) |
 
-### Differences between 0.23 Beta and 0.22 Beta
+> **Before updating from `0.23` or `0.22`:** `0.24.0-ir.1-beta.1` shares the standard library folder and upgrades existing catalogs from format `17` to **format `30`** (older `0.23` / `0.22` builds cannot open format `30` catalogs). LightCraft automatically writes a `.snap.v*` backup in the library folder before upgrading, and we still recommend backing up your library and `prefs.json` first.
 
-| Area | `0.22.0-ir.1-beta.6` | `0.23.0-ir.1-beta.3` |
+### Differences between 0.24 Beta and 0.23 Beta
+
+| Area | `0.23.0-ir.1-beta.3` | `0.24.0-ir.1-beta.1` |
 |---|---|---|
-| **Aerochrome Look Presets & Skin Protection** | Base matrices + `E-6 Finish` only | Adds 6 curated Look Presets (`True Crimson`, `Faded Vintage`, `Summer Vintage`, `Autumn Vintage`, `Deep Red & Cobalt`, `Nuclear Magenta`) with `Amount` & hover preview, skin-safe `E-6 Finish: Portrait`, non-stacking finish handoff, and accent-highlighted finish chips |
-| **Wide IR WB Stability & Slider Feel** | Quadratic track; pole/sign-flip on extreme blue shifts with negative-luma camera matrices | Pole-free `max(y, 0.5·y_pos)` normalization (CPU + GPU) + non-negative `HighlightClipMap` luma + `sinh` track decrowding (`+45–62%` travel in `±40`) with zero render drift |
-| **Upstream base & UI** | Upstream `v0.22.0` (custom fork `ChannelMixer` patch stack) | Upstream `v0.23.0` with merged upstream `ChannelMixer` (PR #3579), Craft UI panels/menus, and v0.23.0 catalog & accessibility updates |
-| **AI Mask Copy / Paste / Sync** | Copies source photo's baked segmentation raster verbatim | Automatically strips source rasters and recomputes `Subject` / `Sky` / `Background` / `Describe` masks for each target photo + adds **`Update AI Mask`** (`mask.recompute`) |
-| **AI Mask & Masking Speed** | CPU readback + CPU guided filter on every render; pin centroid decoded every UI frame | Full `wgpu` GPU neural inference for `BEN2` & `EoMT` (`Metal` / `Vulkan` / `DX12`), GPU shader evaluation for AI masks (`mask.wgsl` / `map.wgsl`), GPU tile noise & `HighlightClipMap` WB, and cached mask planes (`StageCache`/`GpuStages`) |
-| **Masking Overlay Opacity** | Opacity slider disabled in `Auto` overlay mode until `O` is toggled | Opacity slider stays active whenever the colored overlay is visible (`Auto` mode, `Show all overlays`, or `O`) |
-| **IR / Aerochrome Reset** | `Reset` cleared only `Channel Mixer`, leaving WB, E-6 finish, and roll-off curves behind | `Reset` (`develop.irReset`) resets WB to `As Shot`, `Channel Mixer`, active IR mix, and Chrome E-6 finish / roll-off in one Undo step |
-| **Linux Packaging** | Build from source only | Prebuilt pure-Rust `.deb` (Debian/Ubuntu) and `.rpm` (Fedora/RHEL/openSUSE) packages |
-| **IR Workflows & MIDI** | Full IR-False-Color, IR-Mono, Aerochrome, SuperBlue, Mono/Debayer, Open AI Masks, X-Touch Mini V1 | Adds **X-Touch Mini Mode-Aware V2** (5-mode × 7-group layout, AI mask creation, WinMM output port fix) and automatic keyword-driven IR Edit section opening (`Settings ▸ IR Keywords`) |
+| **Upstream Base & Rendering Process** | Upstream `v0.23.0` (`Process V19`) | Upstream `v0.24.0` (`Process V28`): highlight-preserving Exposure on JPEG/PNG/TIFF (`V22`), per-channel DCP tone curves (`V23`), flat Paint vignette (`V24`), smooth RAW Tint at low temperatures (`V26`), monotone camera chroma (`V28`), **Convert Negative**, XMP 3D LUT color tables, Global Color Grading wheel, WB loupe, Color Mixer range preview, Color Range area drag, and dockable/floating scopes |
+| **Per-Mask Local IR Channel Mixing** | Global IR channel swap only | Independent per-mask **`IR Channel Mix`** (`Inherit`, `Base`, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G` with `Strength` & `Preserve Luminance`) on CPU and GPU, plus AI mask cache preservation across global IR swaps |
+| **GPU & Masking Engine** | Fork `StageCache` mask cache + `wgpu` `BEN2` / `EoMT` | Upstream `v0.24.0` per-mask `AlphaCache` + GPU 16-bit SDR / linear float export + GPU Lens Blur + GPU pressure-sensitive brushes, combined with the fork's full `wgpu` `BEN2` / `EoMT` inference and GPU `HighlightClipMap` WB |
+| **RAW & Camera Support** | Fork `ir_olympus12` ORF fallback + optional Nikon HE | Upstream `craft-raw` compressed Olympus/OM System ORF decoder (`ORF_DECODER_VERSION`), Nikon Z camera sharpening/NR defaults, Sony downsized ARW WB fixes, Fujifilm recipes, plus fork mono debayer and optional Nikon HE |
+| **IR Workflows, Aerochrome & MIDI** | Aerochrome Look Presets + Skin-Safe Portrait, `sinh` wide IR WB, X-Touch Mini V2, IR Keywords | All `0.23` IR workflows carried forward intact alongside upstream's per-photo `Infrared camera look` (`develop.infrared`) and catalog format `30` |
 
 **macOS (Apple Silicon, `aarch64`):**
 1. Download `LightCraft-IR-*-macos-aarch64.dmg` (pure Rust, `MIT OR Apache-2.0`, without LibRaw).
@@ -80,7 +78,7 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
 1. Download `LightCraft-IR-*-windows-x64-portable.zip` (pure Rust, `MIT OR Apache-2.0`, static CRT — no VC++ redistributable required).
 2. Extract the archive and run **`LightCraft-IR.exe`** (CLI `lightcraft-cli.exe` is also included).
 
-**Linux (`x86_64`, `.deb` / `.rpm` — `0.23` Beta):**
+**Linux (`x86_64`, `.deb` / `.rpm` — `0.24` Beta):**
 1. Download `lightcraft-ir_*.deb` (Debian/Ubuntu) or `lightcraft-ir-*.rpm` (Fedora/RHEL/openSUSE) — pure Rust (`MIT OR Apache-2.0`).
 2. Install with `sudo apt install ./lightcraft-ir_*.deb` or `sudo dnf install ./lightcraft-ir-*.rpm`.
 

@@ -376,7 +376,8 @@ impl Pending {
                 continue;
             }
             let settings = self.targets.get(selection.target).and_then(|t| t.model.as_ref()).map(|(_, d)| d).ok_or("no such photo")?;
-            let render = s.preview_job(id, super::INPUT_EDGE, super::INPUT_EDGE, false, settings).ok_or("no such photo")?;
+            let edge = s.segmenter.input_edge();
+            let render = s.preview_job(id, edge, edge, false, settings).ok_or("no such photo")?;
             let photo = s.catalog.photo(id).ok_or("no such photo")?;
             self.task.detail(&photo.file_name);
             let missing = match &photo.source {

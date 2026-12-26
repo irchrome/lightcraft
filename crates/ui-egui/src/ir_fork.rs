@@ -247,7 +247,7 @@ fn resolve_flavor() -> Option<TestFlavor> {
             };
         }
     }
-    if !cfg!(test) && FORK_VERSION.contains("-alpha") {
+    if !cfg!(test) && fork_version().contains("-alpha") {
         return Some(TestFlavor::Alpha);
     }
     None
@@ -260,10 +260,10 @@ pub fn active_flavor() -> Option<TestFlavor> {
 }
 
 /// Whether this build must isolate its settings and catalog directory under the Alpha profile root
-/// so an existing `0.22` Beta install (`~/Library/Application Support/LightCraft/`,
+/// so an existing `0.23` Beta install (`~/Library/Application Support/LightCraft/`,
 /// `~/Pictures/LightCraft Library/`) is never touched or migrated prematurely.
 pub fn is_alpha_isolated() -> bool {
-    active_flavor() == Some(TestFlavor::Alpha) || FORK_VERSION.contains("-alpha")
+    active_flavor() == Some(TestFlavor::Alpha) || fork_version().contains("-alpha")
 }
 
 /// Whether a non-Alpha test flavor (`sam`, `super-blue`, `irchrome`, `mono`, `dev`) is active.
@@ -295,11 +295,11 @@ fn alpha_profile_root_with(get_env: impl Fn(&str) -> Option<std::ffi::OsString>)
         if let Some(xdg) = get_env("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
             let p = std::path::PathBuf::from(xdg);
             if p.is_absolute() {
-                return Some(p.join("lightcraft-ir-alpha"));
+                return Some(p.join("lightcraft-ir-0.24-alpha"));
             }
         }
         let home = get_env("HOME").filter(|v| !v.is_empty())?;
-        Some(std::path::PathBuf::from(home).join(".local/share/lightcraft-ir-alpha"))
+        Some(std::path::PathBuf::from(home).join(".local/share/lightcraft-ir-0.24-alpha"))
     }
 }
 
