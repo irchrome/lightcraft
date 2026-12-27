@@ -167,7 +167,7 @@ fn xguided_apply(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     }
 }
 
-// White balance with HighlightClipMap weights (`b`): 3×3 matrix (P[1] = has matrix, P[2..11] row-major), P[11] = signed.
+// White balance with HighlightClipMap weights (`b`): 3×3 matrix (P[1] = has matrix, P[2..11] row-major), P[11] = signed, P[12] = clip_strength.
 @compute @workgroup_size(256)
 fn wb_clip_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(g, nw);
@@ -182,7 +182,7 @@ fn wb_clip_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
             pf(8u) * c.x + pf(9u) * c.y + pf(10u) * c.z,
         );
     }
-    let clip_w = b[i];
+    let clip_w = b[i] * pf(12u);
     if (clip_w > 0.0) {
         let luma = max(c.x, 0.0) * 0.2627 + max(c.y, 0.0) * 0.6780 + max(c.z, 0.0) * 0.0593;
         c = c + (vec3<f32>(luma) - c) * clip_w;

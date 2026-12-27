@@ -2168,4 +2168,14 @@ fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
     let rot_spread = (rot_cloud[0] as i32).max(rot_cloud[1] as i32).max(rot_cloud[2] as i32)
         - (rot_cloud[0] as i32).min(rot_cloud[1] as i32).min(rot_cloud[2] as i32);
     assert!(rot_spread <= 1, "rotated+cropped clipped highlight must stay neutral, got {rot_cloud:?}");
+
+    // Moderate Aerochrome WB shift (`ir_temp = 32.5`) keeps clipped and unclipped water consistent
+    // (strength == 0) instead of carving a neutral cutout island inside warm highlights.
+    let mut moderate = DevelopSettings::default();
+    moderate.wb.mode = lightcraft_develop::WbMode::Custom;
+    moderate.wb.ir_temp = 32.5;
+    let m_mod = crate::local::wb_matrix_for(&info_clip, &moderate).expect("moderate WB matrix");
+    assert_eq!(crate::local::highlight_clip_strength(&m_mod), 0.0);
+    let m_strong = crate::local::wb_matrix_for(&info_clip, &s).expect("strong WB matrix");
+    assert_eq!(crate::local::highlight_clip_strength(&m_strong), 1.0);
 }

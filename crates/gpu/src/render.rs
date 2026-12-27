@@ -1584,11 +1584,13 @@ fn linear(
     } else {
         // `lin_cpu`'s order: white balance, defringe, spots, red eye
         let m = local::wb_matrix_for(info, s);
+        let clip_strength = m.as_ref().map(local::highlight_clip_strength).unwrap_or(0.0);
         let out = cx.gpu.buffer(n * 3);
-        if let Some(clip) = m.is_some().then_some(clip_weights).flatten() {
+        if let Some(clip) = (clip_strength > 0.0).then_some(clip_weights).flatten() {
             let mut p = vec![m.is_some() as u32];
             p.extend(m.unwrap_or_default().iter().flatten().map(|v| v.to_bits()));
             p.push(u32::from(plan.signed_nr));
+            p.push(clip_strength.to_bits());
             map(cx, "wb_clip_k", n, &p, [Some(sampled), Some(clip), None], &out);
         } else {
             cx.white_balance(n, m, plan.signed_nr, sampled, &out);

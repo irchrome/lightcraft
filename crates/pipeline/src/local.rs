@@ -79,10 +79,33 @@ pub fn apply_white_balance_pixel(info: &SourceInfo, s: &DevelopSettings, sample:
     c.map(|v| if v.is_finite() { v } else { 0.0 })
 }
 
+/// Scale factor (`0..=1`) for [`crate::HighlightClipMap`] neutralization based on how strongly
+/// the white-balance matrix `m` stretches neutral white into a colour cast.
+///
+/// Moderate WB shifts (e.g. visible-light or Aerochrome `irTemp ≈ ±35`) stay at `0.0` so clipped
+/// and unclipped highlights shift together without a cutout island; strong IR WB shifts (590/720 nm
+/// or wide `irTemp`/`irTint` where channel gains diverge `>= 2.4×`) ramp smoothly to `1.0` so blown
+/// skies and flares stay neutral instead of turning neon yellow/green.
+pub fn highlight_clip_strength(m: &[[f32; 3]; 3]) -> f32 {
+    let w = [m[0][0] + m[0][1] + m[0][2], m[1][0] + m[1][1] + m[1][2], m[2][0] + m[2][1] + m[2][2]];
+    if !w.iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    let hi = w[0].max(w[1]).max(w[2]);
+    let lo = w[0].min(w[1]).min(w[2]).max(1e-6);
+    if hi <= 1e-6 {
+        return 0.0;
+    }
+    let ratio = hi / lo;
+    let t = ((ratio - 1.75) / (2.40 - 1.75)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, retain_signed: bool, frame: Option<&Frame>) {
     let m = wb_matrix_for(info, s);
     let tables = profile_tables_for(info, s);
-    let clip = m.as_ref().and(info.highlight_clip.as_deref());
+    let clip_strength = m.as_ref().map(highlight_clip_strength).unwrap_or(0.0);
+    let clip = (clip_strength > 0.0).then_some(info.highlight_clip.as_deref()).flatten();
     let (w, h) = (img.width, img.height);
     let geom = frame.map(|f| (f, f.ow.max(1e-9), f.oh.max(1e-9), f.out_to_oriented(w, h), f.orient.inverse()));
     crate::for_rows(&mut img.data, w, |y, row| {
@@ -112,7 +135,7 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, 
                     }
                     None if (w, h) == (clip.0.width, clip.0.height) => clip.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0),
                     None => clip.sample((x as f64 + 0.5) / w.max(1) as f64, (y as f64 + 0.5) / h.max(1) as f64),
-                };
+                } * clip_strength;
                 if clip_w > 0.0 {
                     let luma = c[0].max(0.0) * 0.2627 + c[1].max(0.0) * 0.6780 + c[2].max(0.0) * 0.0593;
                     c = [c[0] + (luma - c[0]) * clip_w, c[1] + (luma - c[1]) * clip_w, c[2] + (luma - c[2]) * clip_w];

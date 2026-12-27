@@ -320,7 +320,9 @@ fn load_bytes_now(
             let (dst_w, dst_h) = (img.width, img.height);
             let highlight_clip = clip_weights.map(|weights| {
                 let scaled = if (dst_w, dst_h) == (src_w, src_h) { weights } else { box_downsample_u8(&weights, src_w, src_h, dst_w, dst_h) };
-                let map = lightcraft_raster::Image { width: dst_w, height: dst_h, data: scaled }.into_oriented(raw.orientation);
+                let radius = (dst_w.max(dst_h) / 400).clamp(2, 6);
+                let feathered = feather_u8(&scaled, dst_w, dst_h, radius);
+                let map = lightcraft_raster::Image { width: dst_w, height: dst_h, data: feathered }.into_oriented(raw.orientation);
                 Arc::new(lightcraft_pipeline::HighlightClipMap(map))
             });
             let img = img.into_oriented(raw.orientation);
@@ -701,6 +703,62 @@ fn box_downsample_u8(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h
         }
     }
     out
+}
+
+/// Two-pass separable box blur on a `u8` mask so `HighlightClipMap` transitions smoothly
+/// instead of leaving a 1-pixel binary contour around clipped waterfalls or skies.
+fn feather_u8(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || radius == 0 || src.len() != w * h {
+        return src.to_vec();
+    }
+    let mut a = src.to_vec();
+    let mut b = vec![0u8; w * h];
+    for _ in 0..2 {
+        // horizontal pass: a -> b
+        for y in 0..h {
+            let row = y * w;
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            let init = radius.min(w - 1);
+            for x in 0..=init {
+                sum += u32::from(a[row + x]);
+                count += 1;
+            }
+            for x in 0..w {
+                b[row + x] = ((sum + count / 2) / count) as u8;
+                if x + radius + 1 < w {
+                    sum += u32::from(a[row + x + radius + 1]);
+                    count += 1;
+                }
+                if x >= radius {
+                    sum -= u32::from(a[row + x - radius]);
+                    count -= 1;
+                }
+            }
+        }
+        // vertical pass: b -> a
+        for x in 0..w {
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            let init = radius.min(h - 1);
+            for y in 0..=init {
+                sum += u32::from(b[y * w + x]);
+                count += 1;
+            }
+            for y in 0..h {
+                a[y * w + x] = ((sum + count / 2) / count) as u8;
+                if y + radius + 1 < h {
+                    sum += u32::from(b[(y + radius + 1) * w + x]);
+                    count += 1;
+                }
+                if y >= radius {
+                    sum -= u32::from(b[(y - radius) * w + x]);
+                    count -= 1;
+                }
+            }
+        }
+    }
+    a
 }
 
 /// The tone a raw's starting look gets from its camera: `look` (the tone of the look fitted to the camera JPEG),
