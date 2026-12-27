@@ -3,7 +3,7 @@
 
 use lightcraft_pipeline::ir_chrome::{
     IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount, apply_chrome_look,
-    apply_chrome_style, clear_chrome_finish, compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
+    apply_chrome_style, clear_chrome_finish, clear_chrome_style, compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
 };
 use lightcraft_pipeline::ir_superblue::{
     SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
@@ -345,7 +345,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = active(s, C)?;
                 let info = s.source_info(id);
                 let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                if active_chrome_base(&d).is_some() || active_chrome_style_with_amount(&d).is_some() {
+                    clear_chrome_style(&mut d);
+                }
                 clear_chrome_finish(&mut d);
+                if active_superblue_base(&d).is_some() {
+                    clear_superblue_foliage(&mut d);
+                }
+                d.color = lightcraft_develop::ColorAdj::default();
                 d.channel_mixer = lightcraft_develop::ChannelMixer::default();
                 d.ir_mix = None;
                 d.wb = lightcraft_develop::WhiteBalance {
@@ -677,8 +684,11 @@ mod tests {
         assert!(d.point_colors.is_empty());
         assert!(d.curve.master.is_empty());
 
-        // `develop.irReset` resets WB (including wide IR WB) and Chrome look/finish/roll-off together
+        // `develop.irReset` resets WB (including wide IR WB), Vibrance/Saturation, Look Presets, and Chrome look/finish/roll-off together
         s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();
+        s.execute("develop.irChromeStyle", &json!({"style": "true-crimson", "amount": 100.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "color.vibrance", "value": 24.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "color.saturation", "value": 18.0})).unwrap();
         s.execute("develop.set", &json!({"control": "wb.irTemp", "value": -80.0})).unwrap();
         s.execute("develop.set", &json!({"control": "wb.irTint", "value": 45.0})).unwrap();
         s.execute("develop.irReset", &json!({})).unwrap();
@@ -686,6 +696,8 @@ mod tests {
         assert_eq!(d.wb.mode, lightcraft_develop::WbMode::AsShot);
         assert_eq!(d.wb.ir_temp, 0.0);
         assert_eq!(d.wb.ir_tint, 0.0);
+        assert_eq!(d.color.vibrance, 0.0);
+        assert_eq!(d.color.saturation, 0.0);
         assert!(d.channel_mixer.is_identity());
         assert!(d.ir_mix.is_none());
         assert!(d.point_colors.is_empty());

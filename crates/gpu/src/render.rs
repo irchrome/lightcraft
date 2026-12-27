@@ -1584,7 +1584,11 @@ fn linear(
     } else {
         // `lin_cpu`'s order: white balance, defringe, spots, red eye
         let m = local::wb_matrix_for(info, s);
-        let clip_strength = m.as_ref().map(local::highlight_clip_strength).unwrap_or(0.0);
+        let clip_strength = m
+            .as_ref()
+            .zip(info.highlight_clip.as_deref())
+            .map(|(mat, clip)| local::highlight_clip_strength(mat, clip.unclipped_highlight))
+            .unwrap_or(0.0);
         let out = cx.gpu.buffer(n * 3);
         if let Some(clip) = (clip_strength > 0.0).then_some(clip_weights).flatten() {
             let mut p = vec![m.is_some() as u32];

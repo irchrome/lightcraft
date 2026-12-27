@@ -79,15 +79,38 @@ pub fn apply_white_balance_pixel(info: &SourceInfo, s: &DevelopSettings, sample:
     c.map(|v| if v.is_finite() { v } else { 0.0 })
 }
 
-/// Scale factor (`0..=1`) for [`crate::HighlightClipMap`] neutralization based on how strongly
-/// the white-balance matrix `m` stretches neutral white into a colour cast.
+fn chroma_cast(c: [f32; 3]) -> f32 {
+    if !c.iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    let c = c.map(|v| v.max(0.0));
+    let hi = c[0].max(c[1]).max(c[2]);
+    let lo = c[0].min(c[1]).min(c[2]);
+    if hi > 1e-6 { (hi - lo) / hi } else { 0.0 }
+}
+
+/// Scale factor (`0..=1`) for [`crate::HighlightClipMap`] neutralization.
 ///
-/// Moderate WB shifts (e.g. visible-light or Aerochrome `irTemp ≈ ±35`) stay at `0.0` so clipped
-/// and unclipped highlights shift together without a cutout island; strong IR WB shifts (590/720 nm
-/// or wide `irTemp`/`irTint` where channel gains diverge `>= 2.4×`) ramp smoothly to `1.0` so blown
-/// skies and flares stay neutral instead of turning neon yellow/green.
-pub fn highlight_clip_strength(m: &[[f32; 3]; 3]) -> f32 {
-    let w = [m[0][0] + m[0][1] + m[0][2], m[1][0] + m[1][1] + m[1][2], m[2][0] + m[2][1] + m[2][2]];
+/// When `unclipped_highlight` (the measured pre-WB chromaticity of bright unclipped pixels) is
+/// available:
+/// - If bright unclipped highlights were already near-neutral before WB (`chroma_cast(u_pre) < 0.15`),
+///   or if `m` shifts them into at least as strong a cast as `m * [1,1,1]`, returns `0.0` so clipped
+///   and unclipped highlights move together without carving a grey island inside a waterfall/sky.
+/// - If bright unclipped highlights had a strong pre-WB cast (e.g. a red 590/720 nm RAW) and `m`
+///   neutralizes them while casting `[1,1,1]` into neon cyan/yellow (`c_w > c_u`), ramps smoothly to
+///   `1.0` proportional to the excess cast `(c_w - c_u) / c_w`.
+///
+/// When `unclipped_highlight` is `None` (synthetic tests), falls back to the WB matrix anisotropy
+/// ramp (`1.75..2.40`).
+pub fn highlight_clip_strength(m: &[[f32; 3]; 3], unclipped_highlight: Option<[f32; 3]>) -> f32 {
+    let apply = |v: [f32; 3]| {
+        [
+            m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+            m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+            m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+        ]
+    };
+    let w = apply([1.0, 1.0, 1.0]);
     if !w.iter().all(|v| v.is_finite()) {
         return 0.0;
     }
@@ -98,13 +121,33 @@ pub fn highlight_clip_strength(m: &[[f32; 3]; 3]) -> f32 {
     }
     let ratio = hi / lo;
     let t = ((ratio - 1.75) / (2.40 - 1.75)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    let by_ratio = t * t * (3.0 - 2.0 * t);
+
+    let Some(u_pre) = unclipped_highlight else {
+        return by_ratio;
+    };
+    let c_pre = chroma_cast(u_pre);
+    let pre_t = ((c_pre - 0.18) / (0.40 - 0.18)).clamp(0.0, 1.0);
+    let pre_gate = pre_t * pre_t * (3.0 - 2.0 * pre_t);
+    if pre_gate <= 0.0 {
+        return 0.0;
+    }
+    let c_w = chroma_cast(w);
+    if c_w <= 0.15 {
+        return 0.0;
+    }
+    let c_u = chroma_cast(apply(u_pre));
+    let excess = ((c_w - c_u) / c_w).clamp(0.0, 1.0);
+    let ex_t = ((excess - 0.25) / (0.65 - 0.25)).clamp(0.0, 1.0);
+    let excess_gate = ex_t * ex_t * (3.0 - 2.0 * ex_t);
+    by_ratio * pre_gate * excess_gate
 }
 
 fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, retain_signed: bool, frame: Option<&Frame>) {
     let m = wb_matrix_for(info, s);
     let tables = profile_tables_for(info, s);
-    let clip_strength = m.as_ref().map(highlight_clip_strength).unwrap_or(0.0);
+    let clip_strength =
+        m.as_ref().zip(info.highlight_clip.as_deref()).map(|(mat, clip)| highlight_clip_strength(mat, clip.unclipped_highlight)).unwrap_or(0.0);
     let clip = (clip_strength > 0.0).then_some(info.highlight_clip.as_deref()).flatten();
     let (w, h) = (img.width, img.height);
     let geom = frame.map(|f| (f, f.ow.max(1e-9), f.oh.max(1e-9), f.out_to_oriented(w, h), f.orient.inverse()));
@@ -133,7 +176,7 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32, 
                             None => 0.0,
                         }
                     }
-                    None if (w, h) == (clip.0.width, clip.0.height) => clip.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0),
+                    None if (w, h) == (clip.map.width, clip.map.height) => clip.map.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0),
                     None => clip.sample((x as f64 + 0.5) / w.max(1) as f64, (y as f64 + 0.5) / h.max(1) as f64),
                 } * clip_strength;
                 if clip_w > 0.0 {

@@ -90,12 +90,30 @@ pub use visualize::{MaskView, Overlay};
 /// saturated highlights rebuilt toward as-shot neutral so subsequent white-balance shifts
 /// keep them neutral instead of casting them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct HighlightClipMap(pub lightcraft_raster::Image<u8>);
+pub struct HighlightClipMap {
+    pub map: lightcraft_raster::Image<u8>,
+    /// Representative pre-WB linear Rec.2020 chromaticity of the bright unclipped highlights
+    /// (`sat == 0`), when measured from a decoded RAW. Used by [`local::highlight_clip_strength`]
+    /// to distinguish an extreme IR WB neutralizing a red sensor cast (e.g. 590/720 nm, where
+    /// unclipped highlights become *less* coloured than `M_wb * [1,1,1]`) from a user intentionally
+    /// tinting already-neutral highlights (where clipped and unclipped highlights must shift together).
+    pub unclipped_highlight: Option<[f32; 3]>,
+}
 
 impl HighlightClipMap {
+    /// Wrap a clip weight mask without a measured unclipped-highlight reference (used in synthetic tests).
+    pub fn new(map: lightcraft_raster::Image<u8>) -> Self {
+        Self { map, unclipped_highlight: None }
+    }
+
+    /// Wrap a clip weight mask together with the measured pre-WB chromaticity of bright unclipped pixels.
+    pub fn with_reference(map: lightcraft_raster::Image<u8>, unclipped_highlight: Option<[f32; 3]>) -> Self {
+        Self { map, unclipped_highlight }
+    }
+
     /// Bilinear sample at normalized oriented source coordinates `(u, v)` in `0..=1`, returning `0.0..=1.0`.
     pub fn sample(&self, u: f64, v: f64) -> f32 {
-        let (w, h) = (self.0.width, self.0.height);
+        let (w, h) = (self.map.width, self.map.height);
         if w == 0 || h == 0 || !u.is_finite() || !v.is_finite() || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return 0.0;
         }
@@ -107,7 +125,7 @@ impl HighlightClipMap {
         let y1 = (y0 + 1).min(h - 1);
         let tx = (fx - x0 as f64) as f32;
         let ty = (fy - y0 as f64) as f32;
-        let g = |x: usize, y: usize| self.0.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0);
+        let g = |x: usize, y: usize| self.map.data.get(y * w + x).copied().unwrap_or(0) as f32 * (1.0 / 255.0);
         let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
         let bot = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
         top + (bot - top) * ty

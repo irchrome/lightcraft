@@ -3111,8 +3111,11 @@ fn highlight_clip_wb_matches_cpu() {
             }
         }
     }
-    let info =
-        SourceInfo { raw: true, highlight_clip: Some(std::sync::Arc::new(lightcraft_pipeline::HighlightClipMap(clip_img))), ..Default::default() };
+    let info = SourceInfo {
+        raw: true,
+        highlight_clip: Some(std::sync::Arc::new(lightcraft_pipeline::HighlightClipMap::new(clip_img))),
+        ..Default::default()
+    };
     let mut s = DevelopSettings::default();
     s.wb.mode = lightcraft_develop::WbMode::Custom;
     s.wb.ir_temp = -45.0;

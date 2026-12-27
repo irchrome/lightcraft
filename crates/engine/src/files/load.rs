@@ -313,6 +313,7 @@ fn load_bytes_now(
             colour.apply(&mut img);
             stages.push(("colour", t0.elapsed()));
             let (src_w, src_h) = (img.width, img.height);
+            let unclipped_highlight = sat_count.as_deref().and_then(|sat| measure_unclipped_highlight(&img.data, sat));
             let clip_weights = sat_count.and_then(|sat| build_highlight_clip_weights(&img.data, &sat));
             // a full-size render keeps the picture (fitting it to its own size would copy it, ~390 MB at 33 MP)
             let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
@@ -323,7 +324,7 @@ fn load_bytes_now(
                 let radius = (dst_w.max(dst_h) / 400).clamp(2, 6);
                 let feathered = feather_u8(&scaled, dst_w, dst_h, radius);
                 let map = lightcraft_raster::Image { width: dst_w, height: dst_h, data: feathered }.into_oriented(raw.orientation);
-                Arc::new(lightcraft_pipeline::HighlightClipMap(map))
+                Arc::new(lightcraft_pipeline::HighlightClipMap::with_reference(map, unclipped_highlight))
             });
             let img = img.into_oriented(raw.orientation);
             stages.push(("orient", t0.elapsed()));
@@ -637,6 +638,47 @@ fn with_dng_lens_ops<R, L, T>(
         *list3(raw) = ops;
     }
     out
+}
+
+/// Measure the representative pre-WB linear Rec.2020 chromaticity (normalized to luma = 1) of the
+/// brightest unclipped pixels (`sat == 0`) in `pixels`. Returns `None` if too few bright unclipped
+/// pixels exist.
+fn measure_unclipped_highlight(pixels: &[[f32; 3]], sat: &[u8]) -> Option<[f32; 3]> {
+    if pixels.len() != sat.len() || pixels.is_empty() {
+        return None;
+    }
+    let step = (pixels.len() / 16384).max(1);
+    let mut bright: Vec<(f32, [f32; 3])> = Vec::with_capacity(2048);
+    for i in (0..pixels.len()).step_by(step) {
+        if sat[i] != 0 {
+            continue;
+        }
+        let p = pixels[i];
+        if !p.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let c = p.map(|v| v.max(0.0));
+        let hi = c[0].max(c[1]).max(c[2]);
+        if hi > 0.08 {
+            bright.push((hi, c));
+        }
+    }
+    if bright.len() < 16 {
+        return None;
+    }
+    bright.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let start = bright.len() * 9 / 10;
+    let mut sum = [0.0f64; 3];
+    for &(_, c) in &bright[start..] {
+        sum[0] += f64::from(c[0]);
+        sum[1] += f64::from(c[1]);
+        sum[2] += f64::from(c[2]);
+    }
+    let luma = sum[0] * 0.2627 + sum[1] * 0.6780 + sum[2] * 0.0593;
+    if !luma.is_finite() || luma <= 1e-6 {
+        return None;
+    }
+    Some([(sum[0] / luma) as f32, (sum[1] / luma) as f32, (sum[2] / luma) as f32])
 }
 
 fn build_highlight_clip_weights(pixels: &[[f32; 3]], sat: &[u8]) -> Option<Vec<u8>> {

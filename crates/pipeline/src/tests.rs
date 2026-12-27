@@ -2090,7 +2090,7 @@ fn ir_wb_avoids_pole_and_sign_flip_on_negative_luma_camera_matrix() {
     s.wb.ir_temp = -100.5;
     s.wb.ir_tint = 9.0;
     let clip_img = lightcraft_raster::Image::filled(4, 4, 255u8);
-    let info_clip = SourceInfo { highlight_clip: Some(Arc::new(HighlightClipMap(clip_img))), ..info.clone() };
+    let info_clip = SourceInfo { highlight_clip: Some(Arc::new(HighlightClipMap::new(clip_img))), ..info.clone() };
     let mut img = Rgb32f::filled(4, 4, [1.0, 1.0, 1.0]);
     white_balance_in(&mut img, &info_clip, &s, None);
     let px = img.get(2, 2);
@@ -2127,7 +2127,7 @@ fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
     });
     let clip_img = lightcraft_raster::Image::from_fn(w, h, |x, y| if y < 12 && x >= 12 { 255u8 } else { 0u8 });
     let info_plain = SourceInfo { raw: true, ..Default::default() };
-    let info_clip = SourceInfo { raw: true, highlight_clip: Some(Arc::new(HighlightClipMap(clip_img))), ..Default::default() };
+    let info_clip = SourceInfo { raw: true, highlight_clip: Some(Arc::new(HighlightClipMap::new(clip_img))), ..Default::default() };
 
     let mut s = DevelopSettings::default();
     s.wb.mode = lightcraft_develop::WbMode::Custom;
@@ -2175,7 +2175,21 @@ fn highlight_clip_map_keeps_clipped_highlights_neutral_under_wb_shifts() {
     moderate.wb.mode = lightcraft_develop::WbMode::Custom;
     moderate.wb.ir_temp = 32.5;
     let m_mod = crate::local::wb_matrix_for(&info_clip, &moderate).expect("moderate WB matrix");
-    assert_eq!(crate::local::highlight_clip_strength(&m_mod), 0.0);
+    assert_eq!(crate::local::highlight_clip_strength(&m_mod, None), 0.0);
     let m_strong = crate::local::wb_matrix_for(&info_clip, &s).expect("strong WB matrix");
-    assert_eq!(crate::local::highlight_clip_strength(&m_strong), 1.0);
+    assert_eq!(crate::local::highlight_clip_strength(&m_strong, None), 1.0);
+    // Even under extreme Tint/Temp (+68 / -71 / -49), when bright unclipped highlights were already
+    // neutral pre-WB (e.g. a white waterfall on IR Chrome Lite), strength stays 0.0 so no grey island forms.
+    let mut tint_shift = DevelopSettings::default();
+    tint_shift.wb.mode = lightcraft_develop::WbMode::Custom;
+    tint_shift.wb.ir_tint = 68.0;
+    let m_tint = crate::local::wb_matrix_for(&info_clip, &tint_shift).expect("tint WB matrix");
+    assert_eq!(crate::local::highlight_clip_strength(&m_tint, Some([1.0, 1.0, 1.0])), 0.0);
+    // Conversely, on a red 590nm RAW (`u_pre = [2.6, 0.45, 0.30]`), a neutralizing wide IR WB activates full protection.
+    let mut ir590 = DevelopSettings::default();
+    ir590.wb.mode = lightcraft_develop::WbMode::Custom;
+    ir590.wb.ir_temp = -90.0;
+    ir590.wb.ir_tint = -40.0;
+    let m_590 = crate::local::wb_matrix_for(&info_clip, &ir590).expect("590nm WB matrix");
+    assert!(crate::local::highlight_clip_strength(&m_590, Some([2.6, 0.45, 0.30])) > 0.9);
 }
