@@ -51,8 +51,10 @@ impl Camera {
 /// doesn't name, kept here because the table is generated. Fujifilm's 26.1 MP X-Trans CMOS 4 bodies use the X-T3's
 /// or X-T4's sensor (X-T30 issue: a black-and-white Acros camera JPEG gives no colour to fit, and without matrices the photo
 /// opened in the muted neutral fallback).
-/// The GFX100S II has no measured data of its own: it borrows the GFX 100's matrices as the nearest medium-format
-/// body in the table, which is closer than the neutral camera-RGB-approximately-sRGB fallback but not its own sensor.
+/// The GFX100S II and GFX 50 series (GFX 50S, GFX 50R, GFX50S II) have no measured data of their
+/// own: they borrow the GFX 100's matrices as the nearest Fujifilm medium-format body in the table,
+/// which is much closer than the muted camera-RGB-as-sRGB fallback (especially when monochrome
+/// in-camera JPEG or extreme IR white balance skips per-photo JPEG fitting).
 const SAME_SENSOR: &[(&str, &str, &str)] = &[
     ("Fujifilm", "X-T30", "X-T3"),
     ("Fujifilm", "X-T30 II", "X-T3"),
@@ -63,6 +65,12 @@ const SAME_SENSOR: &[(&str, &str, &str)] = &[
     ("Fujifilm", "X-S20", "X-T4"),
     ("Fujifilm", "X-M5", "X-T3"),
     ("Fujifilm", "GFX100S II", "GFX 100"),
+    ("Fujifilm", "GFX 50S", "GFX 100"),
+    ("Fujifilm", "GFX50S", "GFX 100"),
+    ("Fujifilm", "GFX 50R", "GFX 100"),
+    ("Fujifilm", "GFX50R", "GFX 100"),
+    ("Fujifilm", "GFX 50S II", "GFX 100"),
+    ("Fujifilm", "GFX50S II", "GFX 100"),
 ];
 
 /// Model names compared without case, the brand, a leading `EOS` or a trailing `DIGITAL`
@@ -186,6 +194,9 @@ mod tests {
         // GFX100S II is not in the table, so its raws never get step 4's measured matrices
         // and fall back to step 5's neutral camera-RGB-approximately-sRGB.
         assert_eq!(find(Some("FUJIFILM"), "GFX100S II").map(|c| c.model), Some("GFX 100"),);
+        for model in ["GFX 50S", "GFX 50R", "GFX50S II", "GFX 50S II"] {
+            assert_eq!(find(Some("FUJIFILM"), model).map(|c| c.model), Some("GFX 100"), "{model}");
+        }
     }
 
     #[test]

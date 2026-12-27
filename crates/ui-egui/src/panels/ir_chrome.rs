@@ -44,7 +44,9 @@ fn chrome_base_tip(base: IrChromeBase) -> &'static str {
         IrChromeBase::DeepCrimson => {
             "High-separation dual-band E-6 linear matrix for DCP-free Color + IR WB: deepens sunlit orange foliage into rich crimson with crisp blue sky while keeping neutrals exact (click again to turn off)"
         }
-        IrChromeBase::Lite => "Gentle dual-band E-6 matrix for high-attenuation red-IR filters (click again to turn off)",
+        IrChromeBase::Lite => {
+            "Dual-band E-6 separation matrix calibrated for lighter red-IR filters such as IR Chrome Lite (click again to turn off)"
+        }
         IrChromeBase::Compat => "Stronger red-green separation for wide-pass dual-band IR filters (click again to turn off)",
         IrChromeBase::Portrait => "Portrait-friendly dual-band matrix protecting warm skin tones from magenta foliage (click again to turn off)",
         IrChromeBase::BalancedRedIr => "Balanced red-IR dual-band matrix for vintage glass filter passbands (click again to turn off)",

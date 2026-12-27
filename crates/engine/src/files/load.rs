@@ -269,6 +269,12 @@ fn load_bytes_now(
         let tables = (!defer_profile_look)
             .then(|| lightcraft_raw::profile::ProfileTables::new(&raw.color.profile, lightcraft_raw::color::illuminant_weight(&raw.color, xy)))
             .flatten();
+        // In infrared RAWs (Wood effect), foliage is bright in Red/IR (above highlight.rs's
+        // SOURCE_LO = 0.25 visible-light darkness assumption), so neighbour-borrowed chromaticity
+        // reconstruction smears bright orange/green tree stains 50-100+ px into clipped white
+        // waterfalls and skies. Reconstruct clipped channels neutrally on extreme-IR-WB raws so
+        // full luminance detail survives without distant neighbour colour bleed.
+        let extreme_ir_wb = crate::camera_preview::is_extreme_ir_wb(&raw);
         let colour = CameraColourModel {
             wb: t.wb,
             matrix: camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix),
@@ -284,9 +290,9 @@ fn load_bytes_now(
         let finish = |mut img: Rgb32f, use_mask: bool, record_clip: bool| {
             let mut stages = vec![("develop", t0.elapsed())];
             stages.push(("transform", t0.elapsed()));
+            let mask = if use_mask { clip_mask.as_deref() } else { None };
             let sat_count = if record_clip {
                 use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R};
-                let mask = if use_mask { clip_mask.as_deref() } else { None };
                 let mut any = false;
                 let counts: Vec<u8> = img
                     .data
@@ -305,9 +311,13 @@ fn load_bytes_now(
             } else {
                 None
             };
-            match (use_mask, &clip_mask) {
-                (true, Some(mask)) => colour.rebuild_highlights_masked(&mut img, mask),
-                _ => colour.rebuild_highlights(&mut img),
+            if extreme_ir_wb {
+                reconstruct_ir_masked(&mut img, colour.wb, HIGHLIGHT_CLIP, super::clipped_white(&colour.matrix), mask);
+            } else {
+                match (use_mask, &clip_mask) {
+                    (true, Some(mask)) => colour.rebuild_highlights_masked(&mut img, mask),
+                    _ => colour.rebuild_highlights(&mut img),
+                }
             }
             stages.push(("highlights", t0.elapsed()));
             colour.apply(&mut img);
@@ -640,6 +650,244 @@ fn with_dng_lens_ops<R, L, T>(
     out
 }
 
+/// Estimate the representative white-balanced chromaticity (summing to 1) of bright, pale,
+/// unclipped, low-contrast highlight pixels (e.g. unclipped waterfall/clouds/pale sky just below
+/// sensor clip) while strictly excluding dark/midtone foliage (`top < 0.62 * clip`), saturated
+/// bright IR leaves (`min(u)/max(u) < 0.55`), clipped margins, and steep edges. Falls back to
+/// `neutral` when too few qualifying pixels exist (e.g. strongly red 590/720 nm raws).
+fn estimate_highlight_chroma(img: &Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: Option<&[u8]>) -> [f32; 3] {
+    let total = white[0] + white[1] + white[2];
+    let neutral = [white[0] / total, white[1] / total, white[2] / total];
+    let (w, h) = (img.width, img.height);
+    if w < 5 || h < 5 {
+        return neutral;
+    }
+    let scale = [wb[0] / white[0], wb[1] / white[1], wb[2] / white[2]];
+    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let unclipped_px = |idx: usize| -> Option<[f32; 3]> {
+        if mask.is_some_and(|m| m[idx] != 0) {
+            return None;
+        }
+        let p = img.data[idx];
+        (p.iter().all(|v| v.is_finite() && *v < 0.97 * clip)).then_some(p)
+    };
+    let stride = (((w * h) as f64 / 24_000.0).sqrt().floor() as usize).max(1);
+    let (mut sum, mut w_sum, mut count) = ([0.0f64; 3], 0.0f64, 0usize);
+    let mut y = 2;
+    while y + 2 < h {
+        let mut x = 2;
+        while x + 2 < w {
+            let idx = y * w + x;
+            if let Some(p) = unclipped_px(idx) {
+                let top = p[0].max(p[1]).max(p[2]);
+                if top > 0.62 * clip {
+                    let u = [(p[0] * scale[0]).max(0.0), (p[1] * scale[1]).max(0.0), (p[2] * scale[2]).max(0.0)];
+                    let u_lo = u[0].min(u[1]).min(u[2]);
+                    let u_hi = u[0].max(u[1]).max(u[2]);
+                    let pale = if u_hi > 1e-6 { smoothstep(0.55, 0.78, u_lo / u_hi) } else { 0.0 };
+                    if pale > 0.0
+                        && let (Some(nl), Some(nr), Some(nu), Some(nd)) =
+                            (unclipped_px(idx - 2), unclipped_px(idx + 2), unclipped_px(idx - 2 * w), unclipped_px(idx + 2 * w))
+                    {
+                        let luma = |c: [f32; 3]| (c[0] * wb[0]).max(0.0) + (c[1] * wb[1]).max(0.0) + (c[2] * wb[2]).max(0.0);
+                        let lc = luma(p);
+                        let mut lo = lc;
+                        let mut hi = lc;
+                        for n in [nl, nr, nu, nd] {
+                            let ln = luma(n);
+                            lo = lo.min(ln);
+                            hi = hi.max(ln);
+                        }
+                        if lc > 1e-4 && hi <= lo.max(1e-6) * 1.35 {
+                            let bright = ((top / clip - 0.62) / 0.35).clamp(0.0, 1.0);
+                            let wt = f64::from(bright * bright * pale);
+                            let q = [(p[0] * wb[0]).max(0.0), (p[1] * wb[1]).max(0.0), (p[2] * wb[2]).max(0.0)];
+                            let qs = f64::from(q[0] + q[1] + q[2]);
+                            if qs > 1e-6 {
+                                sum[0] += wt * f64::from(q[0]) / qs;
+                                sum[1] += wt * f64::from(q[1]) / qs;
+                                sum[2] += wt * f64::from(q[2]) / qs;
+                                w_sum += wt;
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            x += stride;
+        }
+        y += stride;
+    }
+    if count < 12 || w_sum <= 1e-9 {
+        return neutral;
+    }
+    let est = [(sum[0] / w_sum) as f32, (sum[1] / w_sum) as f32, (sum[2] / w_sum) as f32];
+    let es = est[0] + est[1] + est[2];
+    if !est.iter().all(|v| v.is_finite() && *v > 1e-3) || es <= 1e-6 {
+        return neutral;
+    }
+    let est = [est[0] / es, est[1] / es, est[2] / es];
+    let blend = (count as f32 / 32.0).clamp(0.0, 1.0);
+    let mixed = std::array::from_fn::<f32, 3, _>(|c| neutral[c] + (est[c] - neutral[c]) * blend);
+    let ms = mixed[0] + mixed[1] + mixed[2];
+    [mixed[0] / ms, mixed[1] / ms, mixed[2] / ms]
+}
+
+/// Highlight reconstruction for extreme-IR-WB raws without spatial neighbour chromaticity
+/// diffusion.
+///
+/// Upstream's pyramid reconstruction assumes foliage is dark (`top < SOURCE_LO = 0.25`); in
+/// infrared (Wood effect), bright foliage exceeds `SOURCE_LO` and diffuses 50-100 px orange or
+/// green stains into clipped waterfalls and skies. Rebuilding clipped pixels with the image's own
+/// bright pale unclipped highlight chromaticity ([`estimate_highlight_chroma`], falling back to
+/// `white` where a pixel contradicts it) preserves seamless transitions across 1- and 2-channel
+/// clip boundaries, retains full highlight luminance detail, and keeps saturated foliage untouched.
+fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: Option<&[u8]>) {
+    use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R, MEASURED_SHIFT};
+    const CLIPPED_BITS: [u8; 3] = [CLIPPED_R, CLIPPED_G, CLIPPED_B];
+    const FROM_BITS: [u8; 3] = [FROM_CLIPPED_R, FROM_CLIPPED_G, FROM_CLIPPED_B];
+    const FLOOR_LO: f32 = 0.75;
+    const AGREE: (f32, f32) = (0.15, 0.4);
+    const PALE: (f32, f32) = (0.2, 0.4);
+    const CONTINUITY: f32 = 0.8;
+    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+    if img.width == 0 || img.height == 0 || !wb.iter().all(|v| v.is_finite() && *v > 1e-6) {
+        return;
+    }
+    let white = if white.iter().all(|v| v.is_finite() && (1.0 / 16.0..=16.0).contains(v)) { white } else { [1.0; 3] };
+    let total = white[0] + white[1] + white[2];
+    let neutral = [white[0] / total, white[1] / total, white[2] / total];
+    let mask = mask.filter(|m| m.len() == img.data.len());
+    let highlight_chroma = estimate_highlight_chroma(img, wb, clip, white, mask);
+    let max_level = wb[0].max(wb[1]).max(wb[2]) * clip;
+
+    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    let rebuild_r = |p: [f32; 3], q: [f32; 3], clipped: [bool; 3], saturated: [bool; 3], r: [f32; 3]| -> Option<[f32; 3]> {
+        let (mut sum, mut near_clip, mut k) = (0.0f32, 0.0f32, 0usize);
+        for c in 0..3 {
+            if !clipped[c] && r[c] > 1e-3 {
+                let s = q[c] / r[c];
+                sum += s;
+                near_clip = near_clip.max(s * smoothstep(FLOOR_LO, 1.0, p[c] / clip));
+                k += 1;
+            }
+        }
+        if k == 0 {
+            return None;
+        }
+        let floor = (0..3).filter(|&c| saturated[c]).map(|c| q[c] / r[c].max(1e-3)).fold(0.0f32, f32::max);
+        let top = r[0].max(r[1]).max(r[2]).max(1e-3);
+        let s = (sum / k as f32).max(near_clip.max(floor).min(max_level / top));
+        Some(std::array::from_fn(|c| match (clipped[c], saturated[c]) {
+            (true, true) => q[c].max(s * r[c]),
+            (true, false) => s * r[c],
+            _ => q[c],
+        }))
+    };
+
+    let contradiction = |p: [f32; 3], q: [f32; 3], clipped: [bool; 3], saturated: [bool; 3], r: [f32; 3]| -> f32 {
+        let (mut lo, mut hi) = (f32::INFINITY, 0.0f32);
+        for c in 0..3 {
+            if clipped[c] && !saturated[c] {
+                continue;
+            }
+            let level = q[c] / r[c].max(1e-3);
+            hi = hi.max(level);
+            let w = if clipped[c] { 1.0 } else { smoothstep(FLOOR_LO, 1.0, p[c] / clip) };
+            if r[c] > 1e-3 && w < 1.0 {
+                lo = lo.min(level / (1.0 - w));
+            }
+        }
+        if hi > 0.0 && lo > 0.0 && lo.is_finite() { (hi / lo).log2().max(0.0) } else { 0.0 }
+    };
+
+    let solve = |p: [f32; 3], clipped: [bool; 3], saturated: [bool; 3]| -> [f32; 3] {
+        let q = [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]];
+        let unknown = |c: usize| clipped[c] && !saturated[c];
+        let known_top = (0..3).filter(|&c| !unknown(c)).map(|c| q[c]).fold(0.0f32, f32::max);
+
+        let off = contradiction(p, q, clipped, saturated, highlight_chroma);
+        let trust = 1.0 - smoothstep(AGREE.0, AGREE.1, off);
+        let local = (trust > 0.0).then(|| rebuild_r(p, q, clipped, saturated, highlight_chroma)).flatten();
+        let plain = (trust < 1.0).then(|| rebuild_r(p, q, clipped, saturated, neutral)).flatten();
+        let mut out = match (local, plain) {
+            (Some(a), Some(b)) => std::array::from_fn(|c| b[c] + (a[c] - b[c]) * trust),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => {
+                let v = known_top.max(max_level);
+                white.map(|c| c * v)
+            }
+        };
+
+        let above = (0..3).filter(|&c| saturated[c]).map(|c| (out[c] / q[c].max(1e-9)).max(1.0).log2()).fold(0.0f32, f32::max);
+        let lowest = (0..3).filter(|&c| !clipped[c]).map(|c| p[c]).fold(f32::MAX, f32::min);
+        let below = (clip / lowest.max(1e-6)).log2().max(0.0);
+        let way = if above > 0.0 && lowest < clip { above / (above + below) } else { 0.0 };
+        let u = [out[0] / white[0], out[1] / white[1], out[2] / white[2]];
+        let (lo, hi) = (u[0].min(u[1]).min(u[2]), u[0].max(u[1]).max(u[2]));
+        let saturation = if hi > 0.0 && hi.is_finite() { 1.0 - lo.max(0.0) / hi } else { 1.0 };
+        let start = 0.5 * smoothstep(PALE.0, PALE.1, saturation);
+        let (t_level, t_colour) = (smoothstep(0.5, 1.0, way), smoothstep(start, start + 0.5, way));
+        if t_colour > 0.0 {
+            let level = (out[0] + out[1] + out[2]) / total;
+            let full = known_top.max(max_level);
+            let v = level + (full - level) * t_level;
+            out = std::array::from_fn(|c| out[c] + (white[c] * v - out[c]) * t_colour);
+        }
+        out
+    };
+
+    let w = img.width;
+    lightcraft_raster::par_rows(&mut img.data, w, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let p = *px;
+            if !p.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let (clipped, saturated) = match mask {
+                Some(m) => {
+                    let bits = m[y * w + x];
+                    let sat = std::array::from_fn::<bool, 3, _>(|c| p[c] >= clip || (bits & CLIPPED_BITS[c]) != 0);
+                    let mut unk = std::array::from_fn::<bool, 3, _>(|c| (bits & FROM_BITS[c]) != 0 && !sat[c]);
+                    if let Some(own) = ((bits >> MEASURED_SHIFT) as usize).checked_sub(1).filter(|&c| !sat[c]) {
+                        let from_measured = std::mem::take(&mut unk[own]);
+                        if unk.iter().any(|&u| u) || (from_measured && !sat.iter().any(|&c| c)) {
+                            unk = std::array::from_fn(|c| c != own && !sat[c]);
+                        }
+                    }
+                    (std::array::from_fn(|c| sat[c] || unk[c]), sat)
+                }
+                None => {
+                    let sat = p.map(|v| v >= clip);
+                    (sat, sat)
+                }
+            };
+            if !clipped.iter().any(|&b| b) {
+                continue;
+            }
+            let mut out = solve(p, clipped, saturated);
+            if (0..3).any(|c| clipped[c] && !saturated[c]) {
+                let sat_val = p.map(|v| v >= clip);
+                let alt = if sat_val.iter().any(|&b| b) { solve(p, sat_val, sat_val) } else { [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]] };
+                let luma = |c: [f32; 3]| LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+                let ratio = luma(out) / luma(alt).max(1e-9);
+                if !ratio.is_finite() || ratio < CONTINUITY {
+                    out = alt;
+                }
+            }
+            *px = [out[0] / wb[0], out[1] / wb[1], out[2] / wb[2]];
+        }
+    });
+}
+
 /// Measure the representative pre-WB linear Rec.2020 chromaticity (normalized to luma = 1) of the
 /// brightest unclipped pixels (`sat == 0`) in `pixels`. Returns `None` if too few bright unclipped
 /// pixels exist.
@@ -902,5 +1150,37 @@ mod lens_ops_tests {
         assert_eq!(weights[2], 0, "saturated sunlit IR foliage must stay untouched");
         assert_eq!(weights[3], 255);
         assert_eq!(weights[4], 0);
+    }
+
+    #[test]
+    fn ir_highlight_reconstruction_avoids_foliage_stain_and_keeps_smooth_transition() {
+        // Synthetic IR Chrome Lite waterfall (`wb = [4.97, 1.0, 1.23]`):
+        // left half is bright orange IR foliage (`top = 0.45 > SOURCE_LO = 0.25`),
+        // middle strip is cool-neutral unclipped waterfall (`q = [0.80, 0.87, 0.99]`),
+        // right half is 1-ch and 2-ch clipped waterfall (`p = [0.22..0.35, 1.0, 1.0]`).
+        let wb = [4.97f32, 1.0, 1.23];
+        let (w, h) = (96usize, 48usize);
+        let mut img = lightcraft_raster::Rgb32f::from_fn(w, h, |x, _| {
+            if x < 32 {
+                [0.14, 0.40, 0.25] // bright orange IR tree (q = [0.70, 0.40, 0.31])
+            } else if x < 64 {
+                [0.161, 0.865, 0.811] // unclipped waterfall (q = [0.80, 0.87, 0.99])
+            } else if x < 76 {
+                [0.206, 1.0, 0.969] // 1-ch G-clipped waterfall
+            } else {
+                [0.315, 1.0, 1.0] // 2-ch G+B-clipped waterfall right beside foliage
+            }
+        });
+        super::reconstruct_ir_masked(&mut img, wb, super::HIGHLIGHT_CLIP, [1.0; 3], None);
+        // 1-ch clipped pixel stays smooth with the unclipped waterfall (no neon-green spike: G <= B)
+        let g1 = img.get(70, 24);
+        let q1 = [g1[0] * wb[0], g1[1] * wb[1], g1[2] * wb[2]];
+        assert!(q1[1] <= q1[2] + 0.02 && q1[1] >= q1[0] - 0.02, "1-ch clipped waterfall should stay smooth: {q1:?}");
+        // 2-ch clipped pixel must NOT pick up the orange tree stain (`R >> G, B`)
+        let g2 = img.get(84, 24);
+        let q2 = [g2[0] * wb[0], g2[1] * wb[1], g2[2] * wb[2]];
+        assert!(q2[0] - q2[1] < 0.05 && q2[0] - q2[2] < 0.05, "2-ch clipped waterfall must stay clean of orange tree bleed: {q2:?}");
+        // Unclipped foliage pixel must stay completely untouched
+        assert_eq!(img.get(16, 24), [0.14, 0.40, 0.25]);
     }
 }

@@ -432,7 +432,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
     }
     if is_gfx50 {
         return match base {
-            IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.330, 1.0, 1.050], true),
+            IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.440, 1.0, 0.620], true),
             IrChromeBase::Lite => ([0.200, 1.0, 1.050], true),
             IrChromeBase::BalancedRedIr => ([0.630, 1.0, 1.090], true),
             IrChromeBase::HighRedLowBlue => ([0.770, 1.0, 0.480], true),
@@ -591,6 +591,9 @@ pub fn compute_chrome_neutral_wb_with_image(
     {
         let wb_cam = [anchor[0] * f64::from(wr / wg), anchor[1], anchor[2] * f64::from(wb / wg)];
         let spectral_mat = info.develop_matrix.or_else(|| {
+            if info.relative_wb {
+                return None;
+            }
             let cam = lightcraft_raw::spectral::find((!camera_make.is_empty()).then_some(camera_make), camera_model)
                 .or_else(|| lightcraft_raw::spectral::find_camera(camera_model))?;
             let mut tags = lightcraft_raw::ColorData::default();
@@ -1399,7 +1402,7 @@ mod tests {
         assert!(cal_lite && (gfx_lite[0] - 0.200).abs() < 1e-6 && (gfx_lite[2] - 1.050).abs() < 1e-6);
 
         let (gfx50r, cal_50r) = neutral_anchor_for("FUJIFILM", "GFX 50R", IrChromeBase::DeepCrimson);
-        assert!(cal_50r && (gfx50r[0] - 0.330).abs() < 1e-6 && (gfx50r[2] - 1.050).abs() < 1e-6);
+        assert!(cal_50r && (gfx50r[0] - 0.440).abs() < 1e-6 && (gfx50r[2] - 0.620).abs() < 1e-6);
 
         let (gfx50s, cal_50s) = neutral_anchor_for("FUJIFILM", "GFX 50S", IrChromeBase::Lite);
         assert!(cal_50s && (gfx50s[0] - 0.200).abs() < 1e-6 && (gfx50s[2] - 1.050).abs() < 1e-6);

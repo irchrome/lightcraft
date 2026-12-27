@@ -14,7 +14,7 @@ use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, R
 /// Returning `true` lets [`super::colour::starting_colour_with`] fall straight through to the
 /// camera's measured spectral matrices (or clean neutral fallback), keeping neutrals uniform
 /// across the frame and keeping `Temp`/`Tint` orthogonal in sensor space.
-pub(super) fn is_extreme_ir_wb(raw: &RawImage) -> bool {
+pub(crate) fn is_extreme_ir_wb(raw: &RawImage) -> bool {
     let Some([r, g, b]) = raw.wb_multipliers else {
         return false;
     };

@@ -35,11 +35,12 @@ pub(crate) use colour::{
 pub(crate) use hue_sat::HueSat;
 #[cfg(test)]
 use hue_sat::{MIN_LUMINANCE_KEPT, NO_LUMINANCE_KEPT, fit_hue_sat, hue_saturation, restore_weight};
+pub(crate) use look_fit::is_extreme_ir_wb;
 #[cfg(test)]
 use look_fit::{
     FIT_PREVIEW_MAX_PIXELS, ProxyFrame, SENSOR_CLIP, at_most, camera_vignetting_amount, clips_more, correct_vignetting, fit_dng_tone, fit_look,
-    fit_look_with, fit_preview, fit_preview_with, is_extreme_ir_wb, measured_colour, sony_dro_off_tone, vignetting_gains, with_dro_off_tone,
-    with_pooled_tone, with_profile_colour, without_clipped,
+    fit_look_with, fit_preview, fit_preview_with, measured_colour, sony_dro_off_tone, vignetting_gains, with_dro_off_tone, with_pooled_tone,
+    with_profile_colour, without_clipped,
 };
 #[cfg(test)]
 use mono::{fit_dark_tone, fit_tone_only, monochrome, monochrome_look, to_prophoto};
