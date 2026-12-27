@@ -1,13 +1,20 @@
+#[cfg(test)]
 use super::colour::file_local_look;
 use super::hue_sat::HueSat;
+#[cfg(test)]
 use super::look_fit::{look_proxies, with_dro_off_tone, without_clipped};
+#[cfg(test)]
+use super::pairs::FitPolicy;
 use super::pairs::{
-    EDGE_CONTRAST, FitPolicy, MIN_IMPROVEMENT, PARTIAL_MIN_RANK_CORRELATION, Pairs, collect_pairs, displayed, fit_tone_with_shadows, local_contrast,
-    luma, rank_correlation_ties,
+    EDGE_CONTRAST, MIN_IMPROVEMENT, PARTIAL_MIN_RANK_CORRELATION, Pairs, collect_pairs, displayed, fit_tone_with_shadows, local_contrast, luma,
+    rank_correlation_ties,
 };
+#[cfg(test)]
 use super::proxy::LensGeometry;
 use super::tone::{FitContext, ToneFit, fit_tone, highlights, highlights_hold};
-use super::{CameraLook, CameraTransform, D50, D65, HsvTable, Mat3, PROPHOTO, REC2020, RawImage, Rgb32f, ToneMap, bradford, luminance_2020};
+use super::{CameraLook, D50, D65, HsvTable, Mat3, PROPHOTO, REC2020, Rgb32f, ToneMap, bradford, luminance_2020};
+#[cfg(test)]
+use super::{CameraTransform, RawImage};
 
 /// A camera JPEG pixel's channels may differ by this much (linear) and still count as grey.
 const GREY_SPREAD: f32 = 0.002;
@@ -34,6 +41,7 @@ pub(super) fn monochrome(reference: &Rgb32f) -> bool {
 /// `transform` is the colour the photo gets otherwise (the spectral matrices or the fallback's); the look keeps it and
 /// adds the tone curve alone ([`fit_tone_only_with`]), as [`fit_look_with`] tries the photo's own colour after a profile's. The
 /// chroma curve stays neutral: the JPEG has no colourfulness to learn. `embedded` as for [`fit_preview`].
+#[cfg(test)]
 pub(super) fn monochrome_look(
     raw: &RawImage,
     bytes: &[u8],

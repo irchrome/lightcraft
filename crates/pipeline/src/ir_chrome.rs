@@ -418,7 +418,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
     let key = format!("{}{}", norm_cam_key(camera_make), norm_cam_key(camera_model));
     let is_zf = key.contains("nikonzf") || (key.contains("nikon") && key.ends_with("zf"));
     let is_z5ii = key.contains("z52") || key.contains("z5ii");
-    let is_gfx50sii = key.contains("gfx50sii");
+    let is_gfx50 = key.contains("gfx50sii") || key.contains("gfx50s") || key.contains("gfx50r");
 
     if is_zf {
         return match base {
@@ -430,7 +430,7 @@ pub fn neutral_anchor_for(camera_make: &str, camera_model: &str, base: IrChromeB
             IrChromeBase::HighRedLowBlue => ([0.770, 1.0, 0.480], false),
         };
     }
-    if is_gfx50sii {
+    if is_gfx50 {
         return match base {
             IrChromeBase::Standard | IrChromeBase::DeepCrimson | IrChromeBase::Portrait => ([0.330, 1.0, 1.050], true),
             IrChromeBase::Lite => ([0.200, 1.0, 1.050], true),
@@ -1397,6 +1397,12 @@ mod tests {
 
         let (gfx_lite, cal_lite) = neutral_anchor_for("FUJIFILM", "GFX 50S II", IrChromeBase::Lite);
         assert!(cal_lite && (gfx_lite[0] - 0.200).abs() < 1e-6 && (gfx_lite[2] - 1.050).abs() < 1e-6);
+
+        let (gfx50r, cal_50r) = neutral_anchor_for("FUJIFILM", "GFX 50R", IrChromeBase::DeepCrimson);
+        assert!(cal_50r && (gfx50r[0] - 0.330).abs() < 1e-6 && (gfx50r[2] - 1.050).abs() < 1e-6);
+
+        let (gfx50s, cal_50s) = neutral_anchor_for("FUJIFILM", "GFX 50S", IrChromeBase::Lite);
+        assert!(cal_50s && (gfx50s[0] - 0.200).abs() < 1e-6 && (gfx50s[2] - 1.050).abs() < 1e-6);
 
         let (z5ii, cal_z5) = neutral_anchor_for("NIKON CORPORATION", "NIKON Z 5 2", IrChromeBase::Compat);
         assert!(cal_z5 && (z5ii[0] - 0.500).abs() < 1e-6 && (z5ii[2] - 1.520).abs() < 1e-6);

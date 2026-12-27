@@ -1,5 +1,5 @@
 use super::look_fit::{fit_dng_tone, fit_preview, look_proxies};
-use super::mono::{fit_dark_tone, monochrome_look};
+use super::mono::fit_dark_tone;
 use super::pairs::FitPolicy;
 use super::proxy::LensGeometry;
 use super::tone::{ELASTICITY_BLACK, MAX_TONE_ELASTICITY, limit_elasticity};
@@ -107,7 +107,9 @@ pub(super) fn starting_colour_for_with(
         keep_baseline,
         raw,
         |raw, t| fit_preview(raw, bytes, t, lens, embedded, policy),
-        |raw, t| monochrome_look(raw, bytes, t, lens, embedded),
+        // IR fork: never impose a flat B&W embedded-JPEG tone curve on colour RAWs —
+        // IR photographers often shoot monochrome in-camera to avoid fighting live WB on location.
+        |_raw, _t| None,
         |raw, t| {
             if !file_local_look(raw.format) {
                 return None;

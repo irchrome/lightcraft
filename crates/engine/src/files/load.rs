@@ -638,6 +638,10 @@ fn with_dng_lens_ops<R, L, T>(
 }
 
 fn build_highlight_clip_weights(pixels: &[[f32; 3]], sat: &[u8]) -> Option<Vec<u8>> {
+    let smoothstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
     let mut any = false;
     let weights: Vec<u8> = pixels
         .iter()
@@ -647,13 +651,22 @@ fn build_highlight_clip_weights(pixels: &[[f32; 3]], sat: &[u8]) -> Option<Vec<u
                 0 => 0,
                 3 => 255,
                 1 | 2 => {
-                    let hi = p[0].max(p[1]).max(p[2]);
-                    let lo = p[0].min(p[1]).min(p[2]).max(0.0);
-                    let ratio = if hi > 1e-6 && hi.is_finite() { lo / hi } else { 0.0 };
-                    let (lo_edge, hi_edge) = if n_sat == 2 { (0.25, 0.55) } else { (0.35, 0.62) };
-                    let t = ((ratio - lo_edge) / (hi_edge - lo_edge)).clamp(0.0, 1.0);
-                    let s = t * t * (3.0 - 2.0 * t);
-                    (s * 255.0).round() as u8
+                    let mut ch = [p[0].max(0.0), p[1].max(0.0), p[2].max(0.0)];
+                    if !ch.iter().all(|v| v.is_finite()) {
+                        0
+                    } else {
+                        ch.sort_by(f32::total_cmp);
+                        let [lo, mid, hi] = ch;
+                        let ratio = if hi > 1e-6 { lo / hi } else { 0.0 };
+                        // Saturated sunlit IR foliage has 1 clipped channel with dark remaining
+                        // channels (`mid < 0.45`, `lo/hi < 0.20`), whereas blown-out white
+                        // highlights transitioning into 3-channel clip have >= 2 bright channels
+                        // (`mid >= 0.50`) even when clip reconstruction leaves a cyan/magenta cast.
+                        let by_ratio = if n_sat == 2 { smoothstep(0.08, 0.40, ratio) } else { smoothstep(0.22, 0.55, ratio) };
+                        let by_mid = if n_sat == 2 { smoothstep(0.35, 0.72, mid) } else { smoothstep(0.50, 0.85, mid) };
+                        let s = by_ratio.max(by_mid);
+                        (s * 255.0).round() as u8
+                    }
                 }
                 _ => 0,
             };
@@ -771,5 +784,23 @@ mod lens_ops_tests {
         assert!(list.is_empty(), "the list is as it was");
         let seen = with_dng_lens_ops(&mut list, None, Some(&lens), same, |l, embedded| (l.len(), embedded.copied()));
         assert_eq!(seen, (0, Some(7)), "without DNG lens opcodes the embedded lens is used");
+    }
+
+    #[test]
+    fn highlight_clip_weights_neutralize_blown_cyan_magenta_but_keep_saturated_ir_foliage() {
+        let pixels = [
+            [0.35, 0.85, 0.92], // 1-ch clipped blown waterfall (cyan cast, mid=0.85)
+            [0.95, 0.35, 0.90], // 2-ch clipped blown fender (magenta cast, mid=0.90)
+            [1.05, 0.22, 0.12], // 1-ch clipped saturated sunlit IR foliage (mid=0.22)
+            [1.10, 1.10, 1.10], // 3-ch clipped core
+            [0.50, 0.50, 0.50], // unclipped
+        ];
+        let sat = [1u8, 2, 1, 3, 0];
+        let weights = super::build_highlight_clip_weights(&pixels, &sat).expect("weights");
+        assert!(weights[0] > 200, "blown 1-ch cyan highlight should neutralize smoothly, got {}", weights[0]);
+        assert!(weights[1] > 230, "blown 2-ch magenta highlight should neutralize strongly, got {}", weights[1]);
+        assert_eq!(weights[2], 0, "saturated sunlit IR foliage must stay untouched");
+        assert_eq!(weights[3], 255);
+        assert_eq!(weights[4], 0);
     }
 }

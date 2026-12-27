@@ -81,6 +81,11 @@ pub(super) fn fit_preview_with(
     }
     let Some((sensor, reference, clipped, jpeg_space)) = look_proxies(raw, bytes, transform, lens, embedded) else { return (None, false) };
     let black_and_white = monochrome(&reference);
+    if black_and_white {
+        // IR fork: never impose a flat B&W embedded-JPEG tone curve on colour RAWs —
+        // IR photographers often shoot monochrome in-camera to avoid fighting live WB on location.
+        return (None, true);
+    }
     // A camera profile pooled from many photos knows colours this photo shows too little of.
     let colour = profile.and_then(|p| Some((p.matrix().mul(&transform.matrix.inverse()?), p.hue_sat.clone())));
     // Sony's Dynamic Range Optimizer (on by default) brightens the camera JPEG's darker regions,
