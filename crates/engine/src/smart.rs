@@ -339,7 +339,8 @@ pub(crate) const ENCODE_VERSION: u64 = 4;
 /// sensors under about 4600 px on the long side, X-Trans under about 5760 px) demosaic the white-balanced mosaic with
 /// the clip mask (#1328).
 /// 2: downsized lossless Sony ILCE-7M4, ILCE-7RM5 and ILCE-7CM2 ARWs carry their baked-in white balance in the colour model (#4078).
-pub const SOURCE_VERSION: u32 = 2;
+/// 3: GFX 50 series spectral matrices and rim-continuous IR highlight reconstruction without neighbour foliage bleed.
+pub const SOURCE_VERSION: u32 = 3;
 
 /// The header field that records [`SOURCE_VERSION`].
 const SOURCE_FIELD: &str = "source_version";

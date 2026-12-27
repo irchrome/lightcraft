@@ -177,19 +177,20 @@ impl IrChromeFinish {
     }
 }
 
-// Calibrated OkLCh anchors gated on chroma >= ~0.08 so near-neutral stone/concrete and blue sky stay untouched.
+// Calibrated OkLCh anchors gated on chroma >= ~0.07 so pale warm highlights (waterfalls, clouds,
+// stone) and blue sky stay untouched while sunlit orange-red foliage rotates cleanly into crimson.
 static CLASSIC_E6_PTS: &[PointColor] = &[PointColor {
-    lum: 0.52,
-    chroma: 0.13,
+    lum: 0.48,
+    chroma: 0.155,
     hue: 32.0,
     hue_shift: -78.0,
     sat_shift: 6.0,
     lum_shift: -8.0,
     variance: -15.0,
-    range: 72.0,
-    hue_range: 50.0,
-    sat_range: 55.0,
-    lum_range: 100.0,
+    range: 64.0,
+    hue_range: 58.0,
+    sat_range: 40.0,
+    lum_range: 62.0,
 }];
 static PORTRAIT_SAFE_PTS: &[PointColor] = &[PointColor {
     lum: 0.54,
@@ -205,20 +206,51 @@ static PORTRAIT_SAFE_PTS: &[PointColor] = &[PointColor {
     lum_range: 60.0,
 }];
 static CORAL_NATIVE_PTS: &[PointColor] = &[PointColor {
-    lum: 0.58,
-    chroma: 0.12,
+    lum: 0.54,
+    chroma: 0.145,
     hue: 40.0,
     hue_shift: -24.0,
     sat_shift: 6.0,
     lum_shift: -2.0,
     variance: -10.0,
-    range: 68.0,
-    hue_range: 38.0,
-    sat_range: 55.0,
-    lum_range: 100.0,
+    range: 62.0,
+    hue_range: 44.0,
+    sat_range: 40.0,
+    lum_range: 68.0,
 }];
 
 const ALL_CHROME_POINTS: &[&[PointColor]] = &[CLASSIC_E6_PTS, PORTRAIT_SAFE_PTS, CORAL_NATIVE_PTS];
+
+// Previous Classic E-6 / 80A Coral anchors retained so existing catalog edits refresh or clear
+// cleanly without ever double-stacking when the user clicks an E-6 Finish or Look Preset.
+static LEGACY_CHROME_POINTS: &[PointColor] = &[
+    PointColor {
+        lum: 0.52,
+        chroma: 0.13,
+        hue: 32.0,
+        hue_shift: -78.0,
+        sat_shift: 6.0,
+        lum_shift: -8.0,
+        variance: -15.0,
+        range: 72.0,
+        hue_range: 50.0,
+        sat_range: 55.0,
+        lum_range: 100.0,
+    },
+    PointColor {
+        lum: 0.58,
+        chroma: 0.12,
+        hue: 40.0,
+        hue_shift: -24.0,
+        sat_shift: 6.0,
+        lum_shift: -2.0,
+        variance: -10.0,
+        range: 68.0,
+        hue_range: 38.0,
+        sat_range: 55.0,
+        lum_range: 100.0,
+    },
+];
 
 fn finish_points(finish: IrChromeFinish) -> &'static [PointColor] {
     match finish {
@@ -248,7 +280,7 @@ fn point_eq(a: &PointColor, b: &PointColor) -> bool {
 }
 
 fn is_chrome_point_color(p: &PointColor) -> bool {
-    ALL_CHROME_POINTS.iter().any(|list| list.iter().any(|q| point_eq(p, q)))
+    ALL_CHROME_POINTS.iter().any(|list| list.iter().any(|q| point_eq(p, q))) || LEGACY_CHROME_POINTS.iter().any(|q| point_eq(p, q))
 }
 
 fn has_any_chrome_points(d: &DevelopSettings) -> bool {
@@ -1358,9 +1390,14 @@ mod tests {
             let (_, c_green, h_green) = run_lch(&ops.points, 0.50, 0.05, 140.0);
             assert!((c_green - 0.05).abs() < 1e-4 && wrap_deg(h_green as f64 - 140.0).abs() < 0.1, "{finish:?} green shifted");
 
-            // Near-neutral stone (C=0.008) is protected by chroma gate
+            // Near-neutral stone (C=0.008) and pale warm highlights (C=0.045, L=0.74) stay untouched
             let (_, c_neu, _) = run_lch(&ops.points, 0.55, 0.008, 35.0);
             assert!(c_neu < 0.010, "{finish:?} neutral stone shifted to C={c_neu}");
+            let (_, c_warm, h_warm) = run_lch(&ops.points, 0.74, 0.045, 48.0);
+            assert!(
+                (c_warm - 0.045).abs() < 1e-4 && wrap_deg(h_warm as f64 - 48.0).abs() < 0.2,
+                "{finish:?} pale warm highlight must not rotate to pink (got C={c_warm}, H={h_warm})"
+            );
 
             // Saturated orange-red foliage shifts toward crimson
             let (_, _, h_fol) = run_lch(&ops.points, 0.52, 0.14, 34.0);
@@ -1520,5 +1557,26 @@ mod tests {
         assert_eq!(d.grain.seed, 42);
         assert_eq!(d.wb, saved_wb);
         assert_eq!(d.channel_mixer, saved_mixer);
+    }
+
+    #[test]
+    fn legacy_chrome_finish_points_refresh_and_clear_without_stacking() {
+        let mut d = DevelopSettings { channel_mixer: picked_base(), ..DevelopSettings::default() };
+        apply_chrome_look(&mut d, IrChromeBase::Lite, IrChromeFinish::MatrixOnly, false).unwrap();
+        let user_pt = PointColor { hue: 210.0, sat_shift: 10.0, ..PointColor::default() };
+        d.point_colors.push(LEGACY_CHROME_POINTS[0]);
+        d.point_colors.push(user_pt);
+
+        // Re-selecting Classic E-6 replaces the legacy point cleanly without stacking
+        apply_chrome_look(&mut d, IrChromeBase::Lite, IrChromeFinish::ClassicE6, false).unwrap();
+        assert_eq!(d.point_colors.len(), 2);
+        assert_eq!(d.point_colors[0], user_pt);
+        assert_eq!(d.point_colors[1], CLASSIC_E6_PTS[0]);
+        assert_eq!(active_chrome_finish(&d), Some(IrChromeFinish::ClassicE6));
+
+        // Applying a Look Preset on a legacy point strips it cleanly while keeping user points
+        d.point_colors = vec![LEGACY_CHROME_POINTS[1], user_pt];
+        assert!(apply_chrome_style(&mut d, IrChromeStyle::TrueCrimson, 1.0));
+        assert_eq!(d.point_colors, vec![user_pt]);
     }
 }

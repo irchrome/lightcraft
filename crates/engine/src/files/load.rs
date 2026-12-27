@@ -736,22 +736,219 @@ fn estimate_highlight_chroma(img: &Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
     [mixed[0] / ms, mixed[1] / ms, mixed[2] / ms]
 }
 
-/// Highlight reconstruction for extreme-IR-WB raws without spatial neighbour chromaticity
-/// diffusion.
+/// Quarter-resolution rim pyramid level (`w × h` cells of `[wb_r, wb_g, wb_b, weight]`).
+struct IrRimLevel {
+    w: usize,
+    h: usize,
+    cells: Vec<[f32; 4]>,
+}
+
+fn sample_ir_rim(l: &IrRimLevel, scale: f32, x: usize, y: usize) -> [f32; 4] {
+    let (cv, cw, ch) = (&l.cells, l.w, l.h);
+    let fx = ((x as f32 + 0.5) / scale - 0.5).clamp(0.0, cw.saturating_sub(1) as f32);
+    let fy = ((y as f32 + 0.5) / scale - 0.5).clamp(0.0, ch.saturating_sub(1) as f32);
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(cw.saturating_sub(1)), (y0 + 1).min(ch.saturating_sub(1)));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let g = |xx: usize, yy: usize| cv.get(yy * cw + xx).copied().unwrap_or([0.0; 4]);
+    let (a, b, c, d) = (g(x0, y0), g(x1, y0), g(x0, y1), g(x1, y1));
+    std::array::from_fn(|k| {
+        let top = a[k] + (b[k] - a[k]) * tx;
+        let bot = c[k] + (d[k] - c[k]) * tx;
+        top + (bot - top) * ty
+    })
+}
+
+fn ir_pixel_clipped(p: [f32; 3], clip: f32, mask: Option<&[u8]>, idx: usize) -> bool {
+    use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R, MEASURED_SHIFT};
+    const CLIPPED_BITS: [u8; 3] = [CLIPPED_R, CLIPPED_G, CLIPPED_B];
+    const FROM_BITS: [u8; 3] = [FROM_CLIPPED_R, FROM_CLIPPED_G, FROM_CLIPPED_B];
+    let Some(m) = mask else {
+        return p[0] >= clip || p[1] >= clip || p[2] >= clip;
+    };
+    let bits = m[idx];
+    if (0..3).any(|c| p[c] >= clip || (bits & CLIPPED_BITS[c]) != 0) {
+        return true;
+    }
+    let mut unk = std::array::from_fn::<bool, 3, _>(|c| (bits & FROM_BITS[c]) != 0);
+    if let Some(own) = ((bits >> MEASURED_SHIFT) as usize).checked_sub(1) {
+        let from_measured = std::mem::take(&mut unk[own]);
+        if unk.iter().any(|&u| u) || from_measured {
+            return true;
+        }
+    }
+    unk.iter().any(|&u| u)
+}
+
+/// Half-resolution dilated clip-touch mask and luminance grid used to reject pixels adjacent to
+/// clipped regions or sitting on steep dark-branch/bright-waterfall edges.
+fn ir_rim_half_grid(img: &Rgb32f, wb: [f32; 3], clip: f32, mask: Option<&[u8]>) -> (usize, usize, Vec<bool>, Vec<f32>) {
+    let (w, h) = (img.width, img.height);
+    let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut touched = vec![false; hw * hh];
+    let mut lum = vec![1e-6f32; hw * hh];
+    for hy in 0..hh {
+        for hx in 0..hw {
+            let (mut sum, mut n, mut hit) = (0.0f32, 0usize, false);
+            for sy in 2 * hy..(2 * hy + 2).min(h) {
+                for sx in 2 * hx..(2 * hx + 2).min(w) {
+                    let idx = sy * w + sx;
+                    let p = img.data[idx];
+                    if p.iter().all(|v| v.is_finite()) {
+                        sum += (p[0] * wb[0]).max(0.0) + (p[1] * wb[1]).max(0.0) + (p[2] * wb[2]).max(0.0);
+                        hit |= ir_pixel_clipped(p, clip, mask, idx);
+                    }
+                    n += 1;
+                }
+            }
+            touched[hy * hw + hx] = hit;
+            lum[hy * hw + hx] = (sum / n.max(1) as f32).max(1e-6);
+        }
+    }
+    let mut near = vec![false; hw * hh];
+    for hy in 0..hh {
+        let (ya, yb) = (hy.saturating_sub(1), (hy + 1).min(hh - 1));
+        for hx in 0..hw {
+            let (xa, xb) = (hx.saturating_sub(1), (hx + 1).min(hw - 1));
+            near[hy * hw + hx] = (ya..=yb).any(|yy| (xa..=xb).any(|xx| touched[yy * hw + xx]));
+        }
+    }
+    (hw, hh, near, lum)
+}
+
+/// Pull-push pyramid over a quarter-resolution rim field so sparse pale highlight rims smoothly
+/// propagate their local chromaticity across clipped highlight interiors.
+fn pull_push_ir_rim(base: IrRimLevel) -> Option<IrRimLevel> {
+    const PRIOR: f32 = 0.01;
+    let mut levels = vec![base];
+    while let Some(l) = levels.last().filter(|l| l.w > 1 || l.h > 1) {
+        let (nw, nh) = (l.w.div_ceil(2), l.h.div_ceil(2));
+        let mut next = vec![[0.0f32; 4]; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let (mut s, mut n) = ([0.0f32; 4], 0usize);
+                for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                    if sx < l.w && sy < l.h {
+                        let c = l.cells[sy * l.w + sx];
+                        for k in 0..4 {
+                            s[k] += c[k];
+                        }
+                        n += 1;
+                    }
+                }
+                next[y * nw + x] = s.map(|v| v / n.max(1) as f32);
+            }
+        }
+        levels.push(IrRimLevel { w: nw, h: nh, cells: next });
+    }
+    if let Some(last) = levels.last_mut() {
+        for c in &mut last.cells {
+            let wt = c[3];
+            *c = if wt > 0.0 { [c[0] / wt, c[1] / wt, c[2] / wt, wt] } else { [0.0; 4] };
+        }
+    }
+    for i in (0..levels.len().saturating_sub(1)).rev() {
+        let (fine, coarse) = levels.split_at_mut(i + 1);
+        let (Some(fine), Some(coarse)) = (fine.last_mut(), coarse.first()) else { continue };
+        let fw = fine.w;
+        for y in 0..fine.h {
+            for x in 0..fw {
+                let cell = fine.cells[y * fw + x];
+                let prior = sample_ir_rim(coarse, 2.0, x, y);
+                let wt = cell[3];
+                let d = wt + PRIOR;
+                fine.cells[y * fw + x] = [(cell[0] + PRIOR * prior[0]) / d, (cell[1] + PRIOR * prior[1]) / d, (cell[2] + PRIOR * prior[2]) / d, wt];
+            }
+        }
+    }
+    levels.into_iter().next()
+}
+
+/// Build a quarter-resolution rim field of smooth, pale, unclipped highlight pixels just below
+/// clip (`top / clip in 0.85..1.0`, away from clipped margins, steep branch edges, and saturated
+/// IR foliage) so every local highlight surface preserves its own chromaticity across clip.
+fn build_ir_rim(img: &Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: Option<&[u8]>) -> Option<IrRimLevel> {
+    const RIM_LO: f32 = 0.85;
+    let (w, h) = (img.width, img.height);
+    if w < 4 || h < 4 {
+        return None;
+    }
+    let scale = [wb[0] / white[0], wb[1] / white[1], wb[2] / white[2]];
+    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (hw, hh, near, lum) = ir_rim_half_grid(img, wb, clip, mask);
+    let (cw, ch) = (w.div_ceil(4), h.div_ceil(4));
+    let mut cells = vec![[0.0f32; 4]; cw * ch];
+    let mut any_rim = false;
+    for cy in 0..ch {
+        for cx in 0..cw {
+            let (mut a, mut n) = ([0.0f32; 4], 0usize);
+            for sy in 4 * cy..(4 * cy + 4).min(h) {
+                for sx in 4 * cx..(4 * cx + 4).min(w) {
+                    n += 1;
+                    let idx = sy * w + sx;
+                    let p = img.data[idx];
+                    if !p.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    let top = p[0].max(p[1]).max(p[2]) / clip;
+                    let (hx, hy) = (sx / 2, sy / 2);
+                    if !(RIM_LO..1.0).contains(&top) || near[hy * hw + hx] || ir_pixel_clipped(p, clip, mask, idx) {
+                        continue;
+                    }
+                    let u = [(p[0] * scale[0]).max(0.0), (p[1] * scale[1]).max(0.0), (p[2] * scale[2]).max(0.0)];
+                    let (u_lo, u_hi) = (u[0].min(u[1]).min(u[2]), u[0].max(u[1]).max(u[2]));
+                    let pale = if u_hi > 1e-6 { smoothstep(0.50, 0.72, u_lo / u_hi) } else { 0.0 };
+                    if pale <= 0.0 {
+                        continue;
+                    }
+                    let lc = lum[hy * hw + hx];
+                    let (mut lo, mut hi) = (lc, lc);
+                    for yy in hy.saturating_sub(1)..=(hy + 1).min(hh - 1) {
+                        for xx in hx.saturating_sub(1)..=(hx + 1).min(hw - 1) {
+                            let v = lum[yy * hw + xx];
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                    let edge_keep = 1.0 - smoothstep(1.20, 1.50, (hi / lc).max(lc / lo));
+                    if edge_keep <= 0.0 {
+                        continue;
+                    }
+                    let k = ((top - RIM_LO) / (1.0 - RIM_LO)).powi(4) * pale * edge_keep;
+                    a[0] += k * p[0] * wb[0];
+                    a[1] += k * p[1] * wb[1];
+                    a[2] += k * p[2] * wb[2];
+                    a[3] += k;
+                    any_rim = true;
+                }
+            }
+            cells[cy * cw + cx] = a.map(|v| v / n.max(1) as f32);
+        }
+    }
+    any_rim.then(|| pull_push_ir_rim(IrRimLevel { w: cw, h: ch, cells })).flatten()
+}
+
+/// Highlight reconstruction for extreme-IR-WB raws without foliage chromaticity bleed.
 ///
 /// Upstream's pyramid reconstruction assumes foliage is dark (`top < SOURCE_LO = 0.25`); in
 /// infrared (Wood effect), bright foliage exceeds `SOURCE_LO` and diffuses 50-100 px orange or
-/// green stains into clipped waterfalls and skies. Rebuilding clipped pixels with the image's own
-/// bright pale unclipped highlight chromaticity ([`estimate_highlight_chroma`], falling back to
-/// `white` where a pixel contradicts it) preserves seamless transitions across 1- and 2-channel
-/// clip boundaries, retains full highlight luminance detail, and keeps saturated foliage untouched.
+/// green stains into clipped waterfalls and skies. Rebuilding clipped pixels with a pale-only,
+/// low-edge rim pyramid ([`build_ir_rim`], falling back to [`estimate_highlight_chroma`] when no
+/// clean rim exists, and to `white` where a pixel contradicts it) preserves each local highlight
+/// region's exact hue across both 1st- and 2nd-channel clip boundaries while blocking foliage
+/// bleed. Desaturation toward as-shot `white` waits until the final unclipped channel approaches
+/// clip (`way >= 0.5`) so extreme in-camera IR white balances do not prematurely tint 1- and
+/// 2-channel clipped cores away from their unclipped surroundings.
 fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: Option<&[u8]>) {
     use lightcraft_raw::highlight::{CLIPPED_B, CLIPPED_G, CLIPPED_R, FROM_CLIPPED_B, FROM_CLIPPED_G, FROM_CLIPPED_R, MEASURED_SHIFT};
     const CLIPPED_BITS: [u8; 3] = [CLIPPED_R, CLIPPED_G, CLIPPED_B];
     const FROM_BITS: [u8; 3] = [FROM_CLIPPED_R, FROM_CLIPPED_G, FROM_CLIPPED_B];
     const FLOOR_LO: f32 = 0.75;
+    const SECOND_CLIP_LO: f32 = 0.80;
     const AGREE: (f32, f32) = (0.15, 0.4);
-    const PALE: (f32, f32) = (0.2, 0.4);
     const CONTINUITY: f32 = 0.8;
     const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
@@ -763,6 +960,7 @@ fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
     let neutral = [white[0] / total, white[1] / total, white[2] / total];
     let mask = mask.filter(|m| m.len() == img.data.len());
     let highlight_chroma = estimate_highlight_chroma(img, wb, clip, white, mask);
+    let rim_field = build_ir_rim(img, wb, clip, white, mask);
     let max_level = wb[0].max(wb[1]).max(wb[2]) * clip;
 
     let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
@@ -771,25 +969,34 @@ fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
     };
 
     let rebuild_r = |p: [f32; 3], q: [f32; 3], clipped: [bool; 3], saturated: [bool; 3], r: [f32; 3]| -> Option<[f32; 3]> {
-        let (mut sum, mut near_clip, mut k) = (0.0f32, 0.0f32, 0usize);
+        let (mut sum, mut w_sum, mut near_clip, mut any_free) = (0.0f32, 0.0f32, 0.0f32, false);
         for c in 0..3 {
             if !clipped[c] && r[c] > 1e-3 {
                 let s = q[c] / r[c];
-                sum += s;
-                near_clip = near_clip.max(s * smoothstep(FLOOR_LO, 1.0, p[c] / clip));
-                k += 1;
+                let cw = smoothstep(FLOOR_LO, 1.0, p[c] / clip);
+                let wf = 1.0 - cw;
+                sum += s * wf;
+                w_sum += wf;
+                near_clip = near_clip.max(s * cw);
+                any_free = true;
             }
         }
-        if k == 0 {
+        if !any_free {
             return None;
         }
         let floor = (0..3).filter(|&c| saturated[c]).map(|c| q[c] / r[c].max(1e-3)).fold(0.0f32, f32::max);
         let top = r[0].max(r[1]).max(r[2]).max(1e-3);
-        let s = (sum / k as f32).max(near_clip.max(floor).min(max_level / top));
+        let base = if w_sum > 1e-6 { sum / w_sum } else { near_clip.max(floor) };
+        let s = base.max(near_clip.max(floor).min(max_level / top));
         Some(std::array::from_fn(|c| match (clipped[c], saturated[c]) {
             (true, true) => q[c].max(s * r[c]),
             (true, false) => s * r[c],
-            _ => q[c],
+            _ => {
+                // Smoothly blend an unclipped channel approaching its clip ceiling toward the
+                // reconstructed ratio so crossing the 2nd clip boundary has zero step.
+                let cw = smoothstep(SECOND_CLIP_LO, 1.0, p[c] / clip);
+                q[c] + (q[c].max(s * r[c]) - q[c]) * cw
+            }
         }))
     };
 
@@ -809,14 +1016,23 @@ fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
         if hi > 0.0 && lo > 0.0 && lo.is_finite() { (hi / lo).log2().max(0.0) } else { 0.0 }
     };
 
-    let solve = |p: [f32; 3], clipped: [bool; 3], saturated: [bool; 3]| -> [f32; 3] {
+    let solve = |x: usize, y: usize, p: [f32; 3], clipped: [bool; 3], saturated: [bool; 3]| -> [f32; 3] {
         let q = [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]];
         let unknown = |c: usize| clipped[c] && !saturated[c];
         let known_top = (0..3).filter(|&c| !unknown(c)).map(|c| q[c]).fold(0.0f32, f32::max);
 
-        let off = contradiction(p, q, clipped, saturated, highlight_chroma);
+        let r_local = rim_field
+            .as_ref()
+            .and_then(|rf| {
+                let edge = sample_ir_rim(rf, 4.0, x, y);
+                let s = edge[0] + edge[1] + edge[2];
+                (s > 1e-6).then_some([edge[0] / s, edge[1] / s, edge[2] / s])
+            })
+            .unwrap_or(highlight_chroma);
+
+        let off = contradiction(p, q, clipped, saturated, r_local);
         let trust = 1.0 - smoothstep(AGREE.0, AGREE.1, off);
-        let local = (trust > 0.0).then(|| rebuild_r(p, q, clipped, saturated, highlight_chroma)).flatten();
+        let local = (trust > 0.0).then(|| rebuild_r(p, q, clipped, saturated, r_local)).flatten();
         let plain = (trust < 1.0).then(|| rebuild_r(p, q, clipped, saturated, neutral)).flatten();
         let mut out = match (local, plain) {
             (Some(a), Some(b)) => std::array::from_fn(|c| b[c] + (a[c] - b[c]) * trust),
@@ -831,16 +1047,12 @@ fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
         let lowest = (0..3).filter(|&c| !clipped[c]).map(|c| p[c]).fold(f32::MAX, f32::min);
         let below = (clip / lowest.max(1e-6)).log2().max(0.0);
         let way = if above > 0.0 && lowest < clip { above / (above + below) } else { 0.0 };
-        let u = [out[0] / white[0], out[1] / white[1], out[2] / white[2]];
-        let (lo, hi) = (u[0].min(u[1]).min(u[2]), u[0].max(u[1]).max(u[2]));
-        let saturation = if hi > 0.0 && hi.is_finite() { 1.0 - lo.max(0.0) / hi } else { 1.0 };
-        let start = 0.5 * smoothstep(PALE.0, PALE.1, saturation);
-        let (t_level, t_colour) = (smoothstep(0.5, 1.0, way), smoothstep(start, start + 0.5, way));
-        if t_colour > 0.0 {
+        let t = smoothstep(0.5, 1.0, way);
+        if t > 0.0 {
             let level = (out[0] + out[1] + out[2]) / total;
             let full = known_top.max(max_level);
-            let v = level + (full - level) * t_level;
-            out = std::array::from_fn(|c| out[c] + (white[c] * v - out[c]) * t_colour);
+            let v = level + (full - level) * t;
+            out = std::array::from_fn(|c| out[c] + (white[c] * v - out[c]) * t);
         }
         out
     };
@@ -873,10 +1085,10 @@ fn reconstruct_ir_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32;
             if !clipped.iter().any(|&b| b) {
                 continue;
             }
-            let mut out = solve(p, clipped, saturated);
+            let mut out = solve(x, y, p, clipped, saturated);
             if (0..3).any(|c| clipped[c] && !saturated[c]) {
                 let sat_val = p.map(|v| v >= clip);
-                let alt = if sat_val.iter().any(|&b| b) { solve(p, sat_val, sat_val) } else { [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]] };
+                let alt = if sat_val.iter().any(|&b| b) { solve(x, y, p, sat_val, sat_val) } else { [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]] };
                 let luma = |c: [f32; 3]| LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
                 let ratio = luma(out) / luma(alt).max(1e-9);
                 if !ratio.is_finite() || ratio < CONTINUITY {
@@ -1182,5 +1394,43 @@ mod lens_ops_tests {
         assert!(q2[0] - q2[1] < 0.05 && q2[0] - q2[2] < 0.05, "2-ch clipped waterfall must stay clean of orange tree bleed: {q2:?}");
         // Unclipped foliage pixel must stay completely untouched
         assert_eq!(img.get(16, 24), [0.14, 0.40, 0.25]);
+    }
+
+    #[test]
+    fn ir_highlight_reconstruction_is_continuous_across_first_and_second_clip() {
+        // A slightly warm waterfall ramp (`q = [1.20, 0.99, 1.02] * k`, k from 0.85 to 1.40) on
+        // extreme IR WB `[4.97, 1.0, 1.23]` crosses both G-clip (k=1.0) and B-clip (k=1.20)
+        // beside a cooler waterfall strip (`[0.80, 0.87, 0.99]`). Neither clip boundary may jump,
+        // and the 2-ch clipped core must preserve its local rim chromaticity instead of drifting
+        // to the cooler strip's global average or arbitrary as-shot white.
+        let wb = [4.97f32, 1.0, 1.23];
+        let (w, h) = (256usize, 64usize);
+        let mut img = lightcraft_raster::Rgb32f::from_fn(w, h, |x, y| {
+            if y < 24 {
+                [0.161, 0.865, 0.811]
+            } else {
+                let k = 0.85 + 0.55 * x as f32 / (w - 1) as f32;
+                [(1.20 * k / wb[0]).min(1.0), (0.99 * k / wb[1]).min(1.0), (1.02 * k / wb[2]).min(1.0)]
+            }
+        });
+        super::reconstruct_ir_masked(&mut img, wb, super::HIGHLIGHT_CLIP, [1.0; 3], None);
+        let row = 48usize;
+        let mut max_step = 0.0f32;
+        for x in 1..w {
+            let a = img.get(x - 1, row);
+            let b = img.get(x, row);
+            for c in 0..3 {
+                max_step = max_step.max(((b[c] - a[c]) * wb[c]).abs());
+            }
+        }
+        assert!(max_step < 0.04, "clip boundary step must stay smooth, got max channel jump {max_step:.4}");
+        let deep = img.get(w - 1, row);
+        let qd = [deep[0] * wb[0], deep[1] * wb[1], deep[2] * wb[2]];
+        let rg = qd[0] / qd[1];
+        let bg = qd[2] / qd[1];
+        assert!(
+            (rg - 1.20 / 0.99).abs() < 0.03 && (bg - 1.02 / 0.99).abs() < 0.03,
+            "2-ch clipped core must keep local rim chroma (expected R/G=1.212 B/G=1.030, got R/G={rg:.3} B/G={bg:.3})"
+        );
     }
 }
