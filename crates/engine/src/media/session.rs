@@ -5,6 +5,20 @@ use super::source::{PreviewLoader, RENDER_CACHE_VERSION, SourceLevel, SourceRef,
 use super::{Arc, DevelopSettings, Hash128, Hasher128, MediaKind, Op, Photo, PhotoId, RenderRequest, Rendered, Rgb32f, Source, SourceInfo};
 use crate::wb_sample::{WbLoadJob, WbLoaded, WbSourceKey};
 
+/// Fork-only render cache epoch for IR pipeline / RAW highlight changes, kept separate from
+/// upstream's render cache version constant (per `IR-FORK.md`). Returns `0` for plain non-IR
+/// images so upstream render-cache hash invariants remain untouched.
+const IR_RENDER_CACHE_EPOCH: u64 = 1;
+
+fn ir_render_salt(p: &Photo, settings: &DevelopSettings) -> u64 {
+    let uses_ir_pipeline = p.develops_raw()
+        || !settings.channel_mixer.is_identity()
+        || settings.wb.ir_temp != 0.0
+        || settings.wb.ir_tint != 0.0
+        || !settings.point_colors.is_empty();
+    if uses_ir_pipeline { IR_RENDER_CACHE_EPOCH } else { 0 }
+}
+
 /// Every render uses the same interpretation, including original-cache fallback
 /// and relative white balance. Keep the existing decoder-specific ORF identity.
 fn render_interpretation(p: &Photo, settings: &DevelopSettings) -> u64 {
@@ -227,6 +241,10 @@ impl crate::Session {
             if debayer_salt != 0 {
                 k.str("debayer").u64(debayer_salt);
             }
+            let ir_salt = ir_render_salt(&p, &settings);
+            if ir_salt != 0 {
+                k.str("ir-render").u64(ir_salt);
+            }
             k.finish()
         };
         let cache = thumb_bucket.map(|b| (self.media.rendered.clone(), Self::with_smart_wb(thumb_key(b), smart_wb)));
@@ -338,6 +356,10 @@ impl crate::Session {
         let decoder = render_interpretation(p, settings);
         if decoder != 0 {
             k.str("decoder").u64(decoder);
+        }
+        let ir_salt = ir_render_salt(p, settings);
+        if ir_salt != 0 {
+            k.str("ir-render").u64(ir_salt);
         }
         k.finish()
     }
@@ -538,6 +560,10 @@ impl crate::Session {
         let debayer_salt = self.media.debayer_salt(p, &p.develop);
         if debayer_salt != 0 {
             k.str("debayer").u64(debayer_salt);
+        }
+        let ir_salt = ir_render_salt(p, &p.develop);
+        if ir_salt != 0 {
+            k.str("ir-render").u64(ir_salt);
         }
         k.finish()
     }

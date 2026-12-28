@@ -1,5 +1,13 @@
 # What's new in LightCraft IR
 
+## LightCraft IR 0.24.0-ir.1-beta.2
+
+### IR Highlight Continuity, GFX 50 Spectral Matrices & Aerochrome v0.24 Recalibration
+- **Rim-continuous IR highlight reconstruction without neighbour bleed:** refines clipped RAW highlight recovery (`crates/engine/src/files/load.rs`, `crates/raw/src/highlight.rs`) to preserve local rim continuity across 1–2 channel clipped water/sky transitions without bleeding surrounding foliage hues into clipped highlights, and adds fork-scoped cache invalidation (`IR_RENDER_CACHE_EPOCH` + `SOURCE_VERSION = 3`) so existing `beta.1` previews rebuild cleanly.
+- **WB-extremity-scaled & cast-gated `HighlightClipMap` (CPU + GPU):** feathers the highlight clip mask and gates `HighlightClipMap` on pre-WB highlight colour cast and WB shift extremity so bright neutral highlights stay clean under extreme IR white balance without washing out naturally coloured midtones or skies.
+- **Fujifilm GFX 50S / 50R / 50S II spectral matrices & B&W JPEG curve fix:** adds measured GFX 50 series spectral camera matrices (`crates/raw/src/spectral.rs`) and IR Chrome anchors, and stops B&W embedded JPEGs from imposing monochrome tone curves onto colour RAW camera-preview fits.
+- **Aerochrome Look Presets & Classic E-6 updates for `v0.24`:** recalibrates Aerochrome Look Presets for the `v0.24` pipeline, refines the Classic E-6 chroma gate, strengthens `IR Chrome Lite`, and updates `develop.irReset` to also clear `Vibrance`, `Saturation`, and active Look Presets in one Undo step.
+
 ## LightCraft IR 0.24.0-ir.1-beta.1
 
 ### Per-Mask Local IR Channel Mixing & Pre-IR AI Segmentation Cache

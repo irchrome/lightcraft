@@ -1,6 +1,6 @@
 # LightCraft IR — 2027 Strategy & Roadmap
 
-> **Status:** Active plan · **Latest release:** `v0.23.0-ir.1-beta.3` (`ir` branch rebased onto upstream `v0.24.0` as `0.24.0-ir.1-beta.1`) · **Updated:** 2026-12-26
+> **Status:** Active plan · **Latest release:** `v0.24.0-ir.1-beta.2` (`ir` branch on upstream `v0.24.0`) · **Updated:** 2026-12-28
 >
 > This document tracks **LightCraft IR** fork strategy and 2027 milestones. Upstream parity tracking stays untouched in [`ROADMAP.md`](../ROADMAP.md).
 

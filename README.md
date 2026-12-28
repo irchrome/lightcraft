@@ -50,14 +50,14 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
 
 | Release | Upstream base | Platforms | Link |
 |---|---|---|---|
-| **0.24.0-ir.1-beta.1** *(recommended)* | `v0.24.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.24.0-ir.1-beta.1](https://github.com/irchrome/lightcraft/releases/tag/v0.24.0-ir.1-beta.1) |
+| **0.24.0-ir.1-beta.2** *(recommended)* | `v0.24.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.24.0-ir.1-beta.2](https://github.com/irchrome/lightcraft/releases/tag/v0.24.0-ir.1-beta.2) |
 | **0.23.0-ir.1-beta.3** *(previous beta)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.3](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.3) |
 
-> **Before updating from `0.23` or `0.22`:** `0.24.0-ir.1-beta.1` shares the standard library folder and upgrades existing catalogs from format `17` to **format `30`** (older `0.23` / `0.22` builds cannot open format `30` catalogs). LightCraft automatically writes a `.snap.v*` backup in the library folder before upgrading, and we still recommend backing up your library and `prefs.json` first.
+> **Before updating from `0.23` or `0.22`:** `0.24.0-ir.1-beta.2` shares the standard library folder and upgrades existing catalogs from format `17` to **format `30`** (older `0.23` / `0.22` builds cannot open format `30` catalogs). LightCraft automatically writes a `.snap.v*` backup in the library folder before upgrading, and we still recommend backing up your library and `prefs.json` first.
 
 ### Differences between 0.24 Beta and 0.23 Beta
 
-| Area | `0.23.0-ir.1-beta.3` | `0.24.0-ir.1-beta.1` |
+| Area | `0.23.0-ir.1-beta.3` | `0.24.0-ir.1-beta.2` |
 |---|---|---|
 | **Upstream Base & Rendering Process** | Upstream `v0.23.0` (`Process V19`) | Upstream `v0.24.0` (`Process V28`): highlight-preserving Exposure on JPEG/PNG/TIFF (`V22`), per-channel DCP tone curves (`V23`), flat Paint vignette (`V24`), smooth RAW Tint at low temperatures (`V26`), monotone camera chroma (`V28`), **Convert Negative**, XMP 3D LUT color tables, Global Color Grading wheel, WB loupe, Color Mixer range preview, Color Range area drag, and dockable/floating scopes |
 | **Per-Mask Local IR Channel Mixing** | Global IR channel swap only | Independent per-mask **`IR Channel Mix`** (`Inherit`, `Base`, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G` with `Strength` & `Preserve Luminance`) on CPU and GPU, plus AI mask cache preservation across global IR swaps |
