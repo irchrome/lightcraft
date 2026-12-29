@@ -273,6 +273,9 @@ pub struct DevelopSettings {
     /// Fork (irchrome/lightcraft): provenance for the active curated Chrome style or Mono film look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir_style: Option<crate::IrStyleState>,
+    /// Fork (irchrome/lightcraft, IR-18): portable filter/layer-order/recipe metadata stored in `lcir:` XMP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_meta: Option<crate::IrFilterMeta>,
     /// Monochrome / custom raw debayering settings (left out while at default so color photos keep their JSON/hash).
     #[serde(default, skip_serializing_if = "crate::DebayerSettings::is_default")]
     pub debayer: crate::DebayerSettings,
@@ -318,6 +321,7 @@ impl Default for DevelopSettings {
             channel_mixer: ChannelMixer::default(),
             ir_mix: None,
             ir_style: None,
+            ir_meta: None,
             debayer: crate::DebayerSettings::default(),
             mono: crate::MonoFilm::default(),
             disabled_sections: Vec::new(),

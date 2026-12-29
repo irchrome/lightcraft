@@ -31,6 +31,7 @@ mod bridge;
 pub mod color_table;
 pub mod colorops;
 pub mod crystal;
+pub mod cube_export; // IR fork (IR-23)
 pub mod cull;
 pub mod curve;
 pub mod curve_input;
@@ -50,7 +51,9 @@ mod grading_stage_model;
 pub mod hs_range;
 pub mod imported;
 pub mod ir_chrome; // IR fork
+pub mod ir_foliage_mask; // IR fork (IR-19)
 pub mod ir_gamut; // IR fork
+pub mod ir_leak; // IR fork (IR-22)
 pub mod ir_superblue; // IR fork
 pub mod ir_swap;
 pub mod lens_blur;

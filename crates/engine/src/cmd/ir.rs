@@ -1215,6 +1215,698 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "photo.setIrMeta",
+            "Set IR Filter Metadata",
+            [],
+            None,
+            "{id?, filter?, layerOrder?: [string], recipeId?, recipeVersion?, clear?: bool} → {id, irMeta} — stores portable filter/stack/recipe metadata under lcir: without touching dc:description",
+            has_active,
+            |s, p| {
+                const C: &str = "photo.setIrMeta";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                if bool_or(p, "clear", false) {
+                    d.ir_meta = None;
+                } else {
+                    let mut m = d.ir_meta.clone().unwrap_or_default();
+                    if let Some(f) = p.get("filter") {
+                        m.filter = f.as_str().ok_or_else(|| bad(C, "`filter` must be a string"))?.trim().to_string();
+                    }
+                    if let Some(layers) = p.get("layerOrder") {
+                        let arr = layers.as_array().ok_or_else(|| bad(C, "`layerOrder` must be an array of strings"))?;
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let st = item.as_str().ok_or_else(|| bad(C, "`layerOrder` entries must be strings"))?.trim();
+                            if !st.is_empty() {
+                                out.push(st.to_string());
+                            }
+                        }
+                        m.layer_order = out;
+                    }
+                    if let Some(rid) = p.get("recipeId") {
+                        m.recipe_id = rid.as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+                    }
+                    if let Some(rver) = p.get("recipeVersion") {
+                        m.recipe_version = rver.as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+                    }
+                    d.ir_meta = (!m.is_empty()).then_some(m);
+                }
+                let out_meta = d.ir_meta.clone();
+                s.set_develop(id, d, "IR Filter Metadata")?;
+                Ok(json!({"id": id.0, "irMeta": out_meta}))
+            }
+        ),
+        cmd!(
+            read "photo.previewIrXmp",
+            "Preview Portable IR XMP",
+            [],
+            None,
+            "{id?} → {found, path, legacyXmp, incoming, current, hasForeignCrs, preservedDescription, conflicts, canImport, refusalReason} — read-only preview before importing lcir: metadata",
+            has_active,
+            |s, p| {
+                const C: &str = "photo.previewIrXmp";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let ph = s.catalog.photo(id).ok_or_else(|| bad(C, "no such photo"))?;
+                let lightcraft_catalog::Source::File { path: orig } = &ph.source else {
+                    return Ok(json!({
+                        "found": false,
+                        "path": Value::Null,
+                        "legacyXmp": true,
+                        "incoming": Value::Null,
+                        "current": ph.develop.ir_meta,
+                        "hasForeignCrs": false,
+                        "preservedDescription": Value::Null,
+                        "conflicts": [],
+                        "canImport": false,
+                        "refusalReason": "Photo has no file on disk",
+                    }));
+                };
+                let Some((packet, from)) = crate::sidecar::read_packet(orig, ph.kind, s.sidecar_lookup(id)).map_err(|e| bad(C, e))? else {
+                    return Ok(json!({
+                        "found": false,
+                        "path": Value::Null,
+                        "legacyXmp": true,
+                        "incoming": Value::Null,
+                        "current": ph.develop.ir_meta,
+                        "hasForeignCrs": false,
+                        "preservedDescription": Value::Null,
+                        "conflicts": [],
+                        "canImport": false,
+                        "refusalReason": "No XMP sidecar or embedded XMP packet",
+                    }));
+                };
+                let parsed = lightcraft_meta::parse_xmp(&packet).map_err(|e| bad(C, format!("{}: {e}", from.display())))?;
+                let incoming = crate::sidecar::parse_lcir(&parsed);
+                let has_foreign_crs = crate::crs::has_adjustments(&parsed.properties);
+                let preserved_desc = parsed.metadata.caption.clone();
+                let mut conflicts: Vec<String> = Vec::new();
+                if let (Some(inc), Some(cur)) = (&incoming, &ph.develop.ir_meta) {
+                    if let Some(f) = &inc.filter
+                        && !cur.filter.is_empty()
+                        && !cur.filter.eq_ignore_ascii_case(f)
+                    {
+                        conflicts.push(format!("filter differs (current '{}', incoming '{}')", cur.filter, f));
+                    }
+                    if !inc.layer_order.is_empty() && !cur.layer_order.is_empty() && cur.layer_order != inc.layer_order {
+                        conflicts.push(format!("layerOrder differs (current {:?}, incoming {:?})", cur.layer_order, inc.layer_order));
+                    }
+                    if let (Some(ir), Some(cr)) = (&inc.recipe_id, &cur.recipe_id)
+                        && ir != cr
+                    {
+                        conflicts.push(format!("recipeId differs (current '{cr}', incoming '{ir}')"));
+                    }
+                    if let (Some(iv), Some(cv)) = (&inc.recipe_version, &cur.recipe_version)
+                        && iv != cv
+                    {
+                        conflicts.push(format!("recipeVersion differs (current '{cv}', incoming '{iv}')"));
+                    }
+                }
+                let legacy_xmp = incoming.is_none();
+                let ed_now = IrEdition::current().slug();
+                if let Some(inc) = &incoming
+                    && let Some(inc_ed) = inc.edition.as_deref()
+                    && inc_ed != ed_now
+                {
+                    conflicts.push(format!("origin edition differs (current '{ed_now}', incoming '{inc_ed}')"));
+                }
+                let can_import = incoming.is_some();
+                let refusal = if legacy_xmp { Some("Legacy XMP has no lcir: metadata fields; nothing to import") } else { None };
+                Ok(json!({
+                    "found": true,
+                    "path": from.display().to_string(),
+                    "legacyXmp": legacy_xmp,
+                    "incoming": incoming,
+                    "current": ph.develop.ir_meta,
+                    "hasForeignCrs": has_foreign_crs,
+                    "preservedDescription": preserved_desc,
+                    "conflicts": conflicts,
+                    "canImport": can_import,
+                    "refusalReason": refusal,
+                }))
+            }
+        ),
+        cmd!(
+            "photo.writeIrXmp",
+            "Save IR XMP Metadata",
+            [],
+            None,
+            "{id?, force?: bool} → {ok, path, merged, edition, irMeta} — merges ONLY lcir: properties into the sidecar, keeping dc:description, crs:, and unknown fields untouched; refuses conflicting existing lcir: or foreign edition unless force=true",
+            has_active,
+            |s, p| {
+                const C: &str = "photo.writeIrXmp";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let force = bool_or(p, "force", false);
+                let ph = s.catalog.photo(id).ok_or_else(|| bad(C, "no such photo"))?;
+                let meta = ph.develop.ir_meta.clone().filter(|m| !m.is_empty()).ok_or_else(|| bad(C, "no IR filter metadata set on this photo"))?;
+                if ph.copy_of.is_some() {
+                    return Err(bad(C, format!("{} is a virtual copy: its settings live only in the library", ph.file_name)));
+                }
+                let lightcraft_catalog::Source::File { path: orig } = &ph.source else {
+                    return Err(bad(C, "photo has no file on disk"));
+                };
+                if std::path::Path::new(orig).is_relative() || !std::path::Path::new(orig).is_file() {
+                    return Err(bad(C, format!("{}: the original {orig} is missing; no XMP sidecar is written", ph.file_name)));
+                }
+                let sidecar_path =
+                    crate::sidecar::find_sidecar(orig, s.xmp.naming).unwrap_or_else(|| crate::sidecar::sidecar_path(orig, s.xmp.naming));
+                let edition = IrEdition::current().slug();
+                if sidecar_path.is_file() && !force {
+                    let bytes = std::fs::read(&sidecar_path).map_err(|e| bad(C, format!("{}: {e}", sidecar_path.display())))?;
+                    let text = String::from_utf8(bytes).map_err(|_| bad(C, format!("{}: sidecar is not UTF-8", sidecar_path.display())))?;
+                    let parsed = lightcraft_meta::parse_xmp(&text).map_err(|e| bad(C, format!("{}: {e}", sidecar_path.display())))?;
+                    let mut conflicts: Vec<String> = Vec::new();
+                    if let Some(existing_lcir) = crate::sidecar::parse_lcir(&parsed) {
+                        if let Some(ef) = existing_lcir.filter.as_deref()
+                            && !meta.filter.is_empty()
+                            && !ef.eq_ignore_ascii_case(&meta.filter)
+                        {
+                            conflicts.push(format!("existing lcir:filter='{ef}' != '{}'", meta.filter));
+                        }
+                        if !existing_lcir.layer_order.is_empty() && !meta.layer_order.is_empty() && existing_lcir.layer_order != meta.layer_order {
+                            conflicts.push(format!("existing lcir:layerOrder={:?} != {:?}", existing_lcir.layer_order, meta.layer_order));
+                        }
+                        if let Some(ee) = existing_lcir.edition.as_deref()
+                            && ee != edition
+                        {
+                            conflicts.push(format!("existing lcir:edition='{ee}' != '{edition}'"));
+                        }
+                    }
+                    if crate::crs::has_adjustments(&parsed.properties) && parsed.lc_settings.is_some() {
+                        // Safe because we merge ONLY `lcir:*`, never touching `crs:*` or `lc:settings`.
+                    }
+                    if !conflicts.is_empty() {
+                        return Err(bad(
+                            C,
+                            format!(
+                                "refused to overwrite conflicting sidecar {} ({}); pass force: true after review",
+                                sidecar_path.display(),
+                                conflicts.join("; ")
+                            ),
+                        ));
+                    }
+                }
+                let merged =
+                    crate::sidecar::save_lcir_only(&sidecar_path, &meta, edition).map_err(|e| bad(C, format!("{}: {e}", sidecar_path.display())))?;
+                Ok(json!({
+                    "ok": true,
+                    "path": sidecar_path.display().to_string(),
+                    "merged": merged,
+                    "edition": edition,
+                    "irMeta": meta,
+                }))
+            }
+        ),
+        cmd!(
+            "photo.importIrXmp",
+            "Import Portable IR XMP",
+            [],
+            None,
+            "{id?, applyRecipe?: bool, onConflict?: \"refuse\"|\"acceptIncoming\"|\"keepCurrent\", virtualCopy?: bool} → {ok, id, imported, recipeApplied, conflicts, keptDescription} — imports lcir: metadata from XMP after preview without overwriting dc:description or auto-writing sidecars",
+            has_active,
+            |s, p| {
+                const C: &str = "photo.importIrXmp";
+                let src_id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let apply_recipe = bool_or(p, "applyRecipe", false);
+                let virtual_copy = bool_or(p, "virtualCopy", false);
+                let on_conflict = str_param(p, "onConflict").unwrap_or("refuse");
+                if !matches!(on_conflict, "refuse" | "acceptIncoming" | "keepCurrent") {
+                    return Err(bad(C, "`onConflict` must be refuse|acceptIncoming|keepCurrent"));
+                }
+                let ph = s.catalog.photo(src_id).ok_or_else(|| bad(C, "no such photo"))?;
+                let lightcraft_catalog::Source::File { path: orig } = &ph.source else {
+                    return Err(bad(C, "photo has no file on disk"));
+                };
+                let Some((packet, from)) = crate::sidecar::read_packet(orig, ph.kind, s.sidecar_lookup(src_id)).map_err(|e| bad(C, e))? else {
+                    return Err(bad(C, "no XMP sidecar or embedded XMP packet"));
+                };
+                let parsed = lightcraft_meta::parse_xmp(&packet).map_err(|e| bad(C, format!("{}: {e}", from.display())))?;
+                let Some(incoming) = crate::sidecar::parse_lcir(&parsed) else {
+                    return Err(bad(C, "legacy XMP has no lcir: fields to import"));
+                };
+                let mut conflicts: Vec<String> = Vec::new();
+                if let Some(cur) = &ph.develop.ir_meta {
+                    if let Some(f) = &incoming.filter
+                        && !cur.filter.is_empty()
+                        && !cur.filter.eq_ignore_ascii_case(f)
+                    {
+                        conflicts.push(format!("filter differs (current '{}', incoming '{}')", cur.filter, f));
+                    }
+                    if !incoming.layer_order.is_empty() && !cur.layer_order.is_empty() && cur.layer_order != incoming.layer_order {
+                        conflicts.push("layerOrder differs".into());
+                    }
+                }
+                if !conflicts.is_empty() && on_conflict == "refuse" {
+                    return Err(bad(
+                        C,
+                        format!("XMP import conflict refused ({}); pass onConflict: acceptIncoming or keepCurrent", conflicts.join("; ")),
+                    ));
+                }
+                if on_conflict == "keepCurrent" && !conflicts.is_empty() {
+                    return Ok(json!({
+                        "ok": true,
+                        "id": src_id.0,
+                        "imported": false,
+                        "recipeApplied": false,
+                        "conflicts": conflicts,
+                        "keptDescription": ph.meta.caption,
+                    }));
+                }
+                let target_id = if virtual_copy {
+                    let vc = s.execute("photo.virtualCopy", &json!({"ids": [src_id.0]}))?;
+                    vc.get("ids")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_u64)
+                        .map(lightcraft_catalog::PhotoId)
+                        .unwrap_or(src_id)
+                } else {
+                    src_id
+                };
+                let mut d = (*s.develop_of(target_id).unwrap_or_default()).clone();
+                let mut recipe_applied = false;
+                if apply_recipe && let Some(rid) = incoming.recipe_id.as_deref() {
+                    check_command_allowed(IrEdition::current(), "develop.mixerIrMix", &json!({"mix": rid}))?;
+                    let spec = catalog::find_hub_ir_mix(rid).ok_or_else(|| bad(C, format!("unknown or incompatible recipe id `{rid}`")))?;
+                    choose_hub_ir_mix(&mut d, spec).map_err(|e| bad(C, e))?;
+                    if !d.section_enabled("channelMixer") {
+                        d.set_section_enabled("channelMixer", true);
+                    }
+                    recipe_applied = true;
+                }
+                d.ir_meta = Some(lightcraft_develop::IrFilterMeta {
+                    filter: incoming.filter.clone().unwrap_or_default(),
+                    layer_order: incoming.layer_order.clone(),
+                    recipe_id: incoming.recipe_id.clone(),
+                    recipe_version: incoming.recipe_version.clone(),
+                });
+                s.set_develop(target_id, d, "Import IR XMP")?;
+                s.skip_auto_write = true;
+                let kept_desc = s.catalog.photo(target_id).map(|x| x.meta.caption.clone()).unwrap_or_default();
+                Ok(json!({
+                    "ok": true,
+                    "id": target_id.0,
+                    "imported": true,
+                    "recipeApplied": recipe_applied,
+                    "conflicts": conflicts,
+                    "keptDescription": kept_desc,
+                }))
+            }
+        ),
+        cmd!(
+            read "develop.irFoliageMaskEval",
+            "Evaluate Foliage Mask (Research)",
+            [],
+            None,
+            "{id?, stage?: \"preMix\"|\"postMix\"|\"both\", regions?: [{name, kind, rect: [x0,y0,x1,y1]}], threshold?: f64, refineEdges?: bool} → research metrics comparing pre-mix vs post-mix uncalibrated broadband foliage heuristic (NOT calibrated NDVI; hidden from UI)",
+            has_active,
+            |s, p| {
+                use lightcraft_pipeline::ir_foliage_mask::{
+                    FoliageMaskStage, FoliageRoi, HEURISTIC_NAME, compare_alpha_planes, evaluate_foliage_mask,
+                };
+                const C: &str = "develop.irFoliageMaskEval";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let stage_str = str_param(p, "stage").unwrap_or("both");
+                if !matches!(stage_str, "preMix" | "postMix" | "both") {
+                    return Err(bad(C, "`stage` must be preMix|postMix|both"));
+                }
+                let threshold = opt_finite(p, "threshold", C)?.unwrap_or(0.20) as f32;
+                let refine_edges = bool_or(p, "refineEdges", true);
+                let rois: Vec<FoliageRoi> = match p.get("regions") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| bad(C, format!("invalid `regions`: {e}")))?,
+                };
+                let src = s.source_now(id, crate::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
+                let info = s.source_info(id);
+                let d = s.develop_of(id).unwrap_or_default();
+                let mut wb_img = (*src).clone();
+                lightcraft_pipeline::local::white_balance_in(&mut wb_img, &info, &d.effective(), None);
+                let pre = evaluate_foliage_mask(
+                    &wb_img,
+                    &d,
+                    info.highlight_clip.as_deref(),
+                    FoliageMaskStage::PreMix,
+                    threshold,
+                    refine_edges,
+                    &rois,
+                );
+                let post = evaluate_foliage_mask(
+                    &wb_img,
+                    &d,
+                    info.highlight_clip.as_deref(),
+                    FoliageMaskStage::PostMix,
+                    threshold,
+                    refine_edges,
+                    &rois,
+                );
+                let (mean_diff, max_diff, changed_frac) = compare_alpha_planes(&pre.alpha, &post.alpha);
+                let mut out = json!({
+                    "id": id.0,
+                    "heuristicName": HEURISTIC_NAME,
+                    "isCalibratedNdvi": false,
+                    "uiExposed": false,
+                    "size": [wb_img.width, wb_img.height],
+                    "threshold": threshold,
+                    "refineEdges": refine_edges,
+                    "preVsPostDiff": {
+                        "meanAbsDiff": mean_diff,
+                        "maxAbsDiff": max_diff,
+                        "changedFractionGt002": changed_frac,
+                    },
+                });
+                if matches!(stage_str, "preMix" | "both") {
+                    out["preMix"] = json!({"regions": pre.regions});
+                }
+                if matches!(stage_str, "postMix" | "both") {
+                    out["postMix"] = json!({"regions": post.regions});
+                }
+                Ok(out)
+            }
+        ),
+        cmd!(
+            "merge.irTrichrome",
+            "IR Monochrome Trichrome Merge",
+            [],
+            None,
+            "{ids: [r, g, b], filters?: [str, str, str], outputPath, format?: \"tiff16\"|\"dng16\", align?: bool, onMotion?: \"warn\"|\"refuse\", normalizeExposure?: bool} → full-resolution 16-bit aligned overlap export with motion/halo/crop telemetry",
+            always,
+            |s, p| {
+                const C: &str = "merge.irTrichrome";
+                check_command_allowed(IrEdition::current(), C, p)?;
+                let ids = super::photo_ids(p, C)?.ok_or_else(|| bad(C, "missing `ids` array of exactly 3 photo IDs"))?;
+                if ids.len() != 3 {
+                    return Err(bad(C, format!("trichrome merge requires exactly 3 frames (got {}); missing or extra frame refused", ids.len())));
+                }
+                let out_path = str_param(p, "outputPath").ok_or_else(|| bad(C, "missing `outputPath`"))?;
+                s.check_write_target(out_path).map_err(|e| bad(C, e))?;
+                let format = str_param(p, "format").unwrap_or("tiff16");
+                if !matches!(format, "tiff16" | "dng16") {
+                    return Err(bad(C, "`format` must be tiff16|dng16"));
+                }
+                let on_motion = str_param(p, "onMotion").unwrap_or("warn");
+                if !matches!(on_motion, "warn" | "refuse") {
+                    return Err(bad(C, "`onMotion` must be warn|refuse"));
+                }
+                let opts = lightcraft_merge::TrichromeOptions {
+                    align: bool_or(p, "align", true),
+                    refuse_on_motion: on_motion == "refuse",
+                    normalize_exposure: bool_or(p, "normalizeExposure", false),
+                    ..Default::default()
+                };
+                let filter_labels: Vec<Option<String>> = p
+                    .get("filters")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+
+                let t0 = std::time::Instant::now();
+                let mut frames_vec: Vec<lightcraft_raster::Rgb32f> = Vec::with_capacity(3);
+                let mut exposures: Vec<Option<f64>> = Vec::with_capacity(3);
+                let mut ref_meta = lightcraft_meta::Metadata::default();
+                let mut ref_color = lightcraft_merge::FrameColor::Linear {
+                    to_xyz_d50: lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50).mul(&lightcraft_color::SRGB.to_xyz()),
+                };
+                for (idx, id) in ids.iter().enumerate() {
+                    let ph = s.catalog.photo(*id).ok_or_else(|| bad(C, format!("no such photo {}", id.0)))?;
+                    let lightcraft_catalog::Source::File { path } = &ph.source else {
+                        return Err(bad(C, format!("photo {} has no file on disk", id.0)));
+                    };
+                    let bytes = std::fs::read(path).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                    if lightcraft_raw::probe(&bytes).is_some() {
+                        let mut raw = lightcraft_raw::decode(&bytes).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                        let meta = if raw.metadata == lightcraft_meta::Metadata::default() {
+                            lightcraft_meta::extract(&bytes)
+                        } else {
+                            raw.metadata.clone()
+                        };
+                        let exposure = lightcraft_merge::frame::exif_exposure(&meta).or_else(|| {
+                            ph.meta.exposure_time.filter(|t| *t > 0.0 && t.is_finite()).map(|t| {
+                                let iso = ph.meta.iso.filter(|i| *i > 0).unwrap_or(100) as f64;
+                                let f = ph.meta.aperture.map(f64::from).filter(|n| *n > 0.0 && n.is_finite()).unwrap_or(1.0);
+                                (t * iso / (f * f)).log2()
+                            })
+                        });
+                        raw.opcodes.list3.retain(|op| !op.is_lens_correction());
+                        let mode = if raw.cpp == 1 && raw.cfa.is_none() {
+                            lightcraft_raw::mono_debayer::MonoDebayerMode::MonoRaw
+                        } else {
+                            lightcraft_raw::mono_debayer::MonoDebayerMode::MonoEqualized
+                        };
+                        let mopts = lightcraft_raw::mono_debayer::MonoDecodeOptions {
+                            mode,
+                            equalize: lightcraft_raw::mono_debayer::MonoEqualizeMethod::Global,
+                            equalize_strength: 1.0,
+                            phase_gains: [1.0; 4],
+                            hot_pixels: true,
+                            dead_pixels: true,
+                            auto_meter: false,
+                            preview_max_edge: None,
+                        };
+                        let (mut img, _diag) =
+                            lightcraft_raw::mono_debayer::develop_mono(&raw, &mopts).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                        for px in &mut img.data {
+                            *px = px.map(|v| v.max(0.0));
+                        }
+                        let img = img.into_oriented(raw.orientation);
+                        exposures.push(exposure);
+                        if idx == 1 {
+                            ref_meta = meta;
+                            ref_color = lightcraft_merge::FrameColor::Linear {
+                                to_xyz_d50: lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50)
+                                    .mul(&lightcraft_color::SRGB.to_xyz()),
+                            };
+                        }
+                        frames_vec.push(img);
+                    } else {
+                        let frame = lightcraft_merge::load_frame(&bytes, None, false, true).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                        exposures.push(frame.exposure);
+                        if idx == 1 {
+                            ref_meta = frame.metadata.clone();
+                            ref_color = frame.color.clone();
+                        }
+                        frames_vec.push(frame.image);
+                    }
+                }
+                let Ok(frames_arr): std::result::Result<[lightcraft_raster::Rgb32f; 3], _> = frames_vec.try_into() else {
+                    return Err(bad(C, "failed to assemble 3 trichrome frames"));
+                };
+                let res = lightcraft_merge::merge_trichrome(frames_arr, &opts).map_err(|e| bad(C, e.to_string()))?;
+                let (ow, oh) = (res.overlap.width, res.overlap.height);
+
+                let encoded = match format {
+                    "tiff16" => {
+                        let mut samples = Vec::with_capacity(ow * oh * 3);
+                        for px in &res.image.data {
+                            for &v in px {
+                                let lin = v.clamp(0.0, 1.0);
+                                let enc = lightcraft_color::transfer::linear_to_srgb(lin);
+                                samples.push((enc.clamp(0.0, 1.0) * 65535.0).round() as u16);
+                            }
+                        }
+                        let img = lightcraft_codecs::EncodeImage::new(ow as u32, oh as u32, 3, lightcraft_codecs::Samples::U16(&samples));
+                        lightcraft_codecs::encode_tiff(&img, lightcraft_codecs::TiffCompression::Deflate, &lightcraft_codecs::EncodeMeta::default())
+                            .map_err(|e| bad(C, e.to_string()))?
+                    }
+                    _ => lightcraft_merge::write_linear_dng(
+                        &res.image,
+                        &ref_color,
+                        lightcraft_geom::Orientation::Normal,
+                        &ref_meta,
+                        0.0,
+                        lightcraft_merge::DngSamples::U16,
+                        &[],
+                    )
+                    .map_err(|e| bad(C, e.to_string()))?,
+                };
+                let dest = std::path::Path::new(out_path);
+                if let Some(parent) = dest.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| bad(C, format!("{out_path}: {e}")))?;
+                }
+                lightcraft_catalog::safe_file::write_atomic(dest, &encoded).map_err(|e| bad(C, format!("{out_path}: {e}")))?;
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                Ok(json!({
+                    "ok": true,
+                    "outputPath": out_path,
+                    "format": format,
+                    "bitDepth": 16,
+                    "channelOrder": [
+                        {"channel": "R", "photoId": ids[0].0, "filter": filter_labels.first().and_then(|x| x.clone())},
+                        {"channel": "G", "photoId": ids[1].0, "filter": filter_labels.get(1).and_then(|x| x.clone())},
+                        {"channel": "B", "photoId": ids[2].0, "filter": filter_labels.get(2).and_then(|x| x.clone())},
+                    ],
+                    "exposuresEv": exposures,
+                    "alignments": res.alignments,
+                    "fullSize": [res.overlap.full_width, res.overlap.full_height],
+                    "overlapRect": res.overlap,
+                    "croppedSize": [ow, oh],
+                    "keptAreaFraction": res.overlap.kept_area_fraction(),
+                    "trimmedMarginsPx": res.overlap.trimmed_margins_px,
+                    "motionFraction": res.motion_fraction,
+                    "edgeFringeScore": res.edge_fringe_score,
+                    "haloPixelFraction": res.halo_pixel_fraction,
+                    "warnings": res.warnings,
+                    "elapsedMs": elapsed_ms,
+                    "peakBytes": res.peak_bytes,
+                }))
+            }
+        ),
+        cmd!(
+            read "develop.uvIrLeakMeasure",
+            "Measure UV IR Leakage (Research)",
+            [],
+            None,
+            "{uvId, ir850Id?, alpha?: f64, exposureRatio?: f64, neutralRect?, uvTargetRect?, shadowRect?} → pre-WB linear IR-leak telemetry and calibration safety gate (refuses JPEG, preview-only, mono, mismatched pairs)",
+            always,
+            |s, p| {
+                use lightcraft_pipeline::ir_leak::{LeakFrameMeta, LeakRegions, measure_uv_ir_leak};
+                const C: &str = "develop.uvIrLeakMeasure";
+                let uv_id = p
+                    .get("uvId")
+                    .and_then(Value::as_u64)
+                    .map(lightcraft_catalog::PhotoId)
+                    .ok_or_else(|| bad(C, "missing `uvId`"))?;
+                let mut load_linear = |id: lightcraft_catalog::PhotoId| -> Result<(lightcraft_raster::Rgb32f, LeakFrameMeta)> {
+                    let (is_raw, preview_only, ev, camera_make, camera_model) = {
+                        let ph = s.catalog.photo(id).ok_or_else(|| bad(C, format!("no such photo {}", id.0)))?;
+                        let ev = ph.meta.exposure_time.filter(|t| *t > 0.0 && t.is_finite()).map(|t| {
+                            let iso = ph.meta.iso.filter(|i| *i > 0).unwrap_or(100) as f64;
+                            let f = ph.meta.aperture.map(f64::from).filter(|n| *n > 0.0 && n.is_finite()).unwrap_or(1.0);
+                            (t * iso / (f * f)).log2()
+                        });
+                        (
+                            ph.kind == lightcraft_catalog::MediaKind::Raw,
+                            ph.preview_only.is_some(),
+                            ev,
+                            ph.meta.make.clone(),
+                            ph.meta.camera.clone(),
+                        )
+                    };
+                    let img = s.source_now(id, crate::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
+                    let info = s.source_info(id);
+                    let meta = LeakFrameMeta {
+                        is_raw,
+                        preview_only,
+                        is_mono: info.is_mono_source || is_pure_mono_sensor(s, id),
+                        camera_make,
+                        camera_model,
+                        exposure_ev: ev,
+                    };
+                    Ok(((*img).clone(), meta))
+                };
+                let (uv_img, uv_meta) = load_linear(uv_id)?;
+                let ir_opt = match p.get("ir850Id").and_then(Value::as_u64) {
+                    Some(raw_id) => Some(load_linear(lightcraft_catalog::PhotoId(raw_id))?),
+                    None => None,
+                };
+                let alpha = opt_finite(p, "alpha", C)?.unwrap_or(1.0) as f32;
+                let exposure_ratio = opt_finite(p, "exposureRatio", C)?;
+                let parse_rect = |k: &str| -> Result<Option<[f64; 4]>> {
+                    match p.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(C, format!("invalid `{k}`: {e}"))),
+                    }
+                };
+                let regions = LeakRegions {
+                    neutral_rect: parse_rect("neutralRect")?,
+                    uv_target_rect: parse_rect("uvTargetRect")?,
+                    shadow_rect: parse_rect("shadowRect")?,
+                };
+                let pair = ir_opt.as_ref().map(|(img, meta)| (img, meta));
+                let report = measure_uv_ir_leak(&uv_img, &uv_meta, pair, alpha, exposure_ratio, &regions);
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }
+        ),
+        cmd!(
+            read "export.irCubePreview",
+            "Preview 3D LUT (.cube) Export Audit",
+            [],
+            None,
+            "{id?, size?: 17..65} → spec, included ops, active excluded ops, round-trip OKLab ΔE per zone, tolerance decision, and limitation notice",
+            has_active,
+            |s, p| {
+                const C: &str = "export.irCubePreview";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let size = p.get("size").and_then(Value::as_u64).unwrap_or(33) as usize;
+                let src = s.source_now(id, crate::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
+                let info = s.source_info(id);
+                let d = s.develop_of(id).unwrap_or_default();
+                let title = s.catalog.photo(id).map(|ph| ph.file_name.clone()).unwrap_or_else(|| "LightCraft IR".into());
+                let (_, report) = lightcraft_pipeline::cube_export::audit_cube_equivalence(&src, &info, &d, size, 512, &title)
+                    .map_err(|e| bad(C, e))?;
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }
+        ),
+        cmd!(
+            "export.irCube",
+            "Export 3D LUT (.cube)",
+            [],
+            None,
+            "{id?, path, size?: 17..65, acknowledgeLimitations?: bool} → writes .cube after auditing equivalence; refuses if out of tolerance or excluded ops are active unless acknowledgeLimitations=true",
+            has_active,
+            |s, p| {
+                const C: &str = "export.irCube";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => active(s, C)?,
+                };
+                let path = str_param(p, "path").ok_or_else(|| bad(C, "missing `path`"))?;
+                s.check_write_target(path).map_err(|e| bad(C, e))?;
+                let size = p.get("size").and_then(Value::as_u64).unwrap_or(33) as usize;
+                let ack = bool_or(p, "acknowledgeLimitations", false);
+                let src = s.source_now(id, crate::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
+                let info = s.source_info(id);
+                let d = s.develop_of(id).unwrap_or_default();
+                let title = s.catalog.photo(id).map(|ph| ph.file_name.clone()).unwrap_or_else(|| "LightCraft IR".into());
+                let (cube_text, report) =
+                    lightcraft_pipeline::cube_export::audit_cube_equivalence(&src, &info, &d, size, 512, &title).map_err(|e| bad(C, e))?;
+                if !report.within_tolerance && !ack {
+                    return Err(bad(
+                        C,
+                        format!("{} Review limitations and pass acknowledgeLimitations: true to export anyway.", report.limitation_notice),
+                    ));
+                }
+                let dest = std::path::Path::new(path);
+                if let Some(parent) = dest.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                }
+                lightcraft_catalog::safe_file::write_atomic(dest, cube_text.as_bytes()).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                Ok(json!({
+                    "ok": true,
+                    "path": path,
+                    "bytes": cube_text.len(),
+                    "audit": report,
+                }))
+            }
+        ),
+        cmd!(
             read "app.irVersion",
             "IR Build Fingerprint",
             [],
@@ -1853,5 +2545,386 @@ mod tests {
         s.execute("debayer.set", &json!({"mode": "monoRaw"})).unwrap();
         assert!(s.execute("develop.superBlueAuto", &json!({})).is_err());
         assert!(s.execute("develop.mixerSwapRBsRGB", &json!({})).is_err());
+    }
+
+    #[test]
+    fn stage_e_ir18_dual_pickers_and_conflict_safe_lcir_xmp() {
+        use lightcraft_catalog::{Op, Photo, Source};
+        use lightcraft_pipeline::SourceInfo;
+
+        let dir = std::env::temp_dir().join(format!("lc-stage-e-ir18-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let img_path = dir.join("sample.png");
+        let mut rgba = lightcraft_raster::Rgba8::new(32, 32);
+        rgba.data.fill([180, 120, 90, 255]);
+        let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&rgba), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        std::fs::write(&img_path, png).unwrap();
+
+        let xmp_path = dir.join("sample.xmp");
+        let foreign_xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmlns:vendor="https://example.org/custom/1.0/"
+    crs:Exposure2012="+0.50"
+    vendor:KeepMe="orig-vendor-val">
+   <dc:description>
+    <rdf:Alt><rdf:li xml:lang="x-default">Keep photographer caption</rdf:li></rdf:Alt>
+   </dc:description>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+        std::fs::write(&xmp_path, foreign_xmp).unwrap();
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph = Photo::new(pid, Source::File { path: img_path.to_string_lossy().into() }, "sample.png", "PNG", 32, 32, "2026-12-29");
+        ph.meta.caption = "Keep photographer caption".into();
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let info = SourceInfo { raw: false, relative_wb: true, as_shot_temp: 6500.0, as_shot_tint: 0.0, ..Default::default() };
+        let src_img = std::sync::Arc::new(lightcraft_raster::Rgb32f::filled(32, 32, [0.45, 0.30, 0.18]));
+        s.media.insert_source(pid, crate::SourceLevel::Thumb, crate::media::DecodedSource::new(src_img, Some(info.clone())));
+
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        let wb = s.execute("develop.wbPick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+        assert_eq!(wb["sampledStage"], "preMixSource");
+        assert_eq!(wb["rawHighlightClipped"], false);
+        let mx = s.execute("develop.mixerNeutralPick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+        assert_eq!(mx["sampledStage"], "postWbMixer");
+        assert_eq!(mx["rawHighlightClipped"], false);
+
+        // Blown white source photo on disk triggers clip warnings on both pickers.
+        let blown_path = dir.join("blown.png");
+        let mut white = lightcraft_raster::Rgba8::new(32, 32);
+        white.data.fill([255, 255, 255, 255]);
+        let white_png =
+            lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&white), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        std::fs::write(&blown_path, white_png).unwrap();
+        let bid = s.catalog.alloc_photo_id();
+        let bph = Photo::new(bid, Source::File { path: blown_path.to_string_lossy().into() }, "blown.png", "PNG", 32, 32, "2026-12-29");
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(bph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [bid.0]})).unwrap();
+        let wb_clip = s.execute("develop.wbPick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+        let mx_clip = s.execute("develop.mixerNeutralPick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+        assert_eq!(wb_clip["rawHighlightClipped"], true, "{wb_clip}");
+        assert_eq!(wb_clip["neutralRecoveryImpossible"], true, "{wb_clip}");
+        assert_eq!(mx_clip["rawHighlightClipped"], true, "{mx_clip}");
+        assert_eq!(mx_clip["neutralRecoveryImpossible"], true, "{mx_clip}");
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+        let _ = info;
+
+        // Setting ir_meta must not change the render hash.
+        let h_before = s.develop_of(pid).unwrap().hash64();
+        s.execute("photo.setIrMeta", &json!({"id": pid.0, "filter": "OG590", "layerOrder": ["OG590", "FullSpectrum"], "recipeId": "swapRB"}))
+            .unwrap();
+        let h_after = s.develop_of(pid).unwrap().hash64();
+        assert_eq!(h_before, h_after, "ir_meta must never alter DevelopSettings::hash64()");
+
+        // Write lcir: into foreign XMP sidecar and verify foreign fields survive verbatim.
+        s.execute("photo.writeIrXmp", &json!({"id": pid.0})).unwrap();
+        let written = std::fs::read_to_string(&xmp_path).unwrap();
+        assert!(written.contains("Keep photographer caption"));
+        assert!(written.contains("Exposure2012"));
+        assert!(written.contains("orig-vendor-val"));
+        assert!(written.contains("lcir:filter") && written.contains("OG590"));
+
+        // Rewrite sidecar with another edition marker -> writeIrXmp refuses without force.
+        let foreign_ed = written.replace("<lcir:edition>ir</lcir:edition>", "<lcir:edition>irchrome</lcir:edition>");
+        assert_ne!(foreign_ed, written, "expected <lcir:edition>ir</lcir:edition> in:\n{written}");
+        std::fs::write(&xmp_path, &foreign_ed).unwrap();
+        assert!(s.execute("photo.writeIrXmp", &json!({"id": pid.0})).is_err(), "cross-edition overwrite must be refused");
+
+        // Preview sees edition conflict without altering develop state.
+        let prev = s.execute("photo.previewIrXmp", &json!({"id": pid.0})).unwrap();
+        assert_eq!(prev["canImport"], true);
+        assert!(!prev["conflicts"].as_array().unwrap().is_empty());
+
+        // Local change causes conflict on importIrXmp -> refuse vs acceptIncoming.
+        s.execute("photo.setIrMeta", &json!({"id": pid.0, "filter": "Hoya R72", "layerOrder": ["R72"]})).unwrap();
+        assert!(s.execute("photo.importIrXmp", &json!({"id": pid.0, "onConflict": "refuse"})).is_err());
+        let imp = s.execute("photo.importIrXmp", &json!({"id": pid.0, "onConflict": "acceptIncoming"})).unwrap();
+        assert_eq!(imp["imported"], true);
+        assert_eq!(imp["keptDescription"], "Keep photographer caption");
+        assert_eq!(s.develop_of(pid).unwrap().ir_meta.as_ref().map(|m| m.filter.as_str()), Some("OG590"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_e_ir19_foliage_mask_is_pre_mix_invariant_and_hidden() {
+        use lightcraft_catalog::{Op, Photo, Source};
+        use lightcraft_pipeline::SourceInfo;
+
+        let mut s = Session::new();
+        let pid = s.catalog.alloc_photo_id();
+        let ph = Photo::new(pid, Source::Demo { scene: 0 }, "roi.png", "PNG", 64, 64, "2026-12-29");
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let img = lightcraft_raster::Rgb32f::from_fn(64, 64, |x, y| {
+            if y < 24 {
+                [0.08, 0.14, 0.50]
+            } else if x < 32 {
+                [0.65, 0.25, 0.12]
+            } else if x < 48 {
+                [0.58, 0.34, 0.22]
+            } else {
+                [1.0, 1.0, 1.0]
+            }
+        });
+        let info = SourceInfo { raw: false, relative_wb: true, ..Default::default() };
+        s.media.insert_source(pid, crate::SourceLevel::Thumb, crate::media::DecodedSource::new(std::sync::Arc::new(img), Some(info)));
+
+        let rois = json!([
+            {"name": "sky", "kind": "sky", "rect": [0.05, 0.05, 0.95, 0.30]},
+            {"name": "foliage", "kind": "foliage", "rect": [0.05, 0.45, 0.45, 0.95]},
+            {"name": "skin", "kind": "skin", "rect": [0.52, 0.45, 0.72, 0.95]},
+        ]);
+        let r0 = s.execute("develop.irFoliageMaskEval", &json!({"id": pid.0, "stage": "both", "regions": rois})).unwrap();
+        assert_eq!(r0["isCalibratedNdvi"], false);
+        assert_eq!(r0["uiExposed"], false);
+        assert_eq!(r0["heuristicName"], "uncalibrated_broadband_foliage_ratio");
+
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        let r1 = s.execute("develop.irFoliageMaskEval", &json!({"id": pid.0, "stage": "both", "regions": rois})).unwrap();
+        assert_eq!(r0["preMix"], r1["preMix"], "pre-mix mask must stay invariant across channel permutations");
+        assert_ne!(r0["postMix"], r1["postMix"], "post-mix mask shifts under swapRB");
+        assert!(r1["preVsPostDiff"]["maxAbsDiff"].as_f64().unwrap() > 0.05);
+    }
+
+    #[test]
+    fn stage_e_ir20_trichrome_exports_16bit_and_enforces_gates() {
+        use crate::ir_edition::{IrEdition, check_command_allowed};
+        use lightcraft_catalog::{Op, Photo, Source};
+
+        assert!(check_command_allowed(IrEdition::IrChrome, "merge.irTrichrome", &json!({})).is_err());
+
+        let dir = std::env::temp_dir().join(format!("lc-stage-e-ir20-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_gray_png = |name: &str, bias: u16| {
+            let p = dir.join(name);
+            let mut px = Vec::with_capacity(64 * 48);
+            for y in 0..48usize {
+                for x in 0..64usize {
+                    let chk = (((x / 8) + (y / 8)) % 2) as u16;
+                    px.push(12000 + chk * 22000 + bias);
+                }
+            }
+            let img = lightcraft_codecs::EncodeImage::new(64, 48, 1, lightcraft_codecs::Samples::U16(&px));
+            let bytes = lightcraft_codecs::encode_png(&img, &lightcraft_codecs::EncodeMeta::default()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let p_r = make_gray_png("r.png", 4000);
+        let p_g = make_gray_png("g.png", 1500);
+        let p_b = make_gray_png("b.png", 0);
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let mut add = |p: &std::path::Path, name: &str| {
+            let id = s.catalog.alloc_photo_id();
+            let ph = Photo::new(id, Source::File { path: p.to_string_lossy().into() }, name, "PNG", 64, 48, "2026-12-29");
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+            id
+        };
+        let r_id = add(&p_r, "r.png");
+        let g_id = add(&p_g, "g.png");
+        let b_id = add(&p_b, "b.png");
+
+        // <3 frames must be refused.
+        let missing = dir.join("missing.tif");
+        assert!(s.execute("merge.irTrichrome", &json!({"ids": [r_id.0, g_id.0], "outputPath": missing.to_string_lossy()})).is_err());
+
+        let tif_out = dir.join("tri.tif");
+        let res_tif = s
+            .execute(
+                "merge.irTrichrome",
+                &json!({"ids": [r_id.0, g_id.0, b_id.0], "filters": ["R", "G", "B"], "outputPath": tif_out.to_string_lossy(), "format": "tiff16"}),
+            )
+            .unwrap();
+        assert_eq!(res_tif["bitDepth"], 16);
+        assert!(res_tif["keptAreaFraction"].as_f64().unwrap() > 0.9);
+        assert!(tif_out.is_file() && std::fs::metadata(&tif_out).unwrap().len() > 256);
+
+        let dng_out = dir.join("tri.dng");
+        let res_dng = s
+            .execute("merge.irTrichrome", &json!({"ids": [r_id.0, g_id.0, b_id.0], "outputPath": dng_out.to_string_lossy(), "format": "dng16"}))
+            .unwrap();
+        assert_eq!(res_dng["bitDepth"], 16);
+        assert!(dng_out.is_file() && lightcraft_raw::probe(&std::fs::read(&dng_out).unwrap()).is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_e_ir22_paired_linear_dng_calibrates_and_gates_oversubtraction() {
+        use lightcraft_catalog::{MediaKind, Op, Photo, Source};
+        use lightcraft_pipeline::SourceInfo;
+
+        let dir = std::env::temp_dir().join(format!("lc-stage-e-ir22-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let linear_color = lightcraft_merge::FrameColor::Linear {
+            to_xyz_d50: lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50).mul(&lightcraft_color::SRGB.to_xyz()),
+        };
+        let meta_cam = |model: &str, shutter: f64| lightcraft_meta::Metadata {
+            make: Some("TestMake".into()),
+            model: Some(model.into()),
+            exposure_time: Some(shutter),
+            f_number: Some(4.0),
+            iso: Some(100),
+            ..Default::default()
+        };
+        let write_pair_dng = |name: &str, img: &lightcraft_raster::Rgb32f, meta: &lightcraft_meta::Metadata| {
+            let bytes = lightcraft_merge::write_linear_dng(
+                img,
+                &linear_color,
+                lightcraft_geom::Orientation::Normal,
+                meta,
+                0.0,
+                lightcraft_merge::DngSamples::U16,
+                &[],
+            )
+            .unwrap();
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).unwrap();
+            let decoded = lightcraft_raw::decode(&bytes).unwrap();
+            (p, decoded.develop(lightcraft_raw::Method::Bilinear).unwrap())
+        };
+
+        // Scene 1: checkerboard + IR leakage stronger in R than B, with useful UV signal in B.
+        let ir1 = lightcraft_raster::Rgb32f::from_fn(48, 48, |x, y| {
+            let pat = 0.05 + 0.07 * (((x / 6) + (y / 6)) % 2) as f32;
+            [pat * 1.4, pat * 1.0, pat * 0.6]
+        });
+        let uv1 = lightcraft_raster::Rgb32f::from_fn(48, 48, |x, y| {
+            let pat = 0.05 + 0.07 * (((x / 6) + (y / 6)) % 2) as f32;
+            [pat * 1.4 + 0.02, pat * 1.0 + 0.14, pat * 0.6 + 0.45]
+        });
+        // Held-out Scene 2: diagonal stripe geometry, different UV/IR ratio.
+        let ir2 = lightcraft_raster::Rgb32f::from_fn(48, 48, |x, y| {
+            let pat = 0.04 + 0.08 * (((x + y) / 8) % 2) as f32;
+            [pat * 1.35, pat * 0.95, pat * 0.55]
+        });
+        let uv2 = lightcraft_raster::Rgb32f::from_fn(48, 48, |x, y| {
+            let pat = 0.04 + 0.08 * (((x + y) / 8) % 2) as f32;
+            [pat * 1.35 + 0.03, pat * 0.95 + 0.18, pat * 0.55 + 0.50]
+        });
+
+        let m_same = meta_cam("TestCam", 0.1);
+        let m_other = meta_cam("OtherCam", 0.1);
+        let (p_uv1, d_uv1) = write_pair_dng("s1_uv.dng", &uv1, &m_same);
+        let (p_ir1, d_ir1) = write_pair_dng("s1_ir850.dng", &ir1, &m_same);
+        let (p_uv2, d_uv2) = write_pair_dng("s2_uv.dng", &uv2, &m_same);
+        let (p_ir2, d_ir2) = write_pair_dng("s2_ir850.dng", &ir2, &m_same);
+        let (p_other, d_other) = write_pair_dng("other_ir850.dng", &ir1, &m_other);
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let mut add_raw = |p: &std::path::Path, name: &str, m: &lightcraft_meta::Metadata, img: lightcraft_raster::Rgb32f| {
+            let id = s.catalog.alloc_photo_id();
+            let mut ph = Photo::new(id, Source::File { path: p.to_string_lossy().into() }, name, "DNG", 48, 48, "2026-12-29");
+            ph.kind = MediaKind::Raw;
+            ph.meta.make = m.make.clone().unwrap_or_default();
+            ph.meta.camera = m.model.clone().unwrap_or_default();
+            ph.meta.exposure_time = m.exposure_time;
+            ph.meta.aperture = m.f_number.map(|v| v as f32);
+            ph.meta.iso = m.iso;
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+            let info = SourceInfo { raw: true, relative_wb: false, ..Default::default() };
+            s.media.insert_source(id, crate::SourceLevel::Thumb, crate::media::DecodedSource::new(std::sync::Arc::new(img), Some(info)));
+            id
+        };
+        let uv1_id = add_raw(&p_uv1, "s1_uv.dng", &m_same, d_uv1);
+        let ir1_id = add_raw(&p_ir1, "s1_ir850.dng", &m_same, d_ir1);
+        let uv2_id = add_raw(&p_uv2, "s2_uv.dng", &m_same, d_uv2);
+        let ir2_id = add_raw(&p_ir2, "s2_ir850.dng", &m_same, d_ir2);
+        let other_id = add_raw(&p_other, "other_ir850.dng", &m_other, d_other);
+
+        let cal = s.execute("develop.uvIrLeakMeasure", &json!({"uvId": uv1_id.0, "ir850Id": ir1_id.0, "alpha": 1.0})).unwrap();
+        assert_eq!(cal["calibrated"], true, "{cal}");
+        assert_eq!(cal["recommendedEnabled"], true, "{cal}");
+
+        let held_out = s.execute("develop.uvIrLeakMeasure", &json!({"uvId": uv2_id.0, "ir850Id": ir2_id.0, "alpha": 1.0})).unwrap();
+        assert_eq!(held_out["calibrated"], true, "{held_out}");
+        assert_eq!(held_out["recommendedEnabled"], true, "{held_out}");
+
+        let over = s.execute("develop.uvIrLeakMeasure", &json!({"uvId": ir1_id.0, "ir850Id": ir1_id.0, "alpha": 1.5})).unwrap();
+        assert_eq!(over["calibrated"], true, "{over}");
+        assert_eq!(over["recommendedEnabled"], false, "over-subtraction must turn correction OFF: {over}");
+
+        let mismatch_cam = s.execute("develop.uvIrLeakMeasure", &json!({"uvId": uv1_id.0, "ir850Id": other_id.0})).unwrap();
+        assert_eq!(mismatch_cam["correctionAvailable"], false, "{mismatch_cam}");
+
+        let mismatch_scene = s.execute("develop.uvIrLeakMeasure", &json!({"uvId": uv1_id.0, "ir850Id": ir2_id.0})).unwrap();
+        assert_eq!(mismatch_scene["correctionAvailable"], false, "{mismatch_scene}");
+
+        if let Some(out_path) = std::env::var_os("LC_STAGE_E_IR22_OUT") {
+            let report = json!({
+                "scene1Calibration": cal,
+                "scene2HeldOut": held_out,
+                "overSubtractionAutoOff": over,
+                "cameraMismatchRejected": mismatch_cam,
+                "sceneMismatchRejected": mismatch_scene,
+            });
+            if let Some(parent) = std::path::Path::new(&out_path).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_e_ir23_cube_export_refuses_without_ack_when_excluded_ops_or_out_of_tolerance() {
+        let dir = std::env::temp_dir().join(format!("lc-stage-e-ir23-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut s = Session::new().with_fs();
+        s.open_library(dir.join("lib"), false).unwrap();
+        let pid = s.catalog.alloc_photo_id();
+        let ph = lightcraft_catalog::Photo::new(pid, lightcraft_catalog::Source::Demo { scene: 0 }, "grad.png", "PNG", 32, 32, "2026-12-29");
+        s.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+
+        let grad = lightcraft_raster::Rgb32f::from_fn(32, 32, |x, y| [x as f32 / 31.0, y as f32 / 31.0, 0.5]);
+        let info = lightcraft_pipeline::SourceInfo { raw: false, relative_wb: true, ..Default::default() };
+        s.media.insert_source(pid, crate::SourceLevel::Thumb, crate::media::DecodedSource::new(std::sync::Arc::new(grad), Some(info)));
+
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        s.execute("develop.set", &json!({"control": "grain.amount", "value": 35.0})).unwrap();
+
+        let prev = s.execute("export.irCubePreview", &json!({"id": pid.0, "size": 17})).unwrap();
+        assert_eq!(prev["withinTolerance"], false, "grain is an excluded spatial op: {prev}");
+        assert!(!prev["activeExcludedOperations"].as_array().unwrap().is_empty(), "{prev}");
+
+        let cube_path = dir.join("out.cube");
+        assert!(
+            s.execute("export.irCube", &json!({"id": pid.0, "path": cube_path.to_string_lossy(), "size": 17, "acknowledgeLimitations": false}))
+                .is_err(),
+            "must refuse save without acknowledgeLimitations=true"
+        );
+        assert!(!cube_path.exists());
+
+        let saved = s
+            .execute("export.irCube", &json!({"id": pid.0, "path": cube_path.to_string_lossy(), "size": 17, "acknowledgeLimitations": true}))
+            .unwrap();
+        assert_eq!(saved["ok"], true);
+        let text = std::fs::read_to_string(&cube_path).unwrap();
+        assert!(text.contains("LUT_3D_SIZE 17") && text.contains("DOMAIN_MIN") && text.contains("DOMAIN_MAX"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

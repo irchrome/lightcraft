@@ -1115,26 +1115,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 let side = wb_sample::actual_side(size, src.width.max(src.height));
                 let sample = wb_sample::sample_point_with(&src, d.orientation, x, y, side, positive);
                 let use_ir_wb = info.raw && !lightcraft_pipeline::negative::enabled(&d) && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
-                let raw_spot_clipped = info.raw
+                let raw_spot_clipped = (info.raw
                     && info.highlight_clip.as_deref().is_some_and(|hc| {
                         let (rx, ry) = d.orientation.inverse().map(x, y, 1.0, 1.0);
                         hc.sample(rx, ry) >= 0.25
-                    });
+                    }))
+                    || sample.iter().any(|&v| v.is_finite() && v >= crate::files::HIGHLIGHT_CLIP);
                 let clip_warning = raw_spot_clipped
                     .then_some("Sampled area contains saturated raw sensor pixels; lost highlight data cannot be recovered by white balance");
                 if use_ir_wb {
-                    let target_sample = if d.section_enabled("channelMixer") && !d.channel_mixer.is_identity() {
-                        let rows = d.channel_mixer.rows().map(|r| r.map(|v| v.clamp(-200.0, 200.0) / 100.0));
-                        lightcraft_color::Mat3(rows)
-                            .inverse()
-                            .map(|mi| mi.apply([1.0, 1.0, 1.0]))
-                            .filter(|u| u.iter().all(|v| v.is_finite() && *v > 1e-6))
-                            .map(|u| [sample[0] / u[0] as f32, sample[1] / u[1] as f32, sample[2] / u[2] as f32])
-                            .unwrap_or(sample)
-                    } else {
-                        sample
-                    };
-                    let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, target_sample);
+                    // IR-18: Pre-mix source neutral picker always samples linear source pixels
+                    // directly before channel mixing (use `develop.mixerNeutralPick` for post-mix grey).
+                    let (ir_temp, ir_tint) = lightcraft_pipeline::local::ir_wb_for_sample_with(&info, sample);
                     edit_naming_wb(s, "develop.wbPick", "White Balance", true, |d| {
                         lightcraft_pipeline::local::normalize_wb(d, &info);
                         d.wb.mode = WbMode::Custom;
@@ -1145,9 +1137,18 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.ir_anchor = Some([ir_temp, ir_tint]);
                         Ok(())
                     })?;
-                    let mut resp = json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint, "ir_anchor": [ir_temp, ir_tint]});
+                    let mut resp = json!({
+                        "temp": info.as_shot_temp,
+                        "tint": info.as_shot_tint,
+                        "ir_temp": ir_temp,
+                        "ir_tint": ir_tint,
+                        "ir_anchor": [ir_temp, ir_tint],
+                        "sampledStage": "preMixSource",
+                        "changes": ["wb.mode", "wb.irTemp", "wb.irTint", "wb.irAnchor"],
+                        "rawHighlightClipped": raw_spot_clipped,
+                        "neutralRecoveryImpossible": raw_spot_clipped,
+                    });
                     if raw_spot_clipped {
-                        resp["rawHighlightClipped"] = json!(true);
                         resp["warning"] = json!(clip_warning);
                     }
                     Ok(resp)
@@ -1164,9 +1165,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.ir_anchor = None;
                         Ok(())
                     })?;
-                    let mut resp = json!({"temp": t, "tint": tint});
+                    let mut resp = json!({
+                        "temp": t,
+                        "tint": tint,
+                        "sampledStage": "preMixSource",
+                        "changes": ["wb.mode", "wb.temp", "wb.tint"],
+                        "rawHighlightClipped": raw_spot_clipped,
+                        "neutralRecoveryImpossible": raw_spot_clipped,
+                    });
                     if raw_spot_clipped {
-                        resp["rawHighlightClipped"] = json!(true);
                         resp["warning"] = json!(clip_warning);
                     }
                     Ok(resp)
@@ -1215,6 +1222,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 // a converted negative is picked on its positive, as the render shows it
                 // (always the 5×5 of the thumbnail-level source)
                 let sample = wb_sample::sample_point_with(&src, d.orientation, x, y, 5, lightcraft_pipeline::negative::pixel_converter(&d));
+                let raw_spot_clipped = (info.raw
+                    && info.highlight_clip.as_deref().is_some_and(|hc| {
+                        let (rx, ry) = d.orientation.inverse().map(x, y, 1.0, 1.0);
+                        hc.sample(rx, ry) >= 0.25
+                    }))
+                    || sample.iter().any(|&v| v.is_finite() && v >= crate::files::HIGHLIGHT_CLIP);
+                let clip_warning =
+                    raw_spot_clipped.then_some("Sampled area contains saturated highlight channels; neutral colour cannot be recovered accurately");
                 let c = lightcraft_pipeline::local::apply_white_balance_pixel(&info, &d.effective(), sample);
                 // The pick means the mixer, even with its section's eye off: instead of computing from
                 // the identity (nine values the render would never show), the same undo step switches
@@ -1243,11 +1258,19 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.ir_mix = Some(lightcraft_develop::IrMixState { base: new_base, ..state });
                         Ok(())
                     })?;
-                    return Ok(json!({
+                    let mut resp = json!({
                         "scaled": total_scaled,
                         "darker": if total_scaled < 1.0 { -total_scaled.log2() } else { 0.0 },
                         "mixer": mixer,
-                    }));
+                        "sampledStage": "postWbMixer",
+                        "changes": ["channelMixer", "irMix.base"],
+                        "rawHighlightClipped": raw_spot_clipped,
+                        "neutralRecoveryImpossible": raw_spot_clipped,
+                    });
+                    if raw_spot_clipped {
+                        resp["warning"] = json!(clip_warning);
+                    }
+                    return Ok(resp);
                 }
                 let current = d.channel_mixer;
                 let (mixer, scaled) = lightcraft_pipeline::colorops::mixer_neutral(&current, c.map(f64::from), calib)
@@ -1266,11 +1289,19 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.ir_mix = None;
                     Ok(())
                 })?;
-                Ok(json!({
+                let mut resp = json!({
                     "scaled": scaled,
                     "darker": if scaled < 1.0 { -scaled.log2() } else { 0.0 },
                     "mixer": mixer,
-                }))
+                    "sampledStage": "postWbMixer",
+                    "changes": ["channelMixer"],
+                    "rawHighlightClipped": raw_spot_clipped,
+                    "neutralRecoveryImpossible": raw_spot_clipped,
+                });
+                if raw_spot_clipped {
+                    resp["warning"] = json!(clip_warning);
+                }
+                Ok(resp)
             }
         ),
         cmd!(

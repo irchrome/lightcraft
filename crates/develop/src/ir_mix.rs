@@ -71,6 +71,33 @@ fn default_style_amount() -> f64 {
     100.0
 }
 
+/// Portable infrared filter, ordered layer stack, and recipe version metadata (`IR-18`).
+///
+/// Stored separately from `dc:description` and written under the `lcir:` XMP namespace so
+/// third-party descriptions, `crs:` edits, and unknown fields are never overwritten.
+/// Does not affect pixel rendering and is omitted from JSON when unset.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IrFilterMeta {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filter: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layer_order: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_version: Option<String>,
+}
+
+impl IrFilterMeta {
+    pub fn is_empty(&self) -> bool {
+        self.filter.trim().is_empty()
+            && self.layer_order.is_empty()
+            && self.recipe_id.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.recipe_version.as_deref().is_none_or(|s| s.trim().is_empty())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

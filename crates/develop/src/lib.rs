@@ -15,7 +15,7 @@ pub mod segmask;
 pub mod settings;
 
 pub use controls::{CONTROLS, ControlSpec, KelvinScale, Section, Track};
-pub use ir_mix::{IrMixState, IrStyleKind, IrStyleState};
+pub use ir_mix::{IrFilterMeta, IrMixState, IrStyleKind, IrStyleState};
 pub use mono::{DebayerMode, DebayerSettings, EqualizeMethod, MonoFilm, MonoGamma, MonoToner, PhaseGains};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups, preset_settings};
 pub use segmask::{SegMask, with_grid_interner};
@@ -232,7 +232,13 @@ impl DevelopSettings {
 
     /// Stable 64-bit hash of the settings (FNV-1a over canonical JSON), for preview cache keys.
     pub fn hash64(&self) -> u64 {
-        let s = serde_json::to_string(self).unwrap_or_default();
+        let s = if self.ir_meta.is_some() {
+            let mut tmp = self.clone();
+            tmp.ir_meta = None;
+            serde_json::to_string(&tmp).unwrap_or_default()
+        } else {
+            serde_json::to_string(self).unwrap_or_default()
+        };
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in s.as_bytes() {
             h ^= *b as u64;

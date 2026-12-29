@@ -388,7 +388,9 @@ pub(super) fn wb_controls(
 }
 
 pub(super) fn picker_bar_with_wb_tip(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, wb_tip: &str) {
+    let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal_wrapped(|ui| {
             let wb_active = app.ui.tool == "wbPicker";
             if icon_button(ui, wb_id, Icon::Picker, vec2(28.0, 28.0), wb_active, true, wb_tip).clicked() {
@@ -398,24 +400,23 @@ pub(super) fn picker_bar_with_wb_tip(app: &mut LightcraftApp, ui: &mut egui::Ui,
                     app.toast(ui.ctx(), e);
                 }
             }
+            ui.label(egui::RichText::new(crate::i18n::tr("Source Neutral (WB)")).size(11.0).color(t.text_label))
+                .on_hover_text(crate::i18n::tr(wb_tip));
+        });
+        ui.horizontal_wrapped(|ui| {
             let mix_active = app.ui.tool == "mixerPicker";
-            if icon_button(
-                ui,
-                mixer_id,
-                Icon::Target,
-                vec2(28.0, 28.0),
-                mix_active,
-                true,
-                "Channel Mixer Neutral — forces picked spot to exact white",
-            )
-            .clicked()
-            {
+            let mix_tip = "Post-Mix Grey (Mixer) — samples white-balanced signal and adjusts Channel Mixer to neutralize grey after mixing (leaves WB & Exposure untouched)";
+            if icon_button(ui, mixer_id, Icon::Target, vec2(28.0, 28.0), mix_active, true, mix_tip).clicked() {
                 if mix_active {
                     app.ui.tool.clear();
                 } else if let Err(e) = app.run("tool.mixerPicker", json!({})) {
                     app.toast(ui.ctx(), e);
                 }
             }
+            ui.label(egui::RichText::new(crate::i18n::tr("Post-Mix Grey (Mixer)")).size(11.0).color(t.text_label))
+                .on_hover_text(crate::i18n::tr(mix_tip));
+        });
+        ui.horizontal_wrapped(|ui| {
             if text_button(ui, reset_id, "Reset WB & Mix", false)
                 .on_hover_text(crate::i18n::tr(
                     "Reset ONLY White Balance (to As Shot, clearing fine anchor), Channel Mixer, active IR mix, and Chrome E-6 finish/roll-off; preserves manual Contrast, Exposure, Vibrance, Saturation, Curves, Grain, and Look Presets",
@@ -696,6 +697,160 @@ fn mix_strength_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
     });
 }
 
+/// Portable `lcir:` XMP metadata editor, preview, conflict-safe save, and import (`IR-18`).
+fn ir_xmp_metadata_block(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, prefix: &str) {
+    let t = Tokens::get(ui.ctx());
+    let draft_key = egui::Id::unique(("irXmpFilterDraft", id));
+    let layer_key = egui::Id::unique(("irXmpLayerDraft", id));
+    let preview_key = egui::Id::unique(("irXmpPreviewJson", id));
+    let mut filter_text: String =
+        ui.data(|m| m.get_temp(draft_key)).unwrap_or_else(|| d.ir_meta.as_ref().map(|m| m.filter.clone()).unwrap_or_default());
+    let mut layers_text: String =
+        ui.data(|m| m.get_temp(layer_key)).unwrap_or_else(|| d.ir_meta.as_ref().map(|m| m.layer_order.join(", ")).unwrap_or_default());
+    let preview_val: Option<serde_json::Value> = ui.data(|m| m.get_temp(preview_key));
+
+    sub_title(ui, "IR Filter Metadata (XMP)");
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let fr = crate::text_field::TextField::singleline(&format!("{prefix}XmpFilter"), &mut filter_text)
+            .label(crate::i18n::tr("Filter"))
+            .hint(crate::i18n::tr("e.g. Hoya R72 / OG590"))
+            .show(ui);
+        if fr.committed() {
+            let layers: Vec<String> = layers_text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let _ = app.run("photo.setIrMeta", json!({"id": id.0, "filter": filter_text.trim(), "layerOrder": layers}));
+        }
+        let lr = crate::text_field::TextField::singleline(&format!("{prefix}XmpLayers"), &mut layers_text)
+            .label(crate::i18n::tr("Layers"))
+            .hint(crate::i18n::tr("Comma-separated order"))
+            .show(ui);
+        if lr.committed() {
+            let layers: Vec<String> = layers_text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let _ = app.run("photo.setIrMeta", json!({"id": id.0, "filter": filter_text.trim(), "layerOrder": layers}));
+        }
+        ui.data_mut(|m| {
+            m.insert_temp(draft_key, filter_text.clone());
+            m.insert_temp(layer_key, layers_text.clone());
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if text_button(ui, &format!("{prefix}XmpPreview"), "Preview XMP", false)
+                .on_hover_text(crate::i18n::tr("Read lcir: filter metadata from sidecar without overwriting anything"))
+                .clicked()
+            {
+                match app.run("photo.previewIrXmp", json!({"id": id.0})) {
+                    Ok(v) => {
+                        ui.data_mut(|m| m.insert_temp(preview_key, v));
+                    }
+                    Err(e) => app.toast_error(ui.ctx(), e),
+                }
+            }
+            if text_button(ui, &format!("{prefix}XmpSave"), "Save IR XMP", false)
+                .on_hover_text(crate::i18n::tr("Write only lcir: fields into sidecar (keeps dc:description and crs: untouched)"))
+                .clicked()
+            {
+                let layers: Vec<String> = layers_text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                if let Err(e) = app.run("photo.setIrMeta", json!({"id": id.0, "filter": filter_text.trim(), "layerOrder": layers})) {
+                    app.toast_error(ui.ctx(), e);
+                } else {
+                    match app.run("photo.writeIrXmp", json!({"id": id.0})) {
+                        Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Saved lcir: metadata to XMP sidecar")),
+                        Err(e) => app.toast_error(ui.ctx(), e),
+                    }
+                }
+            }
+        });
+        if let Some(pv) = preview_val {
+            let summary = if pv["canImport"].as_bool() == Some(true) {
+                let inc_f = pv["incoming"]["filter"].as_str().unwrap_or("—");
+                let n_conf = pv["conflicts"].as_array().map_or(0, Vec::len);
+                if n_conf > 0 {
+                    crate::i18n::tr_format!("Preview: filter '{f}' ({n} conflict(s))", f = inc_f, n = n_conf)
+                } else {
+                    crate::i18n::tr_format!("Preview: filter '{f}' (ready to import)", f = inc_f)
+                }
+            } else {
+                pv["refusalReason"].as_str().unwrap_or("No portable IR metadata in XMP").to_string()
+            };
+            let sr = ui.add(egui::Label::new(egui::RichText::new(summary).size(11.0).color(t.text_dim)).wrap());
+            register(ui, format!("notice:{prefix}XmpPreviewStatus"), sr.rect);
+            crate::widgets::announce_live(&sr);
+            if pv["canImport"].as_bool() == Some(true) {
+                ui.horizontal_wrapped(|ui| {
+                    if text_button(ui, &format!("{prefix}XmpImportApply"), "Import Previewed", false).clicked() {
+                        match app.run("photo.importIrXmp", json!({"id": id.0, "onConflict": "acceptIncoming"})) {
+                            Ok(_) => {
+                                ui.data_mut(|m| {
+                                    m.remove::<serde_json::Value>(preview_key);
+                                    m.remove::<String>(draft_key);
+                                    m.remove::<String>(layer_key);
+                                });
+                                app.toast(ui.ctx(), crate::i18n::tr("Imported lcir: metadata"));
+                            }
+                            Err(e) => app.toast_error(ui.ctx(), e),
+                        }
+                    }
+                    if text_button(ui, &format!("{prefix}XmpImportCancel"), "Cancel", false).clicked() {
+                        ui.data_mut(|m| m.remove::<serde_json::Value>(preview_key));
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// 3D `.cube` LUT export audit preview disclosing limitations before saving (`IR-23`).
+fn cube_export_audit_block(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, prefix: &str) {
+    let t = Tokens::get(ui.ctx());
+    let audit_key = egui::Id::unique(("irCubeAudit", id));
+    let audit: Option<serde_json::Value> = ui.data(|m| m.get_temp(audit_key));
+    sub_title(ui, "3D LUT (.cube) Export Audit");
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        if text_button(ui, &format!("{prefix}CubeAuditBtn"), "Audit .cube Equivalence", false)
+            .on_hover_text(crate::i18n::tr(
+                "Compare direct render against re-applying a 33^3 sRGB .cube LUT and list excluded local/spatial ops before saving",
+            ))
+            .clicked()
+        {
+            match app.run("export.irCubePreview", json!({"id": id.0, "size": 33})) {
+                Ok(v) => {
+                    ui.data_mut(|m| m.insert_temp(audit_key, v));
+                }
+                Err(e) => app.toast_error(ui.ctx(), e),
+            }
+        }
+        if let Some(rep) = audit {
+            let notice = rep["limitationNotice"].as_str().unwrap_or("Limitations available").to_string();
+            let ok = rep["withinTolerance"].as_bool() == Some(true);
+            let nr = ui.add(egui::Label::new(egui::RichText::new(notice).size(10.5).color(if ok { t.text_label } else { t.accent })).wrap());
+            register(ui, format!("notice:{prefix}CubeAudit"), nr.rect);
+            crate::widgets::announce_live(&nr);
+            if text_button(ui, &format!("{prefix}CubeSaveBtn"), "Export .cube…", false).clicked() {
+                let req = crate::pick::PickRequest::save(
+                    crate::i18n::tr("Export 3D LUT (.cube)"),
+                    crate::i18n::tr("CUBE 3D LUT"),
+                    &["cube"],
+                    "lightcraft-ir.cube",
+                );
+                match crate::pick::ask(app, "export.irCube", &json!({"id": id.0, "size": 33, "acknowledgeLimitations": true}), "path", req, |_| None)
+                {
+                    crate::pick::Picked::Now(paths) => {
+                        if let Some(p) = paths.first()
+                            && let Err(e) = app.run("export.irCube", json!({"id": id.0, "path": p, "size": 33, "acknowledgeLimitations": true}))
+                        {
+                            app.toast_error(ui.ctx(), e);
+                        }
+                    }
+                    crate::pick::Picked::Later => {}
+                    crate::pick::Picked::Unavailable => app.toast(ui.ctx(), crate::i18n::tr("No file save dialog available")),
+                    crate::pick::Picked::Failed(e) => app.toast_error(ui.ctx(), e),
+                }
+            }
+        }
+    });
+}
+
 fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     pure_mono_guard_banner(app, ui, id, d);
     raw_channel_clip_banner(app, ui, id, "irFc");
@@ -787,6 +942,8 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
             app.toast_error(ui.ctx(), e);
         }
     });
+    ir_xmp_metadata_block(app, ui, d, id, "irFc");
+    cube_export_audit_block(app, ui, id, "irFc");
     ui.add_space(8.0);
 }
 
@@ -836,6 +993,8 @@ fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings,
             app.toast_error(ui.ctx(), e);
         }
     });
+    ir_xmp_metadata_block(app, ui, d, id, "irMono");
+    cube_export_audit_block(app, ui, id, "irMono");
     ui.add_space(8.0);
 }
 

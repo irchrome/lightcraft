@@ -224,7 +224,9 @@ fn mixer_pick(app: &mut LightcraftApp, ui: &egui::Ui, n: Point) {
     match app.run_typed("develop.mixerNeutralPick", json!({"x": n.x, "y": n.y})) {
         Ok(r) => {
             let darker = r["darker"].as_f64().unwrap_or(0.0);
-            if darker >= 0.05 {
+            if let Some(w) = r.get("warning").and_then(serde_json::Value::as_str) {
+                app.toast(ui.ctx(), crate::i18n::tr(w));
+            } else if darker >= 0.05 {
                 app.toast(ui.ctx(), crate::i18n::tr_format!("Darker by {ev:.1} EV to fit the mix in range: raise Exposure if needed", ev = darker));
             }
         }

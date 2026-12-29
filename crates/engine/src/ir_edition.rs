@@ -172,6 +172,9 @@ pub fn check_command_allowed(edition: IrEdition, cmd: &str, params: &Value) -> R
         "develop.irMixParams" if !(edition.allows(IrWorkspace::IrFalseColor) || edition.allows(IrWorkspace::IrMono)) => {
             return Err(disabled(cmd, edition, "IR channel-mix strength and luminance controls"));
         }
+        "merge.irTrichrome" if !edition.allows(IrWorkspace::MonoDebayer) => {
+            return Err(disabled(cmd, edition, "MONO trichrome merge"));
+        }
         _ => {}
     }
     Ok(())

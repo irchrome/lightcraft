@@ -1103,6 +1103,119 @@ pub fn with_look(packet: String, look: Option<&Value>) -> String {
     if self_closing { format!("{head}{ns}>{element}\n  </rdf:Description>{tail}") } else { format!("{head}{ns}>{element}{tail}") }
 }
 
+/// Parsed portable LightCraft IR metadata from the `lcir:` XMP namespace (`IR-18`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LcirMetadata {
+    pub filter: Option<String>,
+    pub layer_order: Vec<String>,
+    pub recipe_id: Option<String>,
+    pub recipe_version: Option<String>,
+    pub edition: Option<String>,
+}
+
+impl LcirMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.filter.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.layer_order.is_empty()
+            && self.recipe_id.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.recipe_version.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.edition.as_deref().is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+/// Extract `lcir:` fields from a parsed XMP packet (`None` for legacy XMP without any `lcir:` fields).
+pub fn parse_lcir(data: &lightcraft_meta::XmpData) -> Option<LcirMetadata> {
+    let first = |k: &str| data.properties.get(k).and_then(|v| v.first()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let layer_order = data
+        .properties
+        .get("lcir:layerOrder")
+        .map(|items| items.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let out = LcirMetadata {
+        filter: first("lcir:filter"),
+        layer_order,
+        recipe_id: first("lcir:recipeId"),
+        recipe_version: first("lcir:recipeVersion"),
+        edition: first("lcir:edition"),
+    };
+    (!out.is_empty()).then_some(out)
+}
+
+/// Inject `lcir:` filter/layer-order/recipe/edition fields into an XMP packet without touching
+/// `dc:description`, `crs:*`, or unknown namespaces (`IR-18`).
+pub fn with_lcir(packet: String, meta: Option<&lightcraft_develop::IrFilterMeta>, edition: Option<&str>) -> String {
+    let Some(meta) = meta.filter(|m| !m.is_empty()) else { return packet };
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let mut elems = String::new();
+    if !meta.filter.trim().is_empty() {
+        elems.push_str(&format!("\n   <lcir:filter>{}</lcir:filter>", esc(meta.filter.trim())));
+    }
+    if !meta.layer_order.is_empty() {
+        elems.push_str("\n   <lcir:layerOrder><rdf:Seq>");
+        for layer in &meta.layer_order {
+            if !layer.trim().is_empty() {
+                elems.push_str(&format!("<rdf:li>{}</rdf:li>", esc(layer.trim())));
+            }
+        }
+        elems.push_str("</rdf:Seq></lcir:layerOrder>");
+    }
+    if let Some(id) = meta.recipe_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        elems.push_str(&format!("\n   <lcir:recipeId>{}</lcir:recipeId>", esc(id)));
+    }
+    if let Some(ver) = meta.recipe_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        elems.push_str(&format!("\n   <lcir:recipeVersion>{}</lcir:recipeVersion>", esc(ver)));
+    }
+    if let Some(ed) = edition.map(str::trim).filter(|s| !s.is_empty()) {
+        elems.push_str(&format!("\n   <lcir:edition>{}</lcir:edition>", esc(ed)));
+    }
+    if elems.is_empty() {
+        return packet;
+    }
+    let Some(start) = packet.find("<rdf:Description") else { return packet };
+    let Some(close) = packet.get(start..).and_then(|t| t.find('>')).map(|i| start + i) else { return packet };
+    let self_closing = packet.get(..close).is_some_and(|h| h.ends_with('/'));
+    let head_end = if self_closing { close - 1 } else { close };
+    let (Some(head), Some(tail)) = (packet.get(..head_end), packet.get(close + 1..)) else { return packet };
+    let ns = if head.get(start..).is_some_and(|t| t.contains("xmlns:lcir=")) {
+        String::new()
+    } else {
+        format!("\n    xmlns:lcir=\"{}\"", lightcraft_meta::LCIR_NS)
+    };
+    if self_closing { format!("{head}{ns}>{elems}\n  </rdf:Description>{tail}") } else { format!("{head}{ns}>{elems}{tail}") }
+}
+
+/// Build a minimal XMP packet carrying ONLY `lcir:*` properties (for non-destructive merge that
+/// leaves `dc:description`, `xmp:Rating`, `lc:settings`, `crs:*`, and unknown fields untouched).
+pub fn lcir_only_packet(meta: &lightcraft_develop::IrFilterMeta, edition: &str) -> String {
+    let base = lightcraft_meta::write_xmp(&lightcraft_meta::Metadata::default(), None);
+    with_lcir(base, Some(meta), Some(edition))
+}
+
+/// Merge ONLY `lcir:*` into `path` (creating the sidecar if absent), preserving every other
+/// property byte for byte. Returns `(merged_existing, conflict_backup)`.
+pub fn save_lcir_only(path: &Path, meta: &lightcraft_develop::IrFilterMeta, edition: &str) -> std::io::Result<bool> {
+    let fresh = lcir_only_packet(meta, edition);
+    let existing = match crate::read_file::read_regular(path, SIDECAR_READ_MAX) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let (content, merged) = match existing {
+        None => (fresh, false),
+        Some(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => (fresh, false),
+        Some(bytes) => {
+            let old = std::str::from_utf8(&bytes).map_err(|_| std::io::Error::other("existing sidecar is not UTF-8; left unchanged"))?;
+            let rules = lightcraft_meta::MergeRules { owned: &["lcir:*"], owned_if_present: &[] };
+            let merged_text = lightcraft_meta::merge_xmp(old, &fresh, rules)
+                .map_err(|e| std::io::Error::other(format!("existing sidecar could not be merged ({e}); left unchanged")))?;
+            (merged_text, true)
+        }
+    };
+    write_atomic(path, content.as_bytes())?;
+    Ok(merged)
+}
+
 /// The properties LightCraft writes and owns in a sidecar: replaced on every save (removed when
 /// LightCraft has no value, so clearing a field clears it in the file too). All of them are read
 /// back on import and by Read Metadata from File.
@@ -1130,7 +1243,7 @@ pub const OWNED: &[&str] = &[
 /// Properties replaced only when LightCraft has a value (capture time; GPS, which a sidecar
 /// without one leaves as the file has it): otherwise the sidecar's own value stays. Anything else LightCraft
 /// writes (`xmp:CreatorTool`) goes only into new sidecars.
-pub const OWNED_IF_STATED: &[&str] = &["exif:DateTimeOriginal", "photoshop:DateCreated", "exif:GPSLatitude", "exif:GPSLongitude"];
+pub const OWNED_IF_STATED: &[&str] = &["exif:DateTimeOriginal", "photoshop:DateCreated", "exif:GPSLatitude", "exif:GPSLongitude", "lcir:*"];
 
 /// The other app's properties that stand beside LightCraft's develop settings, added to [`OWNED`] whenever the
 /// packet written carries those settings (`lc:settings`, itself owned and replaced on every save): the profile
@@ -1892,9 +2005,10 @@ impl Session {
     }
 
     /// The sidecar packet of photo `p`, with its profile's reference ([`with_look`]) when it uses a profile read
-    /// from an XMP file.
+    /// from an XMP file and optional portable `lcir:` metadata (`IR-18`).
     pub fn sidecar_packet_of(&self, p: &Photo) -> String {
-        with_look(sidecar_packet(p, &self.catalog), crate::profile_refs::sidecar_look(&p.develop, &self.lut_profiles).as_ref())
+        let base = with_look(sidecar_packet(p, &self.catalog), crate::profile_refs::sidecar_look(&p.develop, &self.lut_profiles).as_ref());
+        with_lcir(base, p.develop.ir_meta.as_ref(), Some(crate::ir_edition::IrEdition::current().slug()))
     }
 
     /// The op that applies a photo's sidecar (or embedded XMP) to the catalog, if there is one.

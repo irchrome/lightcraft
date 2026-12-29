@@ -26,11 +26,13 @@ pub mod ransac;
 pub mod refine;
 pub mod response;
 pub mod synth;
+pub mod trichrome;
 
 pub use frame::{Frame, FrameColor, RawColour, load_frame, load_frame_with};
 pub use hdr::{Deghost, HdrOptions, HdrResult, merge_hdr, merge_hdr_brackets};
 pub use output::{DngSamples, write_linear_dng};
 pub use pano::{PanoOptions, PanoResult, Projection, stitch, stitch_with};
+pub use trichrome::{OverlapRect, TrichromeChannelAlignment, TrichromeOptions, TrichromeResult, merge_trichrome};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MergeError {
