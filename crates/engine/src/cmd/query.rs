@@ -519,6 +519,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(o) = v.as_object_mut() {
                         o.insert("process".into(), json!(d.process));
                         o.insert("infrared".into(), json!(d.infrared));
+                        if d.process > lightcraft_develop::ProcessVersion::LATEST {
+                            o.insert("futureProcess".into(), json!(true));
+                        }
                     }
                     mark_missing_profile(s, v.pointer_mut("/profile"));
                     v

@@ -677,47 +677,54 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.add_space(gap.section);
     });
     // A mixer Lightroom hasn't got, mainly for infrared: swap red and blue, or pull down a channel
-    // white balance can't reach (issue #2158).
-    section(app, ui, &d, "channelMixer", "Channel Mixer", |app, ui, d| {
-        // the infrared workflow in two clicks: pick foliage to neutralize, then swap red and blue;
-        // the row wraps, so a longer translation (Finnish) or a narrow panel drops the button to
-        // its own line instead of past the panel's edge
-        egui::Frame::NONE.inner_margin(panel_row(ui)).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let active = app.ui.tool == "mixerPicker";
-                if crate::widgets::icon_button(
-                    ui,
-                    "mixerPicker",
-                    Icon::Picker,
-                    vec2(28.0, 28.0),
-                    active,
-                    true,
-                    "Click a spot that should be neutral (for infrared: foliage)",
-                )
-                .clicked()
-                {
-                    if active {
-                        app.ui.tool.clear();
-                    } else if let Err(e) = app.run("tool.mixerPicker", json!({})) {
+    // white balance can't reach (issue #2158). In MONO edition it stays hidden unless non-identity.
+    let ir_edition = lightcraft_engine::ir_edition::IrEdition::current();
+    let show_channel_mixer = ir_edition != lightcraft_engine::ir_edition::IrEdition::Mono || !d.channel_mixer.is_identity();
+    if show_channel_mixer {
+        section(app, ui, &d, "channelMixer", "Channel Mixer", |app, ui, d| {
+            // the infrared workflow in two clicks: pick foliage to neutralize, then swap red and blue;
+            // the row wraps, so a longer translation (Finnish) or a narrow panel drops the button to
+            // its own line instead of past the panel's edge
+            egui::Frame::NONE.inner_margin(panel_row(ui)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let active = app.ui.tool == "mixerPicker";
+                    if crate::widgets::icon_button(
+                        ui,
+                        "mixerPicker",
+                        Icon::Picker,
+                        vec2(28.0, 28.0),
+                        active,
+                        true,
+                        "Click a spot that should be neutral (for infrared: foliage)",
+                    )
+                    .clicked()
+                    {
+                        if active {
+                            app.ui.tool.clear();
+                        } else if let Err(e) = app.run("tool.mixerPicker", json!({})) {
+                            app.toast(ui.ctx(), e);
+                        }
+                    }
+                    if ir_edition.allows(lightcraft_engine::ir_edition::IrWorkspace::IrFalseColor)
+                        && crate::widgets::text_button(ui, "mixerSwapRB", "Swap Red and Blue", false).clicked()
+                        && let Err(e) = app.run("develop.mixerSwapRB", json!({}))
+                    {
                         app.toast(ui.ctx(), e);
                     }
-                }
-                if crate::widgets::text_button(ui, "mixerSwapRB", "Swap Red and Blue", false).clicked()
-                    && let Err(e) = app.run("develop.mixerSwapRB", json!({}))
-                {
-                    app.toast(ui.ctx(), e);
+                });
+                if ir_edition.allows(lightcraft_engine::ir_edition::IrWorkspace::IrFalseColor) {
+                    super::ir_mix::buttons(app, ui);
                 }
             });
-            super::ir_mix::buttons(app, ui);
-        });
-        for (title, k) in [("Red Output", "red"), ("Green Output", "green"), ("Blue Output", "blue")] {
-            sub_title(ui, title);
-            for (name, src) in [("Red", "red"), ("Green", "green"), ("Blue", "blue")] {
-                control_override(app, ui, d, &format!("channelMixer.{k}.{src}"), true, Some(name));
+            for (title, k) in [("Red Output", "red"), ("Green Output", "green"), ("Blue Output", "blue")] {
+                sub_title(ui, title);
+                for (name, src) in [("Red", "red"), ("Green", "green"), ("Blue", "blue")] {
+                    control_override(app, ui, d, &format!("channelMixer.{k}.{src}"), true, Some(name));
+                }
             }
-        }
-        ui.add_space(gap.section);
-    });
+            ui.add_space(gap.section);
+        });
+    }
     // Lightroom Classic's Calibration panel (the cloud app hides it): last, like there.
     section(app, ui, &d, "calibration", "Calibration", |app, ui, d| {
         sub_title(ui, crate::i18n::tr("Shadows"));

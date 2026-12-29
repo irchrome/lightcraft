@@ -167,12 +167,20 @@ impl Navigation {
 }
 
 pub(crate) fn follow_photo(app: &mut crate::LightcraftApp, id: PhotoId) -> bool {
+    let edition = lightcraft_engine::ir_edition::IrEdition::current();
     let matched = app
         .session
         .catalog
         .photo(id)
         .filter(|_| app.ui.settings.ir_keyword_sections)
         .map_or(Match::None, |photo| app.ui.settings.ir_keyword_rules.lookup(&photo.meta.keywords));
+    let matched = match matched {
+        Match::Section(section) => {
+            let allowed = lightcraft_engine::ir_edition::IrWorkspace::from_section_id(section.edit_id()).is_none_or(|ws| edition.allows(ws));
+            if allowed { Match::Section(section) } else { Match::None }
+        }
+        other => other,
+    };
     app.ui.ir_keyword_navigation.update(app.session.library_generation(), id, matched)
 }
 

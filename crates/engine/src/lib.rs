@@ -55,6 +55,7 @@ pub mod fonts;
 pub mod guard;
 pub mod import;
 mod import_move;
+pub mod ir_edition;
 mod ir_lightroom_meta;
 pub mod ir_profiles;
 pub use lightcraft_raw::HAS_NIKON_HE;
@@ -2659,6 +2660,19 @@ impl Session {
             // photo whose mixer was different would keep its others, a matrix neither photo had.
             if o.contains_key("channel_mixer") {
                 o.insert("channel_mixer".into(), new_json["channel_mixer"].clone());
+            }
+            // Fork (IR-06/IR-08): `ir_mix`, `ir_style`, and `wb.ir_anchor` are atomic whole records so
+            // Auto Sync never leaves stale foliage flags, provenance, or anchors behind.
+            if o.contains_key("channel_mixer") || o.contains_key("ir_mix") {
+                o.insert("ir_mix".into(), new_json["ir_mix"].clone());
+            }
+            if o.contains_key("ir_style") {
+                o.insert("ir_style".into(), new_json["ir_style"].clone());
+            }
+            if let Some(wb) = o.get_mut("wb").and_then(Value::as_object_mut)
+                && wb.contains_key("ir_anchor")
+            {
+                wb.insert("ir_anchor".into(), new_json["wb"]["ir_anchor"].clone());
             }
             // The crop rectangle is defined in the frame rotated by the straighten angle, so the two go
             // over together: a rectangle alone would land in the wrong place on a photo whose angle

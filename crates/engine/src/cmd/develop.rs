@@ -604,16 +604,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     refit_crop_angle(angle, before, d, dims);
                 };
                 if let Some(ids) = super::photo_ids(p, "develop.set")? {
-                    let ops = ids
-                        .iter()
-                        .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                        .filter_map(|(id, d)| {
-                            let mut d = (*d).clone();
-                            let info = s.source_info(id);
-                            apply(&mut d, &info, crop_dims(s, id));
-                            s.develop_op(id, d, &label)
-                        })
-                        .collect();
+                    let edition = crate::ir_edition::IrEdition::current();
+                    let mut ops = Vec::new();
+                    for id in ids {
+                        let Some(before) = s.develop_of(id) else { continue };
+                        let mut d = (*before).clone();
+                        let info = s.source_info(id);
+                        apply(&mut d, &info, crop_dims(s, id));
+                        crate::ir_edition::check_settings_transition(edition, &before, &d, "develop.set")?;
+                        if let Some(op) = s.develop_op(id, d, &label) {
+                            ops.push(op);
+                        }
+                    }
                     s.commit(&label, Op::Batch { ops })?;
                     return ok();
                 }
@@ -621,9 +623,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let info = s.source_info(id);
                 let dims = crop_dims(s, id);
                 let names_wb = vals.iter().any(|(k, _)| k.starts_with("wb."));
+                let edition = crate::ir_edition::IrEdition::current();
                 edit_naming_wb(s, "develop.set", &label, names_wb, |d| {
+                    let before = d.clone();
                     apply(d, &info, dims);
-                    Ok(())
+                    crate::ir_edition::check_settings_transition(edition, &before, d, "develop.set")
                 })
             }
         ),
@@ -633,7 +637,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let delta = f64_req(p, "delta", "develop.adjust")?;
             let id = active(s, "develop.adjust")?;
             let (info, dims) = (s.source_info(id), crop_dims(s, id));
+            let edition = crate::ir_edition::IrEdition::current();
             edit_naming_wb(s, "develop.adjust", spec.label, c.starts_with("wb."), |d| {
+                let before_settings = d.clone();
                 let before = d.crop.geometry;
                 if c == "wb.temp" || c == "wb.tint" {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
@@ -643,6 +649,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     d.wb.ir_temp = 0.0;
                     d.wb.ir_tint = 0.0;
+                    d.wb.ir_anchor = None;
                     d.wb.mode = WbMode::Custom;
                 } else if c == "wb.irTemp" || c == "wb.irTint" {
                     lightcraft_pipeline::local::normalize_wb(d, &info);
@@ -653,7 +660,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let v = controls::get(d, &c).unwrap_or(spec.default);
                 controls::set(d, &c, v + delta);
                 refit_crop_angle(c == CROP_ANGLE, before, d, dims);
-                Ok(())
+                crate::ir_edition::check_settings_transition(edition, &before_settings, d, "develop.adjust")
             })
         }),
         cmd!("develop.merge", "Apply Settings JSON", [], None, "{settings: partial DevelopSettings JSON, label?}", has_active, |s, p| {
@@ -668,6 +675,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let info = s.source_info(id);
             let before = s.develop_of(id).unwrap_or_default();
             let mut d = merge_settings_for_photo(&before, &partial, &info).map_err(|e| bad("develop.merge", e.to_string()))?;
+            crate::ir_edition::check_settings_transition(crate::ir_edition::IrEdition::current(), &before, &d, "develop.merge")?;
             if partial.get("infrared").is_some() && d.infrared {
                 check_infrared(s, id, &d.profile.id, "develop.merge")?;
             }
@@ -759,7 +767,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Section",
             [],
             None,
-            "{section: profile|debayer|monoFilm|light|curve|color|mixer|grading|effects|vignette|grain|detail|optics|geometry, interaction?: number}",
+            "{section: profile|debayer|monoFilm|channelMixer|light|curve|color|mixer|grading|effects|vignette|grain|detail|optics|geometry, interaction?: number}",
             has_active,
             |s, p| {
                 let sec = section_param(p, "develop.resetSection")?;
@@ -775,13 +783,21 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("develop.resetControl", "Reset Control", [], None, "{control, interaction?: number}", has_active, |s, p| {
             let c = str_param(p, "control").ok_or_else(|| bad("develop.resetControl", "missing control"))?.to_string();
             let spec = controls::find(&c).ok_or_else(|| bad("develop.resetControl", "unknown control"))?;
-            let dims = crop_dims(s, active(s, "develop.resetControl")?);
+            let id = active(s, "develop.resetControl")?;
+            let dims = crop_dims(s, id);
+            let info = s.source_info(id);
             // (a white balance control reset on a photo on Auto sets its number and keeps the mode: the numbers are stored as
             // they are, not worked out on the photo again)
             let wb = c.starts_with("wb.");
             edit_if_changed(s, "develop.resetControl", spec.label, wb, wb, |d| {
                 let before = d.crop.geometry;
                 controls::set(d, &c, spec.default);
+                if wb && d.wb.ir_temp.abs() <= 1e-6 && d.wb.ir_tint.abs() <= 1e-6 {
+                    d.wb.ir_anchor = None;
+                    if d.wb.mode == WbMode::Custom && (d.wb.temp - info.as_shot_temp).abs() <= 0.5 && (d.wb.tint - info.as_shot_tint).abs() <= 0.5 {
+                        d.wb.mode = WbMode::AsShot;
+                    }
+                }
                 refit_crop_angle(c == CROP_ANGLE, before, d, dims);
                 Ok(())
             })
@@ -1074,6 +1090,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if mode != WbMode::Custom {
                         d.wb.ir_temp = 0.0;
                         d.wb.ir_tint = 0.0;
+                        d.wb.ir_anchor = None;
                     }
                     Ok(())
                 })?;
@@ -1118,9 +1135,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.tint = info.as_shot_tint;
                         d.wb.ir_temp = ir_temp;
                         d.wb.ir_tint = ir_tint;
+                        d.wb.ir_anchor = Some([ir_temp, ir_tint]);
                         Ok(())
                     })?;
-                    Ok(json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint}))
+                    Ok(
+                        json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint, "ir_anchor": [ir_temp, ir_tint]}),
+                    )
                 } else {
                     let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample);
                     let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
@@ -1131,6 +1151,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.tint = tint;
                         d.wb.ir_temp = 0.0;
                         d.wb.ir_tint = 0.0;
+                        d.wb.ir_anchor = None;
                         Ok(())
                     })?;
                     Ok(json!({"temp": t, "tint": tint}))
@@ -1190,7 +1211,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     None
                 };
-                if let (Some(spec), Some(state)) = (lightcraft_pipeline::ir_swap::active_hub_ir_mix(&d), d.ir_mix.clone()) {
+                if let (Some(spec), Some(state)) = (
+                    lightcraft_pipeline::ir_swap::active_hub_ir_mix(&d).or_else(|| lightcraft_pipeline::ir_chrome::active_extra_chrome_spec(&d)),
+                    d.ir_mix.clone(),
+                ) {
                     let (new_base, base_scaled) = lightcraft_pipeline::colorops::mixer_neutral(&state.base, c.map(f64::from), calib)
                         .map_err(|e| bad("develop.mixerNeutralPick", e))?;
                     let (mixer, spec_darker) =
@@ -1224,6 +1248,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.set_section_enabled("channelMixer", true);
                     }
                     d.channel_mixer = mixer;
+                    d.ir_mix = None;
                     Ok(())
                 })?;
                 Ok(json!({
@@ -1241,6 +1266,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "{} (no parameters) → {mixer: the new mixer as {red, green, blue} rows of {red, green, blue} percentages} — swaps the mixer's red and blue output rows (the infrared swap; twice is the identity); with the section's eye off it switches the section on in the same step",
             has_active,
             |s, _| {
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), "develop.mixerSwapRB", &json!({}))?;
                 edit(s, "develop.mixerSwapRB", "Swap Red and Blue", |d| {
                     // like the pick: a swap the render ignores (the section's eye off) would look
                     // like a dead button, so the same undo step switches the section on
@@ -1333,6 +1359,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.wb.mode = WbMode::AsShot;
                             d.wb.ir_temp = 0.0;
                             d.wb.ir_tint = 0.0;
+                            d.wb.ir_anchor = None;
                         }
                     }
                     Ok(())
@@ -2020,6 +2047,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     // (`Session::preset_composed`, issues #2159 and #2910); the commit works an Auto white balance the preset brings out on the photo's own pixels ([`Session::refresh_auto_wb_in`])
                     // (a profile made for another camera than this photo's stays off it, counted for the report)
                     let Some((mut next, kept_own, fallbacks)) = s.preset_composed_reporting(id, &preset, amount) else { continue };
+                    crate::ir_edition::check_settings_transition(crate::ir_edition::IrEdition::current(), &before, &next, "preset.apply")?;
                     kept += usize::from(fallbacks.merge_failed);
                     masks_skipped += fallbacks.masks_skipped;
                     // (a preset that names only the balance choice measures the scan again)

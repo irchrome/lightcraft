@@ -9,7 +9,7 @@ use lightcraft_engine::pipeline::ir_chrome::{IrChromeBase, IrChromeFinish, activ
 use lightcraft_engine::pipeline::ir_superblue::{SuperBlueBase, SuperBlueFoliage, active_superblue_look};
 use lightcraft_engine::pipeline::ir_swap::catalog::{HUB_IR_MIXES, HubIrMixSpec};
 use lightcraft_engine::pipeline::ir_swap::{active_hub_ir_mix, active_ir_mix};
-use lightcraft_engine::pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+use lightcraft_engine::pipeline::local::{active_channel_permutation, ir_wb_to_display};
 use lightcraft_ir_controller::{FcFamily, MaskExtraKind, MaskKnob, RingStyle, ToggleAction, ring_for_control};
 use lightcraft_ui_egui::LightcraftApp;
 use serde_json::json;
@@ -47,32 +47,44 @@ pub fn uses_ir_wb(app: &LightcraftApp) -> bool {
     app.session.source_info(id).raw && !is_dcp_id(&dev.profile.id)
 }
 
-/// Adjust Smart WB Temperature (`is_temp = true`) or Tint (`is_temp = false`), using
-/// perceptual permutation projection for DCP-free IR RAWs so clockwise always shifts warmer / magenta.
-pub fn adjust_smart_wb(app: &mut LightcraftApp, ctx: &egui::Context, is_temp: bool, ticks: i8, fine: bool) -> bool {
+/// Adjust Smart WB Temperature (`is_temp = true`) or Tint (`is_temp = false`), routing DCP-free
+/// IR RAWs through `develop.irWbTrim` so mouse, keyboard, and MIDI share one log-gain fine scale.
+pub fn adjust_smart_wb(
+    app: &mut LightcraftApp,
+    ctx: &egui::Context,
+    mode: lightcraft_ir_controller::ProcessingMode,
+    is_temp: bool,
+    ticks: i8,
+    fine: bool,
+) -> bool {
     let Some(id) = app.session.active() else { return false };
-    let Some(dev) = app.session.develop_of(id) else { return false };
 
     let mag = f64::from(ticks.unsigned_abs());
     let accel = if fine || mag <= 1.0 { mag } else { mag * (1.0 + 0.35 * (mag - 1.0)) };
     let sign = if ticks < 0 { -1.0 } else { 1.0 };
 
     if uses_ir_wb(app) {
-        let step = if fine { 0.5 } else { 2.0 };
+        let step = if fine {
+            0.1
+        } else {
+            match mode {
+                lightcraft_ir_controller::ProcessingMode::IrChrome => 0.5,
+                lightcraft_ir_controller::ProcessingMode::IrSuperBlue => 1.0,
+                _ => 2.0,
+            }
+        };
         let delta = sign * step * accel;
-        let perm = active_channel_permutation(&dev);
-        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
-        let (next_t, next_ti) =
-            if is_temp { ((disp_t + delta).clamp(-200.0, 200.0), disp_ti) } else { (disp_t, (disp_ti + delta).clamp(-200.0, 200.0)) };
-        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
-        let ok = app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})).is_ok();
-        if ok {
-            let label = if is_temp { "IR Temp" } else { "IR Tint" };
-            let shown = if is_temp { next_t } else { next_ti };
-            let suffix = if fine { " [Fine]" } else { "" };
-            app.toast_for(ctx, format!("{label}: {shown:+.1}{suffix}"), 0.9);
+        let params = if is_temp { json!({"deltaTemp": delta}) } else { json!({"deltaTint": delta}) };
+        match app.run("develop.irWbTrim", params) {
+            Ok(out) => {
+                let label = if is_temp { "IR Temp" } else { "IR Tint" };
+                let off = out[if is_temp { "tempOffset" } else { "tintOffset" }].as_f64().unwrap_or(0.0);
+                let suffix = if fine { " [Fine]" } else { "" };
+                app.toast_for(ctx, format!("{label}: {off:+.1}{suffix}"), 0.9);
+                true
+            }
+            Err(_) => false,
         }
-        ok
     } else {
         let control = if is_temp { "wb.temp" } else { "wb.tint" };
         let base = match (is_temp, fine) {
@@ -95,24 +107,31 @@ pub fn adjust_smart_wb(app: &mut LightcraftApp, ctx: &egui::Context, is_temp: bo
     }
 }
 
-/// Reset Smart WB Temperature or Tint back to neutral / As Shot.
+/// Reset Smart WB Temperature or Tint: clears a non-zero fine offset on that axis first, or resets
+/// the WB base back to As Shot when the fine offset is already zero (`IR-08`).
 pub fn reset_smart_wb(app: &mut LightcraftApp, ctx: &egui::Context, is_temp: bool) {
     let Some(id) = app.session.active() else { return };
     let Some(dev) = app.session.develop_of(id) else { return };
     if uses_ir_wb(app) {
         let perm = active_channel_permutation(&dev);
-        let (disp_t, disp_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
-        let (next_t, next_ti) = if is_temp { (0.0, disp_ti) } else { (disp_t, 0.0) };
-        let (ir_t, ir_ti) = ir_wb_from_display(next_t, next_ti, perm);
-        if app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}})).is_ok() {
-            app.toast_for(ctx, if is_temp { "Reset IR Temp: 0.0" } else { "Reset IR Tint: 0.0" }, 1.0);
+        let anchor = dev.wb.ir_anchor.unwrap_or([dev.wb.ir_temp, dev.wb.ir_tint]);
+        let (anc_t, anc_ti) = ir_wb_to_display(anchor[0], anchor[1], perm);
+        let (cur_t, cur_ti) = ir_wb_to_display(dev.wb.ir_temp, dev.wb.ir_tint, perm);
+        let off = if is_temp {
+            lightcraft_engine::develop::ir_wb::fine_offset_from_slider(anc_t, cur_t, lightcraft_engine::develop::ir_wb::IrWbAxis::Temp)
+        } else {
+            lightcraft_engine::develop::ir_wb::fine_offset_from_slider(anc_ti, cur_ti, lightcraft_engine::develop::ir_wb::IrWbAxis::Tint)
+        };
+        if off.abs() > 0.01 {
+            let params = if is_temp { json!({"tempOffset": 0.0}) } else { json!({"tintOffset": 0.0}) };
+            if app.run("develop.irWbTrim", params).is_ok() {
+                app.toast_for(ctx, "Clear Fine Offset", 1.0);
+            }
+        } else if app.run("develop.irWbResetBase", json!({})).is_ok() {
+            app.toast_for(ctx, "Reset WB Base (As Shot)", 1.0);
         }
-    } else {
-        let info = app.session.source_info(id);
-        let (control, val) = if is_temp { ("wb.temp", info.as_shot_temp) } else { ("wb.tint", info.as_shot_tint) };
-        if app.run("develop.set", json!({"control": control, "value": val})).is_ok() {
-            app.toast_for(ctx, if is_temp { "Reset WB Temp" } else { "Reset WB Tint" }, 1.0);
-        }
+    } else if app.run("develop.irWbResetBase", json!({})).is_ok() {
+        app.toast_for(ctx, "Reset WB Base (As Shot)", 1.0);
     }
 }
 

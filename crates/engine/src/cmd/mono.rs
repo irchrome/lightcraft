@@ -77,6 +77,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "debayer.set";
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), C, p)?;
                 edit(s, C, "Debayer", |d| {
                     if let Some(m) = str_param(p, "mode") {
                         d.debayer.mode = DebayerMode::parse(m).ok_or_else(|| bad(C, format!("unknown debayer mode `{m}`")))?;
@@ -120,6 +121,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "debayer.setCameraDefault";
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), C, p)?;
                 let id = active(s, C)?;
                 let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "photo missing"))?;
                 let camera = photo.meta.camera.trim().to_string();
@@ -150,6 +152,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, _| {
                 const C: &str = "debayer.clearCameraDefault";
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), C, &json!({}))?;
                 let id = active(s, C)?;
                 let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "photo missing"))?;
                 let camera = photo.meta.camera.clone();
@@ -198,6 +201,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "mono.setFilm";
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), C, p)?;
                 edit(s, C, "Mono Film", |d| {
                     if !d.section_enabled("monoFilm") {
                         d.set_section_enabled("monoFilm", true);
@@ -239,6 +243,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "mono.applyLook";
+                crate::ir_edition::check_command_allowed(crate::ir_edition::IrEdition::current(), C, p)?;
                 let look_id = str_param(p, "id").ok_or_else(|| bad(C, "missing `id`"))?;
                 let spec = crate::mono_presets::find(look_id).ok_or_else(|| bad(C, format!("unknown mono look `{look_id}`")))?;
                 let amount = p.get("amount").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(100.0).clamp(0.0, 200.0) / 100.0;
@@ -249,7 +254,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.set_section_enabled("monoFilm", true);
                 }
                 // Preserve existing debayer, channel_mixer, ir_mix, wb, profile; blend only the look keys.
-                let next = lightcraft_develop::apply_partial(&d, &preset.settings, amount);
+                let mut next = lightcraft_develop::apply_partial(&d, &preset.settings, amount);
+                next.ir_style = Some(lightcraft_develop::IrStyleState {
+                    kind: lightcraft_develop::IrStyleKind::MonoLook,
+                    id: spec.id.to_string(),
+                    amount: (amount * 100.0).round(),
+                });
                 s.set_develop(id, next, spec.name)?;
                 Ok(json!({ "id": spec.id, "name": spec.name }))
             }

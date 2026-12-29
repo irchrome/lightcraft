@@ -1996,13 +1996,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 "disk": disk,
             });
             let Some(lib) = &s.library else {
-                return Ok(json!({"persistent": false, "photos": photos, "albums": albums, "cache": cache}));
+                return Ok(json!({"persistent": false, "photos": photos, "albums": albums, "cache": cache, "irBuild": crate::cmd::ir::ir_build_info()}));
             };
             let j = lib.journal();
             Ok(json!({
                 "persistent": true,
                 "path": lib.dir.display().to_string(),
                 "libraryProfile": crate::library::profile::current().map(|edition| json!({"edition": edition})),
+                "irBuild": crate::cmd::ir::ir_build_info(),
                 "photos": photos,
                 "albums": albums,
                 "seq": j.seq(),

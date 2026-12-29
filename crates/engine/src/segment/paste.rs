@@ -55,6 +55,12 @@ impl Session {
             self.check_paste_queue(ids, copied_ai)?;
         }
         let paste = crate::cmd::paste_items(self, ids, source, &partial);
+        let edition = crate::ir_edition::IrEdition::current();
+        for (id, d) in &paste.settings {
+            if let Some(before) = self.develop_of(*id) {
+                crate::ir_edition::check_settings_transition(edition, &before, d, "develop.paste")?;
+            }
+        }
         let keep = crate::LensBlurKeep::of_partial(&partial);
         // Settings that did not include Masking must not recompute or discard existing masks.
         if copied_ai == 0 || paste.settings.is_empty() {

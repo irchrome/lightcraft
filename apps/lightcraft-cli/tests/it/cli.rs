@@ -1547,3 +1547,43 @@ fn denoise_serve_runs_tiles_for_another_computer() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&models);
 }
+
+#[test]
+fn edition_cli_enforces_allowed_commands_and_reports_ir_build_fingerprint() {
+    let dir_chr = tmp("edition-cli-irchrome");
+    let _ = std::fs::remove_dir_all(&dir_chr);
+    let script_chr = [
+        json!({"command": "app.irVersion"}).to_string(),
+        json!({"command": "library.info"}).to_string(),
+        json!({"command": "develop.set", "params": {"control": "light.contrast", "value": 31.0}}).to_string(),
+        json!({"command": "develop.set", "params": {"control": "color.vibrance", "value": 15.0}}).to_string(),
+        json!({"command": "develop.irChromeLook", "params": {"base": "own-aerochrome-e6-standard"}}).to_string(),
+        json!({"command": "develop.irReset"}).to_string(),
+        json!({"command": "develop.get"}).to_string(),
+        json!({"command": "develop.superBlueLook", "params": {"base": "sb-snow-cobalt"}}).to_string(),
+    ]
+    .join("\n");
+    let script_path = dir_chr.join("script.jsonl");
+    std::fs::create_dir_all(&dir_chr).unwrap();
+    std::fs::write(&script_path, script_chr).unwrap();
+    let o = Command::new(binary())
+        .env("LIGHTCRAFT_IR_FLAVOR", "irchrome")
+        .args(["run", "--demo", "--library"])
+        .arg(dir_chr.join("lib"))
+        .args(["--script"])
+        .arg(&script_path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    assert!(lines.len() >= 8, "stdout={stdout}\nstderr={}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lines[0]["result"]["edition"], "irchrome");
+    assert_eq!(lines[0]["result"], lines[1]["result"]["irBuild"]);
+    assert_eq!(lines[5]["ok"], true);
+    assert_eq!(lines[6]["result"]["light"]["contrast"], 31.0, "irReset must preserve manual contrast");
+    assert_eq!(lines[6]["result"]["color"]["vibrance"], 15.0, "irReset must preserve vibrance");
+    assert_eq!(lines[7]["ok"], false, "SuperBlue must be refused in irchrome edition");
+    let err_msg = lines[7]["error"].as_str().unwrap_or("");
+    assert!(err_msg.contains("irchrome"), "expected edition refusal: {err_msg}");
+    let _ = std::fs::remove_dir_all(&dir_chr);
+}

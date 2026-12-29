@@ -1,18 +1,129 @@
 //! Fork (irchrome/lightcraft, infrared) commands. Kept out of upstream's command files so that a
 //! sync touches two lines of `cmd.rs` and nothing else.
 
+use lightcraft_develop::ir_wb::{IR_WB_MAX, IrWbAxis, IrWbScalePreset, apply_fine_offset_to_slider, available_fine_range, fine_offset_from_slider};
+use lightcraft_develop::{DevelopSettings, Grain, IrStyleKind, Light, MonoFilm, Treatment, Vignette, WbMode, WhiteBalance};
 use lightcraft_pipeline::ir_chrome::{
-    IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount, apply_chrome_look,
-    apply_chrome_style, clear_chrome_finish, clear_chrome_style, compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
+    IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount,
+    active_or_recorded_chrome_style, apply_chrome_look, apply_chrome_style, clear_chrome_finish, clear_chrome_style,
+    compute_chrome_neutral_wb_with_image, find_extra_chrome_spec,
 };
 use lightcraft_pipeline::ir_superblue::{
     SuperBlueBase, SuperBlueFoliage, active_superblue_base, active_superblue_look, apply_superblue_look, clear_superblue_foliage,
 };
 use lightcraft_pipeline::ir_swap::{IrMix, active_hub_ir_mix, active_ir_mix, catalog, choose_hub_ir_mix, choose_ir_mix};
+use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, has_active, str_param};
+use super::{CommandSpec, always, bad, cmd, has_active, str_param};
+use crate::ir_edition::{IrEdition, check_command_allowed, detect_hidden_adjustments};
 use crate::{Result, Session};
+
+const DEFAULT_FORK_VERSION: &str = "0.24.0-ir.1-beta.2";
+
+fn ir_catalog_digest() -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for spec in &catalog::HUB_IR_MIXES {
+        feed(spec.id.as_bytes());
+        feed(&[0]);
+        if let Some(m) = spec.ir_mix_id {
+            feed(m.as_bytes());
+        }
+        feed(&[0]);
+        feed(spec.family.as_bytes());
+        feed(&[0]);
+        for row in &spec.rows_unit {
+            for &v in row {
+                feed(&v.to_le_bytes());
+            }
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// Non-invasive build, edition, pipeline, and recipe-catalog fingerprint (`IR-07`).
+pub(crate) fn ir_build_info() -> Value {
+    let fork_version = option_env!("LIGHTCRAFT_IR_VERSION").filter(|v| !v.is_empty()).unwrap_or(DEFAULT_FORK_VERSION);
+    let edition = IrEdition::current();
+    json!({
+        "forkVersion": fork_version,
+        "edition": edition.slug(),
+        "processLatest": lightcraft_develop::ProcessVersion::LATEST.0,
+        "irRenderCacheEpoch": crate::media::IR_RENDER_CACHE_EPOCH,
+        "nikonHe": crate::HAS_NIKON_HE,
+        "irMixCatalogCount": catalog::HUB_IR_MIXES.len(),
+        "irMixCatalogDigest": ir_catalog_digest(),
+        "monoPresetsCount": crate::mono_presets::MONO_PRESETS.len(),
+        "chromeStylesCount": IrChromeStyle::ALL.len(),
+        "superBlueBasesCount": SuperBlueBase::ALL.len(),
+    })
+}
+
+fn mono_preset_matches_settings(d: &DevelopSettings) -> bool {
+    if d.treatment != Treatment::Bw {
+        return false;
+    }
+    let eq = |a: f64, b: f64| (a - b).abs() < 0.15;
+    crate::mono_presets::MONO_PRESETS.iter().any(|s| {
+        eq(d.light.exposure, (s.exposure * 0.02).clamp(-5.0, 5.0))
+            && eq(d.light.contrast, (s.contrast * 1.15).clamp(-100.0, 100.0))
+            && eq(d.light.highlights, -(s.highlights * 1.1).clamp(-100.0, 100.0))
+            && eq(d.light.shadows, (s.shadows * 1.2).clamp(-100.0, 100.0))
+            && eq(d.light.whites, (s.white_point * 2.2).clamp(-100.0, 100.0))
+            && eq(d.light.blacks, -(s.black_point * 2.2).clamp(-100.0, 100.0))
+            && eq(d.vignette.amount, -(s.vignette * 1.1).clamp(-100.0, 100.0))
+            && eq(d.grain.amount, (s.grain * 1.1).clamp(0.0, 100.0))
+            && eq(d.mono.nr_strength, s.nr_strength)
+            && eq(d.mono.hd_curve_s, s.hd_curve_s)
+            && eq(d.mono.halation_amount, s.halation_amount)
+    })
+}
+
+fn wb_trim_report(d: &DevelopSettings) -> Value {
+    let perm = active_channel_permutation(d);
+    let anchor = d.wb.ir_anchor.unwrap_or([d.wb.ir_temp, d.wb.ir_tint]);
+    let (anc_t, anc_ti) = ir_wb_to_display(anchor[0], anchor[1], perm);
+    let (cur_t, cur_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+    let off_t = fine_offset_from_slider(anc_t, cur_t, IrWbAxis::Temp);
+    let off_ti = fine_offset_from_slider(anc_ti, cur_ti, IrWbAxis::Tint);
+    let range_obj = |preset: IrWbScalePreset| {
+        let (t_lo, t_hi) = available_fine_range(anc_t, preset.window_temp(), IrWbAxis::Temp);
+        let (ti_lo, ti_hi) = available_fine_range(anc_ti, preset.window_tint(), IrWbAxis::Tint);
+        json!({"temp": [t_lo, t_hi], "tint": [ti_lo, ti_hi]})
+    };
+    json!({
+        "mode": d.wb.mode,
+        "irTemp": d.wb.ir_temp,
+        "irTint": d.wb.ir_tint,
+        "displayTemp": cur_t,
+        "displayTint": cur_ti,
+        "anchor": d.wb.ir_anchor,
+        "effectiveAnchor": anchor,
+        "displayAnchor": [anc_t, anc_ti],
+        "tempOffset": off_t,
+        "tintOffset": off_ti,
+        "atLimit": d.wb.ir_temp.abs() >= IR_WB_MAX - 1e-6 || d.wb.ir_tint.abs() >= IR_WB_MAX - 1e-6,
+        "available": {
+            "aerochrome": range_obj(IrWbScalePreset::AerochromeFine),
+            "aerochromeUltra": range_obj(IrWbScalePreset::AerochromeUltraFine),
+            "superBlue": range_obj(IrWbScalePreset::SuperBlueFine),
+            "falseColor": range_obj(IrWbScalePreset::FalseColorFine),
+        },
+    })
+}
+
+fn opt_finite(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a finite number"))),
+    }
+}
 
 fn active(s: &Session, c: &str) -> Result<lightcraft_catalog::PhotoId> {
     s.active().ok_or_else(|| bad(c, "no active photo"))
@@ -80,7 +191,10 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{} (no parameters) → {mixer, darker: EV the photo came out darker when the mix had to be scaled into ±200 %, irMix: the IR mix now on or null} — the infrared swap between sRGB primaries, as sRGB-based editors do it: a gold sky turns azure where the plain swap (develop.mixerSwapRB, on Rec.2020) turns it teal; the same as develop.mixerIrMix {mix: swapRB}: it replaces the IR mix that is on, and twice gives the mix back; with the section's eye off it switches the section on in the same step",
             has_active,
-            |s, _| run_mix(s, "develop.mixerSwapRBsRGB", IrMix::SwapRB, "Swap Red and Blue (sRGB)")
+            |s, _| {
+                check_command_allowed(IrEdition::current(), "develop.mixerSwapRBsRGB", &json!({}))?;
+                run_mix(s, "develop.mixerSwapRBsRGB", IrMix::SwapRB, "Swap Red and Blue (sRGB)")
+            }
         ),
         cmd!(
             "develop.mixerIrMix",
@@ -91,6 +205,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "develop.mixerIrMix";
+                check_command_allowed(IrEdition::current(), C, p)?;
                 let name = str_param(p, "mix").ok_or_else(|| bad(C, "missing `mix`"))?;
                 if let Some((mix, _, label)) = IrMix::ALL.iter().find(|(_, id, _)| *id == name).copied() {
                     return run_mix(s, C, mix, label);
@@ -109,6 +224,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "develop.superBlueLook";
+                check_command_allowed(IrEdition::current(), C, p)?;
                 let base_id = str_param(p, "base").ok_or_else(|| bad(C, "missing `base`"))?;
                 let base = SuperBlueBase::from_id(base_id).ok_or_else(|| bad(C, format!("unknown SuperBlue base `{base_id}`")))?;
                 let foliage = match p.get("foliage") {
@@ -149,6 +265,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "develop.irChromeLook";
+                check_command_allowed(IrEdition::current(), C, p)?;
                 let base_id = str_param(p, "base").ok_or_else(|| bad(C, "missing `base`"))?;
                 let base = IrChromeBase::from_id(base_id).ok_or_else(|| bad(C, format!("unknown IR Chrome base `{base_id}`")))?;
                 let finish = match p.get("finish") {
@@ -205,6 +322,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "develop.irChromeStyle";
+                check_command_allowed(IrEdition::current(), C, p)?;
                 let style_id = str_param(p, "style").ok_or_else(|| bad(C, "missing `style`"))?;
                 let style = IrChromeStyle::from_id(style_id).ok_or_else(|| bad(C, format!("unknown IR Chrome style `{style_id}`")))?;
                 let amount_pct = match p.get("amount") {
@@ -253,6 +371,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 const C: &str = "develop.irChromeNeutral";
+                check_command_allowed(IrEdition::current(), C, p)?;
                 let id = active(s, C)?;
                 let (make, camera, file_path) = s
                     .catalog
@@ -294,6 +413,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.wb.tint = info.as_shot_tint;
                     d.wb.ir_temp = neutral.ir_temp;
                     d.wb.ir_tint = neutral.ir_tint;
+                    d.wb.ir_anchor = Some([neutral.ir_temp, neutral.ir_tint]);
                     if let Some((cur_base, cur_finish, cur_rolloff)) = active_look
                         && d.ir_mix.as_ref().is_some_and(|st| !st.base.is_identity())
                     {
@@ -306,6 +426,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     d.wb.tint = neutral.tint;
                     d.wb.ir_temp = 0.0;
                     d.wb.ir_tint = 0.0;
+                    d.wb.ir_anchor = None;
                     if let Some(res_base) = neutral.residual_mixer {
                         d.channel_mixer = res_base;
                         d.ir_mix = None;
@@ -325,6 +446,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tint": if use_ir_wb { info.as_shot_tint } else { neutral.tint },
                     "irTemp": if use_ir_wb { neutral.ir_temp } else { 0.0 },
                     "irTint": if use_ir_wb { neutral.ir_tint } else { 0.0 },
+                    "irAnchor": if use_ir_wb { json!([neutral.ir_temp, neutral.ir_tint]) } else { Value::Null },
                     "anchor": neutral.anchor,
                     "calibrated": neutral.calibrated,
                     "clamped": applied_clamped,
@@ -335,38 +457,268 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(
             "develop.irReset",
-            "Reset IR White Balance & Mix",
+            "Reset IR WB & Mix",
             [],
             None,
-            "{} — resets White Balance to As Shot (clearing wide IR WB) and resets the Channel Mixer, active IR mix, and Chrome E-6 finish/roll-off in one undo step",
+            "{} → {ok, changed} — resets ONLY White Balance to As Shot (clearing wide IR WB & fine anchor), Channel Mixer, active IR mix, SuperBlue foliage, and Chrome E-6 finish/roll-off in one undo step; preserves manual Contrast, Exposure, Color Vibrance/Saturation, Curves, Grain, Mono, Debayer, and Look Presets",
             has_active,
             |s, _| {
                 const C: &str = "develop.irReset";
                 let id = active(s, C)?;
                 let info = s.source_info(id);
-                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
-                if active_chrome_base(&d).is_some() || active_chrome_style_with_amount(&d).is_some() {
-                    clear_chrome_style(&mut d);
-                }
+                let before = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut d = before.clone();
                 clear_chrome_finish(&mut d);
                 if active_superblue_base(&d).is_some() {
                     clear_superblue_foliage(&mut d);
                 }
-                d.color = lightcraft_develop::ColorAdj::default();
                 d.channel_mixer = lightcraft_develop::ChannelMixer::default();
                 d.ir_mix = None;
-                d.wb = lightcraft_develop::WhiteBalance {
-                    mode: lightcraft_develop::WbMode::AsShot,
+                d.wb = WhiteBalance {
+                    mode: WbMode::AsShot,
                     temp: info.as_shot_temp,
                     tint: info.as_shot_tint,
                     ir_temp: 0.0,
                     ir_tint: 0.0,
+                    ir_anchor: None,
                     scale: d.wb.scale,
                 };
                 lightcraft_pipeline::local::normalize_wb(&mut d, &info);
-                s.set_develop(id, d, "Reset IR WB & Mix")?;
-                Ok(json!({"ok": true}))
+                let changed = d != before;
+                if changed {
+                    s.set_develop(id, d, "Reset IR WB & Mix")?;
+                }
+                Ok(json!({"ok": true, "changed": changed}))
             }
+        ),
+        cmd!(
+            "develop.irClearStyle",
+            "Clear Look / Style",
+            [],
+            None,
+            "{scope?: auto|chromeStyle|monoLook|all} → {changed, cleared, sections} — explicitly clears curated AEROCHROME look presets (9 style sections, preserving Exposure & grain seed) and/or Monochrome film looks (treatment -> color, mono defaults; resets Light/Vignette/Grain only when backed by a Mono film preset) in one undo step without touching WB, Channel Mixer, IR mix, or Debayer",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irClearStyle";
+                let scope = match str_param(p, "scope") {
+                    None => "auto",
+                    Some(v @ ("auto" | "chromeStyle" | "monoLook" | "all")) => v,
+                    Some(other) => return Err(bad(C, format!("unknown `scope` `{other}` (use auto|chromeStyle|monoLook|all)"))),
+                };
+                let id = active(s, C)?;
+                let before = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut d = before.clone();
+                let mut cleared: Vec<&'static str> = Vec::new();
+                let mut sections: Vec<&'static str> = Vec::new();
+
+                let chrome_active = active_or_recorded_chrome_style(&d).is_some();
+                let mono_recorded = d.ir_style.as_ref().is_some_and(|st| st.kind == IrStyleKind::MonoLook);
+                let mono_preset_match = mono_preset_matches_settings(&d);
+                let mono_active = mono_recorded || mono_preset_match || d.treatment == Treatment::Bw || !d.mono.is_default();
+
+                let do_chrome = matches!(scope, "chromeStyle" | "all") || (scope == "auto" && chrome_active);
+                let do_mono = matches!(scope, "monoLook" | "all") || (scope == "auto" && mono_active);
+
+                if do_chrome && (chrome_active || scope == "chromeStyle" || scope == "all") {
+                    clear_chrome_style(&mut d);
+                    cleared.push("chromeStyle");
+                    for sec in ["light", "curve", "color", "mixer", "grading", "calibration", "effects", "vignette", "grain"] {
+                        if !sections.contains(&sec) {
+                            sections.push(sec);
+                        }
+                    }
+                }
+                if do_mono && (mono_active || scope == "monoLook" || scope == "all") {
+                    let seed = d.grain.seed;
+                    if mono_recorded || mono_preset_match {
+                        d.light = Light::default();
+                        d.vignette = Vignette::default();
+                        d.grain = Grain { seed, ..Grain::default() };
+                        for sec in ["light", "vignette", "grain"] {
+                            if !sections.contains(&sec) {
+                                sections.push(sec);
+                            }
+                        }
+                    }
+                    d.treatment = Treatment::Color;
+                    d.mono = MonoFilm::default();
+                    if d.ir_style.as_ref().is_some_and(|st| st.kind == IrStyleKind::MonoLook) {
+                        d.ir_style = None;
+                    }
+                    cleared.push("monoLook");
+                    for sec in ["treatment", "monoFilm"] {
+                        if !sections.contains(&sec) {
+                            sections.push(sec);
+                        }
+                    }
+                }
+
+                let changed = d != before;
+                if changed {
+                    s.set_develop(id, d, "Clear Look/Style")?;
+                }
+                Ok(json!({"changed": changed, "cleared": cleared, "sections": sections}))
+            }
+        ),
+        cmd!(
+            "develop.irWbTrim",
+            "Fine-Trim IR White Balance",
+            [],
+            None,
+            "{tempOffset?, tintOffset?, deltaTemp?, deltaTint?, windowTemp?, windowTint?, setAnchor?: bool} → WB trim state — applies log-gain-uniform fine offset relative to the saved IR WB anchor (without clipping untouched extreme edits or touching Contrast/Exposure/Style)",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irWbTrim";
+                let abs_t = opt_finite(p, "tempOffset", C)?;
+                let abs_ti = opt_finite(p, "tintOffset", C)?;
+                let delta_t = opt_finite(p, "deltaTemp", C)?;
+                let delta_ti = opt_finite(p, "deltaTint", C)?;
+                let win_t = opt_finite(p, "windowTemp", C)?.map(|v| v.abs().clamp(0.1, IR_WB_MAX));
+                let win_ti = opt_finite(p, "windowTint", C)?.map(|v| v.abs().clamp(0.1, IR_WB_MAX));
+                let set_anchor = p.get("setAnchor").and_then(Value::as_bool).unwrap_or(false);
+
+                let id = active(s, C)?;
+                let info = s.source_info(id);
+                let before = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut d = before.clone();
+                let perm = active_channel_permutation(&d);
+                let anchor = if set_anchor { [d.wb.ir_temp, d.wb.ir_tint] } else { d.wb.ir_anchor.unwrap_or([d.wb.ir_temp, d.wb.ir_tint]) };
+                let (anc_t, anc_ti) = ir_wb_to_display(anchor[0], anchor[1], perm);
+                let (cur_t, cur_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+                let cur_off_t = fine_offset_from_slider(anc_t, cur_t, IrWbAxis::Temp);
+                let cur_off_ti = fine_offset_from_slider(anc_ti, cur_ti, IrWbAxis::Tint);
+
+                let mut next_off_t = abs_t.unwrap_or(cur_off_t) + delta_t.unwrap_or(0.0);
+                let mut next_off_ti = abs_ti.unwrap_or(cur_off_ti) + delta_ti.unwrap_or(0.0);
+                if let Some(w) = win_t {
+                    next_off_t = next_off_t.clamp(-w, w);
+                }
+                if let Some(w) = win_ti {
+                    next_off_ti = next_off_ti.clamp(-w, w);
+                }
+
+                let next_disp_t = apply_fine_offset_to_slider(anc_t, next_off_t, IrWbAxis::Temp);
+                let next_disp_ti = apply_fine_offset_to_slider(anc_ti, next_off_ti, IrWbAxis::Tint);
+                let offset_changed = next_off_t.abs() > 1e-12
+                    || next_off_ti.abs() > 1e-12
+                    || (next_disp_t - cur_t).abs() > 1e-12
+                    || (next_disp_ti - cur_ti).abs() > 1e-12;
+
+                if set_anchor || offset_changed || d.wb.ir_anchor.is_some() {
+                    let (ir_t, ir_ti) = if !offset_changed && !set_anchor {
+                        (d.wb.ir_temp, d.wb.ir_tint)
+                    } else if next_off_t.abs() <= 1e-12 && next_off_ti.abs() <= 1e-12 {
+                        (anchor[0], anchor[1])
+                    } else {
+                        ir_wb_from_display(next_disp_t, next_disp_ti, perm)
+                    };
+                    if set_anchor || (ir_t - d.wb.ir_temp).abs() > 1e-12 || (ir_ti - d.wb.ir_tint).abs() > 1e-12 {
+                        lightcraft_pipeline::local::normalize_wb(&mut d, &info);
+                        d.wb.mode = WbMode::Custom;
+                        d.wb.temp = info.as_shot_temp;
+                        d.wb.tint = info.as_shot_tint;
+                        d.wb.ir_temp = ir_t;
+                        d.wb.ir_tint = ir_ti;
+                        d.wb.ir_anchor = Some(anchor);
+                    }
+                }
+
+                if d != before {
+                    s.set_develop(id, d.clone(), "IR WB Fine Trim")?;
+                }
+                Ok(wb_trim_report(&d))
+            }
+        ),
+        cmd!(
+            "develop.irWbClearOffset",
+            "Clear WB Fine Offset",
+            [],
+            None,
+            "{} → WB trim state — restores wide IR WB to the saved anchor without touching Exposure, Contrast, Channel Mixer, or Style",
+            has_active,
+            |s, _| {
+                const C: &str = "develop.irWbClearOffset";
+                let id = active(s, C)?;
+                let before = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut d = before.clone();
+                if let Some(anc) = d.wb.ir_anchor {
+                    d.wb.ir_temp = anc[0];
+                    d.wb.ir_tint = anc[1];
+                }
+                let changed = d != before;
+                if changed {
+                    s.set_develop(id, d.clone(), "Clear WB Fine Offset")?;
+                }
+                let mut out = wb_trim_report(&d);
+                out["changed"] = json!(changed);
+                Ok(out)
+            }
+        ),
+        cmd!(
+            "develop.irWbResetBase",
+            "Reset WB Base (As Shot)",
+            [],
+            None,
+            "{} → WB trim state — resets White Balance (and fine anchor) back to As Shot without touching Channel Mixer, IR mix, Exposure, Contrast, Color, or Style",
+            has_active,
+            |s, _| {
+                const C: &str = "develop.irWbResetBase";
+                let id = active(s, C)?;
+                let info = s.source_info(id);
+                let before = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut d = before.clone();
+                d.wb = WhiteBalance {
+                    mode: WbMode::AsShot,
+                    temp: info.as_shot_temp,
+                    tint: info.as_shot_tint,
+                    ir_temp: 0.0,
+                    ir_tint: 0.0,
+                    ir_anchor: None,
+                    scale: d.wb.scale,
+                };
+                lightcraft_pipeline::local::normalize_wb(&mut d, &info);
+                let changed = d != before;
+                if changed {
+                    s.set_develop(id, d.clone(), "Reset WB Base")?;
+                }
+                let mut out = wb_trim_report(&d);
+                out["changed"] = json!(changed);
+                Ok(out)
+            }
+        ),
+        cmd!(
+            read "develop.irInspect",
+            "Inspect IR Edition State",
+            [],
+            None,
+            "{id?} → {edition, allowedWorkspaces, hiddenAdjustments, activeStyle, wb}",
+            always,
+            |s, p| {
+                const C: &str = "develop.irInspect";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => s.active().ok_or_else(|| bad(C, "no active photo"))?,
+                };
+                let d = s.develop_of(id).unwrap_or_default();
+                let edition = IrEdition::current();
+                Ok(json!({
+                    "edition": edition.slug(),
+                    "allowedWorkspaces": edition.allowed_workspaces().iter().map(|w| w.id()).collect::<Vec<_>>(),
+                    "hiddenAdjustments": detect_hidden_adjustments(edition, &d),
+                    "activeStyle": d.ir_style,
+                    "wb": wb_trim_report(&d),
+                }))
+            }
+        ),
+        cmd!(
+            read "app.irVersion",
+            "IR Build Fingerprint",
+            [],
+            None,
+            "{} → {forkVersion, edition, processLatest, irRenderCacheEpoch, nikonHe, irMixCatalogCount, irMixCatalogDigest, monoPresetsCount, chromeStylesCount, superBlueBasesCount}",
+            always,
+            |_, _| Ok(ir_build_info())
         ),
     ]
 }
@@ -684,9 +1036,20 @@ mod tests {
         assert!(d.point_colors.is_empty());
         assert!(d.curve.master.is_empty());
 
-        // `develop.irReset` resets WB (including wide IR WB), Vibrance/Saturation, Look Presets, and Chrome look/finish/roll-off together
+        // Error handling
+        assert!(s.execute("develop.irChromeLook", &json!({"base": "nope"})).is_err());
+        assert!(s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "nope"})).is_err());
+    }
+
+    #[test]
+    fn ir_reset_preserves_contrast_and_color_until_clear_style() {
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
+        // `develop.irReset` resets WB (including wide IR WB & anchor) and mix/finish, while preserving
+        // manual Contrast, Vibrance, Saturation, and Look Presets (`IR-06` Action 2; fixes B-01/B-02).
         s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "e6", "rolloff": true})).unwrap();
         s.execute("develop.irChromeStyle", &json!({"style": "true-crimson", "amount": 100.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.contrast", "value": 31.0})).unwrap();
         s.execute("develop.set", &json!({"control": "color.vibrance", "value": 24.0})).unwrap();
         s.execute("develop.set", &json!({"control": "color.saturation", "value": 18.0})).unwrap();
         s.execute("develop.set", &json!({"control": "wb.irTemp", "value": -80.0})).unwrap();
@@ -696,16 +1059,96 @@ mod tests {
         assert_eq!(d.wb.mode, lightcraft_develop::WbMode::AsShot);
         assert_eq!(d.wb.ir_temp, 0.0);
         assert_eq!(d.wb.ir_tint, 0.0);
-        assert_eq!(d.color.vibrance, 0.0);
-        assert_eq!(d.color.saturation, 0.0);
+        assert!(d.wb.ir_anchor.is_none());
+        assert_eq!(d.light.contrast, 31.0, "irReset must preserve manual contrast");
+        assert_eq!(d.color.vibrance, 24.0, "irReset must preserve vibrance");
+        assert_eq!(d.color.saturation, 18.0, "irReset must preserve saturation");
         assert!(d.channel_mixer.is_identity());
         assert!(d.ir_mix.is_none());
         assert!(d.point_colors.is_empty());
-        assert!(d.curve.master.is_empty());
+        assert!(d.ir_style.is_some(), "irReset must preserve active Chrome style provenance until Clear Look/Style");
 
-        // Error handling
-        assert!(s.execute("develop.irChromeLook", &json!({"base": "nope"})).is_err());
-        assert!(s.execute("develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard", "finish": "nope"})).is_err());
+        // `develop.irClearStyle` clears the tweaked Chrome style in one undo step (`IR-06` Action 3; fixes B-11).
+        let cleared = s.execute("develop.irClearStyle", &json!({"scope": "chromeStyle"})).unwrap();
+        assert_eq!(cleared["changed"], true);
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.light.contrast, 0.0);
+        assert_eq!(d.color.vibrance, 0.0);
+        assert_eq!(d.color.saturation, 0.0);
+        assert!(d.curve.master.is_empty());
+        assert!(d.ir_style.is_none());
+    }
+
+    #[test]
+    fn ir_wb_trim_and_dual_resets_preserve_contrast_and_extreme_anchors() {
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
+        s.execute("develop.set", &json!({"control": "light.contrast", "value": 31.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": 0.4})).unwrap();
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        s.execute("develop.set", &json!({"control": "wb.irTemp", "value": -195.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "wb.irTint", "value": 12.0})).unwrap();
+
+        // Zero fine offset keeps extreme -195 untouched bit-exactly.
+        let untouched = s.develop_of(pid).unwrap();
+        let trim0 = s.execute("develop.irWbTrim", &json!({"tempOffset": 0.0, "tintOffset": 0.0})).unwrap();
+        assert_eq!(trim0["irTemp"], json!(-195.0));
+        assert_eq!(s.develop_of(pid).unwrap().wb.ir_temp.to_bits(), untouched.wb.ir_temp.to_bits());
+
+        // Fine trim records anchor and moves perceptually along swapRB axes.
+        let moved = s.execute("develop.irWbTrim", &json!({"deltaTemp": 2.0, "deltaTint": -1.0, "windowTemp": 10.0, "windowTint": 5.0})).unwrap();
+        assert!(moved["anchor"].is_array());
+        assert!((moved["tempOffset"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+
+        // Action "Clear WB Fine Offset" returns to anchor without touching contrast, exposure, or mixer.
+        let off = s.execute("develop.irWbClearOffset", &json!({})).unwrap();
+        assert_eq!(off["changed"], true);
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.wb.ir_temp, -195.0);
+        assert_eq!(d.wb.ir_tint, 12.0);
+        assert_eq!(d.light.contrast, 31.0);
+        assert_eq!(d.light.exposure, 0.4);
+        assert!(!d.channel_mixer.is_identity());
+
+        // Action "Reset WB Base" resets WB to As Shot without touching contrast, exposure, or mixer.
+        let base_reset = s.execute("develop.irWbResetBase", &json!({})).unwrap();
+        assert_eq!(base_reset["changed"], true);
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.wb.mode, lightcraft_develop::WbMode::AsShot);
+        assert_eq!(d.wb.ir_temp, 0.0);
+        assert!(d.wb.ir_anchor.is_none());
+        assert_eq!(d.light.contrast, 31.0);
+        assert_eq!(d.light.exposure, 0.4);
+        assert!(!d.channel_mixer.is_identity());
+
+        // `app.irVersion` and `library.info["irBuild"]` agree.
+        let ver = s.execute("app.irVersion", &json!({})).unwrap();
+        let lib = s.execute("library.info", &json!({})).unwrap();
+        assert_eq!(ver, lib["irBuild"]);
+        assert_eq!(ver["irMixCatalogCount"], 62);
+        assert_eq!(ver["irRenderCacheEpoch"], 1);
+    }
+
+    #[test]
+    fn ir_clear_style_clears_mono_look_and_preserves_manual_contrast_without_preset() {
+        let mut s = Session::with_demo();
+        let pid = s.active().unwrap();
+        s.execute("develop.set", &json!({"control": "light.contrast", "value": 27.0})).unwrap();
+        s.execute("develop.treatment", &json!({"bw": true})).unwrap();
+        s.execute("develop.irClearStyle", &json!({"scope": "monoLook"})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.treatment, lightcraft_develop::Treatment::Color);
+        assert_eq!(d.light.contrast, 27.0, "manual contrast survives clearing manual B&W treatment");
+
+        // Preset-backed mono look resets preset tone/grain/mono/treatment cleanly.
+        s.execute("mono.applyLook", &json!({"id": "mono-silver-halide"})).unwrap();
+        assert!(s.develop_of(pid).unwrap().ir_style.is_some());
+        s.execute("develop.irClearStyle", &json!({"scope": "monoLook"})).unwrap();
+        let d = s.develop_of(pid).unwrap();
+        assert_eq!(d.treatment, lightcraft_develop::Treatment::Color);
+        assert!(d.mono.is_default());
+        assert!(d.ir_style.is_none());
+        assert_eq!(d.light.contrast, 0.0);
     }
 
     #[test]

@@ -1724,7 +1724,15 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(json!({"filterBar": app.ui.filter_bar}))
         }
         "panel.edit" => panel(app, ctx, RightPanel::Edit, "Edit"),
-        "panel.debayer" => panel(app, ctx, RightPanel::Debayer, "Debayer"),
+        "panel.debayer" => {
+            if !lightcraft_engine::ir_edition::IrEdition::current().allows(lightcraft_engine::ir_edition::IrWorkspace::MonoDebayer) {
+                return Some(Err(format!(
+                    "MONO / DEBAYER is not available in edition `{}`.",
+                    lightcraft_engine::ir_edition::IrEdition::current().slug()
+                )));
+            }
+            panel(app, ctx, RightPanel::Debayer, "Debayer")
+        }
         "panel.profiles" => {
             // toggles between the profile browser and the Edit panel it belongs to
             app.ui.right = if app.ui.right == RightPanel::Profiles && crate::docking::exposed(app, crate::docking::Panel::Tools) {
@@ -1887,6 +1895,12 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                 return Err(format!("{s}: no such Edit section"));
             }
             let sec = &s["section.".len()..];
+            if let Some(ws) = lightcraft_engine::ir_edition::IrWorkspace::from_section_id(sec) {
+                let edition = lightcraft_engine::ir_edition::IrEdition::current();
+                if !edition.allows(ws) {
+                    return Err(format!("{} is not available in edition `{}`.", ws.label(), edition.slug()));
+                }
+            }
             crate::panels::negative::put_selector_away(app);
             if app.ui.right != RightPanel::Edit {
                 app.ui.right = RightPanel::Edit;

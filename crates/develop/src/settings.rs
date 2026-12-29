@@ -270,6 +270,9 @@ pub struct DevelopSettings {
     /// Fork (infrared): the IR mix the Channel Mixer's IR buttons put on and the mixer it went on ([`crate::IrMixState`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir_mix: Option<crate::IrMixState>,
+    /// Fork (irchrome/lightcraft): provenance for the active curated Chrome style or Mono film look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_style: Option<crate::IrStyleState>,
     /// Monochrome / custom raw debayering settings (left out while at default so color photos keep their JSON/hash).
     #[serde(default, skip_serializing_if = "crate::DebayerSettings::is_default")]
     pub debayer: crate::DebayerSettings,
@@ -314,6 +317,7 @@ impl Default for DevelopSettings {
             calibration: Calibration::default(),
             channel_mixer: ChannelMixer::default(),
             ir_mix: None,
+            ir_style: None,
             debayer: crate::DebayerSettings::default(),
             mono: crate::MonoFilm::default(),
             disabled_sections: Vec::new(),
@@ -729,13 +733,17 @@ pub struct WhiteBalance {
     /// Fork (irchrome/lightcraft): wide-range infrared green <-> magenta shift (`-200..+200`, `0` = off).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ir_tint: f64,
+    /// Fork (irchrome/lightcraft): saved wide-range IR WB anchor `[ir_temp, ir_tint]` used by the
+    /// fine-trim scale. Omitted when unset so existing settings keep their exact JSON and hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_anchor: Option<[f64; 2]>,
 }
 
 impl Default for WhiteBalance {
     fn default() -> Self {
         // (`Legacy`, like an absent field: a default photo's settings JSON stays what it was; the engine marks the
         // scale when white balance is written on a raw that has one, `lightcraft_pipeline::local::normalize_wb`)
-        Self { mode: WbMode::AsShot, temp: 6500.0, tint: 0.0, scale: WbScale::Legacy, ir_temp: 0.0, ir_tint: 0.0 }
+        Self { mode: WbMode::AsShot, temp: 6500.0, tint: 0.0, scale: WbScale::Legacy, ir_temp: 0.0, ir_tint: 0.0, ir_anchor: None }
     }
 }
 

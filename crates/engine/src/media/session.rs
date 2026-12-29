@@ -8,7 +8,7 @@ use crate::wb_sample::{WbLoadJob, WbLoaded, WbSourceKey};
 /// Fork-only render cache epoch for IR pipeline / RAW highlight changes, kept separate from
 /// upstream's render cache version constant (per `IR-FORK.md`). Returns `0` for plain non-IR
 /// images so upstream render-cache hash invariants remain untouched.
-const IR_RENDER_CACHE_EPOCH: u64 = 1;
+pub const IR_RENDER_CACHE_EPOCH: u64 = 1;
 
 fn ir_render_salt(p: &Photo, settings: &DevelopSettings) -> u64 {
     let uses_ir_pipeline = p.develops_raw()

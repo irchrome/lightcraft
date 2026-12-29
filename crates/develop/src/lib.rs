@@ -15,7 +15,7 @@ pub mod segmask;
 pub mod settings;
 
 pub use controls::{CONTROLS, ControlSpec, KelvinScale, Section, Track};
-pub use ir_mix::IrMixState;
+pub use ir_mix::{IrMixState, IrStyleKind, IrStyleState};
 pub use mono::{DebayerMode, DebayerSettings, EqualizeMethod, MonoFilm, MonoGamma, MonoToner, PhaseGains};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups, preset_settings};
 pub use segmask::{SegMask, with_grid_interner};
@@ -70,6 +70,7 @@ impl DevelopSettings {
         if let Some(wb) = v.get_mut("wb").and_then(Value::as_object_mut) {
             wb.insert("ir_temp".into(), Value::from(self.wb.ir_temp));
             wb.insert("ir_tint".into(), Value::from(self.wb.ir_tint));
+            wb.insert("ir_anchor".into(), serde_json::to_value(self.wb.ir_anchor).unwrap_or(Value::Null));
         }
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
@@ -98,6 +99,12 @@ impl DevelopSettings {
         }
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.channel_mixer)) {
             o.entry("channel_mixer").or_insert(m);
+        }
+        if let Some(o) = v.as_object_mut() {
+            // State IR mix and style provenance explicitly (including null) so copying/pasting
+            // from a plain photo clears stale target IR state instead of keeping it.
+            o.insert("ir_mix".into(), serde_json::to_value(&self.ir_mix).unwrap_or(Value::Null));
+            o.insert("ir_style".into(), serde_json::to_value(&self.ir_style).unwrap_or(Value::Null));
         }
         if let (Some(o), Ok(d)) = (v.as_object_mut(), serde_json::to_value(self.debayer)) {
             o.entry("debayer").or_insert(d);
@@ -169,6 +176,21 @@ impl DevelopSettings {
             && let Some(negative) = v.get_mut("negative").and_then(Value::as_object_mut)
         {
             negative.insert("measured".into(), m.clone());
+        }
+        // `ir_mix` and `ir_style` are whole records: replacing atomically prevents stale optional
+        // fields (such as SuperBlue `foliage`) from leaking across mixes or presets.
+        if let Some(root) = v.as_object_mut() {
+            if let Some(ir_mix) = partial.get("ir_mix") {
+                root.insert("ir_mix".into(), ir_mix.clone());
+            }
+            if let Some(ir_style) = partial.get("ir_style") {
+                root.insert("ir_style".into(), ir_style.clone());
+            }
+        }
+        if let Some(anchor) = partial.get("wb").and_then(|w| w.get("ir_anchor"))
+            && let Some(wb) = v.get_mut("wb").and_then(Value::as_object_mut)
+        {
+            wb.insert("ir_anchor".into(), anchor.clone());
         }
         let mut out = DevelopSettings::from_json(&v)?;
         if let Some(wb) = partial.get("wb").and_then(Value::as_object)
@@ -308,7 +330,10 @@ impl DevelopSettings {
                 let d = ToneCurve::default();
                 self.curve = d;
             }
-            Section::Color => self.wb.mode = WbMode::AsShot,
+            Section::Color => {
+                self.wb.mode = WbMode::AsShot;
+                self.wb.ir_anchor = None;
+            }
             Section::Optics => self.optics.ai_defringe_on = None,
             Section::Detail => {
                 self.enhance.denoise_on = None;

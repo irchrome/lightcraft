@@ -19,7 +19,7 @@ use lightcraft_pipeline::ir_chrome::{
 use serde_json::json;
 
 use super::edit::{control, sub_title};
-use super::ir_edit::{is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
+use super::ir_edit::{IrWbContext, is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
 use super::ir_mix::run;
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -213,7 +213,6 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         "irAeroWbPicker",
         "irAeroMixerPicker",
         "irAeroResetMixer",
-        "channelMixer",
         "White Balance Selector (W) — pick white clouds or neutral grey (not foliage)",
     );
     let active_look = active_chrome_look(d);
@@ -234,7 +233,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
             }
         });
     });
-    wb_controls(app, ui, d, develops_raw, raw_kelvin);
+    wb_controls(app, ui, d, develops_raw, raw_kelvin, IrWbContext::Aerochrome);
     control(app, ui, d, "light.exposure", true);
 
     sub_title(ui, "IR Chrome (Classic E-6)");
@@ -306,6 +305,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
 
     sub_title(ui, "Look Presets");
     let active_style = active_chrome_style_with_amount(d);
+    let recorded_style = lightcraft_pipeline::ir_chrome::active_or_recorded_chrome_style(d);
     let amt_id = egui::Id::unique("irChromeStyleAmountPct");
     let drag_id = egui::Id::unique("irChromeStyleAmountDragging");
     let is_dragging: bool = ui.data(|m| m.get_temp(drag_id)).unwrap_or(false);
@@ -317,6 +317,12 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         ui.data(|m| m.get_temp(amt_id)).unwrap_or(100.0)
     };
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.label(
+            egui::RichText::new(crate::i18n::tr("Replaces tone, curve, color, HSL, grading, calibration, effects, vignette, grain."))
+                .size(10.5)
+                .color(t.text_dim),
+        );
         ui.spacing_mut().item_spacing.y = 4.0;
         let gap = 4.0;
         let col_w = ((ui.available_width() - gap) * 0.5).max(36.0);
@@ -329,6 +335,14 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
                 }
             });
         }
+        ui.add_enabled_ui(recorded_style.is_some(), |ui| {
+            if text_button(ui, "irChromeClearStyle", "Clear Style", false)
+                .on_hover_text(crate::i18n::tr("Clear the active Look Preset (9 style sections; keeps Exposure, WB, and base matrix)"))
+                .clicked()
+            {
+                run(app, ui, "develop.irClearStyle", json!({"scope": "chromeStyle"}));
+            }
+        });
     });
     let out = slider(ui, &STYLE_AMOUNT_SPEC, amount_pct, true, None);
     if out.drag_started {
@@ -430,7 +444,7 @@ mod tests {
         app.ui.right = RightPanel::Edit;
         app.ui.histogram = false;
         app.ui.open_sections.clear();
-        let mut h = Headless::new(app, [1200.0, 2400.0], 1.0);
+        let mut h = Headless::new(app, [1200.0, 3000.0], 1.0);
         h.settle(SETTLE);
         (h, dir)
     }

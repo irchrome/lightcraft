@@ -93,10 +93,37 @@ mod native {
     }
 
     impl ControllerState {
+        pub(super) fn allowed_modes() -> Vec<ProcessingMode> {
+            use lightcraft_engine::ir_edition::{IrEdition, IrWorkspace};
+            let ed = IrEdition::current();
+            ProcessingMode::ALL
+                .into_iter()
+                .filter(|m| {
+                    let ws = match m {
+                        ProcessingMode::IrFalseColor => IrWorkspace::IrFalseColor,
+                        ProcessingMode::IrMono => IrWorkspace::IrMono,
+                        ProcessingMode::MonoDebayer => IrWorkspace::MonoDebayer,
+                        ProcessingMode::IrChrome => IrWorkspace::IrChrome,
+                        ProcessingMode::IrSuperBlue => IrWorkspace::IrSuperBlue,
+                    };
+                    ed.allows(ws)
+                })
+                .collect()
+        }
+
+        pub(super) fn next_allowed_mode(current: ProcessingMode) -> ProcessingMode {
+            let allowed = Self::allowed_modes();
+            let Some(pos) = allowed.iter().position(|&m| m == current) else {
+                return allowed.first().copied().unwrap_or(current);
+            };
+            allowed[(pos + 1) % allowed.len()]
+        }
+
         pub(super) fn new() -> Self {
+            let mode = Self::allowed_modes().first().copied().unwrap_or(ProcessingMode::IrFalseColor);
             Self {
                 connected: false,
-                mode: ProcessingMode::IrFalseColor,
+                mode,
                 active_group: 0,
                 hsl_channel: HslChannel::Hue,
                 chrome_sub: ChromeSubGroup::Calibration,
@@ -280,8 +307,8 @@ mod native {
                 }
                 EncoderBinding::MonoPresetCycle => {
                     self.mono_preset_idx = None;
-                    let _ = app.run("develop.resetSection", json!({"section": "monoFilm"}));
-                    app.toast_for(ctx, "Reset Mono Film", 1.0);
+                    let _ = app.run("develop.irClearStyle", json!({"scope": "monoLook"}));
+                    app.toast_for(ctx, "Clear Mono Look", 1.0);
                 }
                 EncoderBinding::MonoTonerCycle => ops::toggle_mono_toner(app, ctx),
                 EncoderBinding::MonoGammaCycle => {
@@ -308,13 +335,15 @@ mod native {
                 }
                 EncoderBinding::IrChromeFinishCycle => ops::toggle_chrome_finish(app, ctx),
                 EncoderBinding::SuperBlueBaseCycle => {
-                    let foliage = app
-                        .session
-                        .active()
-                        .and_then(|id| app.session.develop_of(id))
-                        .and_then(|d| active_superblue_look(&d))
-                        .map_or(SuperBlueFoliage::Base, |(_, f)| f);
-                    if app.run("develop.superBlueLook", json!({"base": SuperBlueBase::SnowCobalt.id(), "foliage": foliage.id()})).is_ok() {
+                    let active_sb = app.session.active().and_then(|id| app.session.develop_of(id)).and_then(|d| active_superblue_look(&d));
+                    if active_sb.is_some() {
+                        if app.run("develop.resetSection", json!({"section": "channelMixer"})).is_ok() {
+                            app.toast_for(ctx, "Reset SuperBlue", 1.0);
+                        }
+                    } else if app
+                        .run("develop.superBlueLook", json!({"base": SuperBlueBase::SnowCobalt.id(), "foliage": SuperBlueFoliage::Base.id()}))
+                        .is_ok()
+                    {
                         app.toast_for(ctx, "SuperBlue: SB Snow Cobalt", 1.0);
                     }
                 }
@@ -357,7 +386,7 @@ mod native {
             let key = if is_temp { "smartWb.temp" } else { "smartWb.tint" };
             let label = if is_temp { "Temp" } else { "Tint" };
             self.begin_interaction_for(app, key, label);
-            if ops::adjust_smart_wb(app, ctx, is_temp, ticks, self.fine_mode) {
+            if ops::adjust_smart_wb(app, ctx, self.mode, is_temp, ticks, self.fine_mode) {
                 self.touch_interaction(key);
             }
         }
@@ -384,7 +413,7 @@ mod native {
                     self.mode_btn_held = false;
                     self.mode_chord_used = false;
                     if !was_chord {
-                        self.switch_mode(app, ctx, self.mode.next());
+                        self.switch_mode(app, ctx, Self::next_allowed_mode(self.mode));
                     }
                 }
                 return;
@@ -451,6 +480,10 @@ mod native {
 
         fn switch_mode(&mut self, app: &mut LightcraftApp, ctx: &egui::Context, next: ProcessingMode) {
             self.finish_interaction(app);
+            if !Self::allowed_modes().contains(&next) {
+                app.toast_for(ctx, "Mode not available in this edition", 1.2);
+                return;
+            }
             self.mode = next;
             // Open the matching IR Edit section ONLY when NOT in fullscreen and right panel is visible.
             if !app.ui.fullscreen && app.ui.view == ViewMode::Detail && app.ui.right != RightPanel::None {

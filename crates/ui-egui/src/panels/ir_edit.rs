@@ -131,36 +131,206 @@ fn ir_section(
     }
 }
 
-pub(crate) fn ir_wb_sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
-    use lightcraft_develop::controls;
-    use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IrWbContext {
+    Aerochrome,
+    SuperBlue,
+    FalseColor,
+    GeneralColor,
+}
 
-    let perm = active_channel_permutation(d);
-    if perm == [0, 1, 2] {
-        control(app, ui, d, "wb.irTemp", true);
-        control(app, ui, d, "wb.irTint", true);
-        return;
+impl IrWbContext {
+    fn presets(self) -> &'static [lightcraft_develop::ir_wb::IrWbScalePreset] {
+        use lightcraft_develop::ir_wb::IrWbScalePreset as P;
+        match self {
+            Self::Aerochrome => &[P::AerochromeFine, P::AerochromeUltraFine, P::Full],
+            Self::SuperBlue => &[P::SuperBlueFine, P::Full],
+            Self::FalseColor | Self::GeneralColor => &[P::FalseColorFine, P::Full],
+        }
     }
-    let (disp_t, disp_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
-    if let Some(spec_t) = controls::find("wb.irTemp") {
-        let out_t = crate::widgets::slider(ui, spec_t, disp_t, true, None);
-        apply_slider_out(app, spec_t, out_t, |app, v| {
-            let (ir_t, ir_ti) = ir_wb_from_display(v, disp_ti, perm);
-            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
-        });
+
+    fn default_preset(self, d: &DevelopSettings) -> lightcraft_develop::ir_wb::IrWbScalePreset {
+        use lightcraft_develop::ir_wb::IrWbScalePreset as P;
+        match self {
+            Self::Aerochrome => P::AerochromeFine,
+            Self::SuperBlue => P::SuperBlueFine,
+            Self::FalseColor | Self::GeneralColor => {
+                if d.wb.ir_anchor.is_some() {
+                    P::FalseColorFine
+                } else {
+                    P::Full
+                }
+            }
+        }
     }
-    if let Some(spec_ti) = controls::find("wb.irTint") {
-        let out_ti = crate::widgets::slider(ui, spec_ti, disp_ti, true, None);
-        apply_slider_out(app, spec_ti, out_ti, |app, v| {
-            let (ir_t, ir_ti) = ir_wb_from_display(disp_t, v, perm);
-            app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
-        });
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Aerochrome => "aerochrome",
+            Self::SuperBlue => "superBlue",
+            Self::FalseColor => "falseColor",
+            Self::GeneralColor => "generalColor",
+        }
     }
 }
 
-pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, develops_raw: bool, raw_kelvin: bool) {
+pub(crate) fn ir_wb_sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    ir_wb_sliders_for(app, ui, d, IrWbContext::GeneralColor);
+}
+
+pub(crate) fn ir_wb_sliders_for(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, ctx_kind: IrWbContext) {
+    use lightcraft_develop::controls::{self, ControlSpec, Section as CtrlSec, Track};
+    use lightcraft_develop::ir_wb::{IrWbAxis, IrWbScalePreset, available_fine_range, fine_offset_from_slider};
+    use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
+
+    let t = Tokens::get(ui.ctx());
+    let mode_key = egui::Id::unique(("irWbScaleMode", ctx_kind.key()));
+    let selected: IrWbScalePreset = ui.data(|m| m.get_temp(mode_key)).unwrap_or_else(|| ctx_kind.default_preset(d));
+    let perm = active_channel_permutation(d);
+    let anchor = d.wb.ir_anchor.unwrap_or([d.wb.ir_temp, d.wb.ir_tint]);
+    let (anc_t, anc_ti) = ir_wb_to_display(anchor[0], anchor[1], perm);
+    let (disp_t, disp_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+    let off_t = fine_offset_from_slider(anc_t, disp_t, IrWbAxis::Temp);
+    let off_ti = fine_offset_from_slider(anc_ti, disp_ti, IrWbAxis::Tint);
+
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 2 }).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for &preset in ctx_kind.presets() {
+                if text_button(ui, &format!("irWbScale:{}:{}", ctx_kind.key(), preset.label()), preset.label(), selected == preset)
+                    .on_hover_text(crate::i18n::tr("Switch between anchored log-gain fine trim and full ±200 IR white-balance scale"))
+                    .clicked()
+                {
+                    ui.data_mut(|m| m.insert_temp(mode_key, preset));
+                }
+            }
+        });
+    });
+
+    if selected == IrWbScalePreset::Full {
+        if perm == [0, 1, 2] {
+            control(app, ui, d, "wb.irTemp", true);
+            control(app, ui, d, "wb.irTint", true);
+        } else {
+            if let Some(spec_t) = controls::find("wb.irTemp") {
+                let out_t = crate::widgets::slider(ui, spec_t, disp_t, true, None);
+                apply_slider_out(app, spec_t, out_t, |app, v| {
+                    let (ir_t, ir_ti) = ir_wb_from_display(v, disp_ti, perm);
+                    app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+                });
+            }
+            if let Some(spec_ti) = controls::find("wb.irTint") {
+                let out_ti = crate::widgets::slider(ui, spec_ti, disp_ti, true, None);
+                apply_slider_out(app, spec_ti, out_ti, |app, v| {
+                    let (ir_t, ir_ti) = ir_wb_from_display(disp_t, v, perm);
+                    app.run("develop.set", json!({"values": {"wb.irTemp": ir_t, "wb.irTint": ir_ti}}))
+                });
+            }
+        }
+    } else {
+        let win_t = selected.window_temp();
+        let win_ti = selected.window_tint();
+        let (lo_t, hi_t) = available_fine_range(anc_t, win_t, IrWbAxis::Temp);
+        let (lo_ti, hi_ti) = available_fine_range(anc_ti, win_ti, IrWbAxis::Tint);
+        let base_text = if d.wb.ir_anchor.is_some() {
+            crate::i18n::tr_format!("Base: Temp {temp:+.1} · Tint {tint:+.1}", temp = anc_t, tint = anc_ti)
+        } else {
+            crate::i18n::tr_format!("Base: Current ({temp:+.1} · {tint:+.1})", temp = anc_t, tint = anc_ti)
+        };
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 2 }).show(ui, |ui| {
+            ui.label(egui::RichText::new(base_text).size(11.0).color(t.text_dim));
+        });
+        let fine_temp_spec = ControlSpec {
+            id: "wb.irFineTemp",
+            label: "Fine Temp",
+            section: CtrlSec::Color,
+            min: -win_t,
+            max: win_t,
+            default: 0.0,
+            step: selected.step(),
+            decimals: 1,
+            track: Track::Temp,
+        };
+        let fine_tint_spec = ControlSpec {
+            id: "wb.irFineTint",
+            label: "Fine Tint",
+            section: CtrlSec::Color,
+            min: -win_ti,
+            max: win_ti,
+            default: 0.0,
+            step: selected.step(),
+            decimals: 1,
+            track: Track::Tint,
+        };
+        let out_t = crate::widgets::slider(ui, &fine_temp_spec, off_t.clamp(-win_t, win_t), true, None);
+        apply_slider_out(app, &fine_temp_spec, out_t, |app, v| app.run("develop.irWbTrim", json!({"tempOffset": v, "windowTemp": win_t})));
+        let out_ti = crate::widgets::slider(ui, &fine_tint_spec, off_ti.clamp(-win_ti, win_ti), true, None);
+        apply_slider_out(app, &fine_tint_spec, out_ti, |app, v| app.run("develop.irWbTrim", json!({"tintOffset": v, "windowTint": win_ti})));
+
+        let temp_limited = lo_t > -win_t + 1e-3 || hi_t < win_t - 1e-3;
+        let tint_limited = lo_ti > -win_ti + 1e-3 || hi_ti < win_ti - 1e-3;
+        if temp_limited || tint_limited {
+            let msg = if temp_limited && tint_limited {
+                crate::i18n::tr_format!(
+                    "▲ ±200 limit: Temp {tl:+.1}..{th:+.1} · Tint {il:+.1}..{ih:+.1}",
+                    tl = lo_t,
+                    th = hi_t,
+                    il = lo_ti,
+                    ih = hi_ti
+                )
+            } else if temp_limited {
+                crate::i18n::tr_format!("▲ ±200 limit: Temp {tl:+.1}..{th:+.1}", tl = lo_t, th = hi_t)
+            } else {
+                crate::i18n::tr_format!("▲ ±200 limit: Tint {il:+.1}..{ih:+.1}", il = lo_ti, ih = hi_ti)
+            };
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 2 }).show(ui, |ui| {
+                let r = ui.label(egui::RichText::new(msg).size(11.0).color(t.accent));
+                register(ui, "notice:irWbLimit", r.rect);
+                crate::widgets::announce_live(&r);
+            });
+        }
+    }
+
+    let has_offset = d.wb.ir_anchor.is_some() && (off_t.abs() > 0.01 || off_ti.abs() > 0.01);
+    let has_base =
+        d.wb.mode != lightcraft_develop::WbMode::AsShot || d.wb.ir_temp.abs() > 1e-6 || d.wb.ir_tint.abs() > 1e-6 || d.wb.ir_anchor.is_some();
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_enabled_ui(has_offset, |ui| {
+                if text_button(ui, "irWbClearOffset", "Clear Offset", false)
+                    .on_hover_text(crate::i18n::tr(
+                        "Return to the saved WB anchor (zero fine offset only; keeps Exposure, Contrast, Channel Mixer, and Style)",
+                    ))
+                    .clicked()
+                {
+                    run(app, ui, "develop.irWbClearOffset", json!({}));
+                }
+            });
+            ui.add_enabled_ui(has_base, |ui| {
+                if text_button(ui, "irWbResetBase", "Reset Base", false)
+                    .on_hover_text(crate::i18n::tr(
+                        "Reset White Balance and fine anchor to As Shot without touching Channel Mixer, Exposure, Contrast, or Style",
+                    ))
+                    .clicked()
+                {
+                    run(app, ui, "develop.irWbResetBase", json!({}));
+                }
+            });
+        });
+    });
+}
+
+pub(super) fn wb_controls(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    d: &DevelopSettings,
+    develops_raw: bool,
+    raw_kelvin: bool,
+    ctx_kind: IrWbContext,
+) {
     if develops_raw && !is_dcp_id(&d.profile.id) {
-        ir_wb_sliders(app, ui, d);
+        ir_wb_sliders_for(app, ui, d, ctx_kind);
     } else if raw_kelvin {
         control(app, ui, d, "wb.temp", true);
         control(app, ui, d, "wb.tint", true);
@@ -172,15 +342,7 @@ pub(super) fn wb_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
     }
 }
 
-pub(super) fn picker_bar_with_wb_tip(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    wb_id: &str,
-    mixer_id: &str,
-    reset_id: &str,
-    reset_section: &str,
-    wb_tip: &str,
-) {
+pub(super) fn picker_bar_with_wb_tip(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, wb_tip: &str) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             let wb_active = app.ui.tool == "wbPicker";
@@ -209,25 +371,25 @@ pub(super) fn picker_bar_with_wb_tip(
                     app.toast(ui.ctx(), e);
                 }
             }
-            if text_button(ui, reset_id, "Reset", false)
-                .on_hover_text(crate::i18n::tr("Reset White Balance to As Shot and clear the Channel Mixer / active IR look"))
+            if text_button(ui, reset_id, "Reset WB & Mix", false)
+                .on_hover_text(crate::i18n::tr(
+                    "Reset ONLY White Balance (to As Shot, clearing fine anchor), Channel Mixer, active IR mix, and Chrome E-6 finish/roll-off; preserves manual Contrast, Exposure, Vibrance, Saturation, Curves, Grain, and Look Presets",
+                ))
                 .clicked()
             {
-                let _ = reset_section;
                 let _ = app.run("develop.irReset", json!({}));
             }
         });
     });
 }
 
-pub(super) fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str, reset_section: &str) {
+pub(super) fn picker_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, wb_id: &str, mixer_id: &str, reset_id: &str) {
     picker_bar_with_wb_tip(
         app,
         ui,
         wb_id,
         mixer_id,
         reset_id,
-        reset_section,
         "White Balance Selector (W) — pick foliage or grey to neutralize (works with Color or an IR DCP)",
     );
 }
@@ -398,8 +560,8 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
     );
 
     sub_title(ui, "White Balance");
-    picker_bar(app, ui, "irFcWbPicker", "irFcMixerPicker", "irFcResetMixer", "channelMixer");
-    wb_controls(app, ui, d, develops_raw, raw_kelvin);
+    picker_bar(app, ui, "irFcWbPicker", "irFcMixerPicker", "irFcResetMixer");
+    wb_controls(app, ui, d, develops_raw, raw_kelvin, IrWbContext::FalseColor);
     control(app, ui, d, "light.exposure", true);
 
     let active_spec = active_hub_ir_mix(d);
@@ -453,7 +615,7 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
 }
 
 fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
-    picker_bar(app, ui, "irMonoWbPicker", "irMonoMixerPicker", "irMonoResetMixer", "channelMixer");
+    picker_bar(app, ui, "irMonoWbPicker", "irMonoMixerPicker", "irMonoResetMixer");
 
     let active_id = active_hub_ir_mix(d).map(|s| s.id);
     let monos: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| s.family == "mono" && !s.filters.contains(&"superblue")).collect();
@@ -519,8 +681,55 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
     }
 }
 
+fn hidden_adjustments_banner(app: &mut LightcraftApp, ui: &mut egui::Ui, edition: lightcraft_engine::ir_edition::IrEdition, d: &DevelopSettings) {
+    let hidden = lightcraft_engine::ir_edition::detect_hidden_adjustments(edition, d);
+    if hidden.is_empty() {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .fill(t.inset)
+        .stroke(Stroke::new(1.0, t.accent))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .outer_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 6 })
+        .show(ui, |ui| {
+            let heading =
+                ui.label(egui::RichText::new(crate::i18n::tr("▲ Active adjustments from another mode")).font(t.semibold(12.0)).color(t.text));
+            register(ui, "notice:irHiddenAdjustments", heading.rect);
+            crate::widgets::announce_live(&heading);
+            ui.label(
+                egui::RichText::new(crate::i18n::tr(
+                    "Rendered faithfully from saved edits. Open a copy in LightCraft IR to edit every mode, or clear an item below:",
+                ))
+                .size(11.0)
+                .color(t.text_dim),
+            );
+            ui.add_space(4.0);
+            for (idx, item) in hidden.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("• {} — {}", item.label, item.detail)).size(11.0).color(t.text_label));
+                    if text_button(ui, &format!("irHiddenClear:{}:{idx}", item.kind), item.action_label, false).clicked() {
+                        let params = match (item.action_command, item.action_scope) {
+                            ("develop.resetSection", Some(sec)) => json!({"section": sec}),
+                            ("develop.irClearStyle", Some(sc)) => json!({"scope": sc}),
+                            _ => json!({}),
+                        };
+                        if let Err(e) = app.run(item.action_command, params) {
+                            app.toast(ui.ctx(), e);
+                        }
+                    }
+                });
+            }
+        });
+}
+
 /// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    use lightcraft_engine::ir_edition::{IrEdition, IrWorkspace};
+    let edition = IrEdition::current();
+    hidden_adjustments_banner(app, ui, edition, d);
+
     let updated = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) && follow_photo(app, id);
     if app.ui.ir_keyword_navigation.conflict() {
         let response = ui.label(crate::i18n::tr("Keywords match multiple IR sections. Open a section below."));
@@ -530,11 +739,23 @@ pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings,
         crate::widgets::announce_live(&response);
     }
     let reveal = if updated { app.ui.ir_keyword_navigation.section } else { None };
-    ir_section(app, ui, Section::Debayer, "MONO / DEBAYER", reveal, |app, ui| super::debayer::section_body(app, ui, id));
-    ir_section(app, ui, Section::FalseColor, "IR-FALSE-COLOR", reveal, |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
-    ir_section(app, ui, Section::Mono, "IR-MONO", reveal, |app, ui| mono_section(app, ui, d));
-    ir_section(app, ui, Section::Aerochrome, "AEROCHROME", reveal, |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
-    ir_section(app, ui, Section::SuperBlue, "IR-SUPERBLUE", reveal, |app, ui| super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin));
+    if edition.allows(IrWorkspace::MonoDebayer) {
+        ir_section(app, ui, Section::Debayer, "MONO / DEBAYER", reveal, |app, ui| super::debayer::section_body(app, ui, id));
+    }
+    if edition.allows(IrWorkspace::IrFalseColor) {
+        ir_section(app, ui, Section::FalseColor, "IR-FALSE-COLOR", reveal, |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
+    }
+    if edition.allows(IrWorkspace::IrMono) {
+        ir_section(app, ui, Section::Mono, "IR-MONO", reveal, |app, ui| mono_section(app, ui, d));
+    }
+    if edition.allows(IrWorkspace::IrChrome) {
+        ir_section(app, ui, Section::Aerochrome, "AEROCHROME", reveal, |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
+    }
+    if edition.allows(IrWorkspace::IrSuperBlue) {
+        ir_section(app, ui, Section::SuperBlue, "IR-SUPERBLUE", reveal, |app, ui| {
+            super::ir_superblue::body(app, ui, d, id, develops_raw, raw_kelvin)
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1016,6 +1237,36 @@ mod tests {
         h.app.run("view.legacyDcpSelection", json!({"on": true})).unwrap();
         h.settle(SETTLE);
         assert!(widget(&h, &ir_cell).is_some(), "legacy Infrared Temp DCP must appear once Enable DCP selection (legacy) is on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_adjustment_banner_and_fine_wb_controls_work_via_commands() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("fine-wb-banner");
+        let pid = h.app.session.active().unwrap();
+        // Cross-mode conflict: apply SuperBlue + Chrome style + B&W treatment.
+        h.app.run("develop.superBlueLook", json!({"base": "sb-snow-cobalt"})).unwrap();
+        h.app.run("develop.irChromeStyle", json!({"style": "true-crimson", "amount": 100.0})).unwrap();
+        h.app.run("develop.treatment", json!({"bw": true})).unwrap();
+        h.app.run("section.irSuperBlue", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+
+        assert!(widget(&h, "notice:irHiddenAdjustments").is_some(), "cross-mode banner must be visible");
+        assert!(widget(&h, "slider:wb.irFineTemp").is_some(), "SuperBlue defaults to Fine WB slider");
+        assert!(widget(&h, "slider:wb.irFineTint").is_some());
+        assert!(widget(&h, "button:irWbClearOffset").is_some());
+        assert!(widget(&h, "button:irWbResetBase").is_some());
+
+        // Switching to Full ±200 exposes the raw wide IR WB sliders.
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irWbScale:superBlue:Full ±200"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some());
+
+        // One-click clear removes Chrome style and leaves SuperBlue base intact.
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irHiddenClear:chromeStyle:0"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(h.app.session.develop_of(pid).unwrap().ir_style.is_none());
+        assert!(h.app.session.develop_of(pid).unwrap().ir_mix.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

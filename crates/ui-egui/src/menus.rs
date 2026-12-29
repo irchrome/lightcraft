@@ -46,7 +46,16 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         // the selection, or the active photo when nothing is selected (what the command falls back to)
         "map.pasteCoordinates" => app.ui.map.copied_gps.is_some() && (!app.session.selection.ids.is_empty() || app.session.active().is_some()),
         "panel.map" | "map.navigator" | "map.filterBar" | "map.legend" | "map.lock" | "tool.wbOptions" => true,
-        s if s.starts_with("panel.") || s.starts_with("tool.") || s.starts_with("section.") => app.session.active().is_some() || s == "panel.close",
+        "panel.debayer" => {
+            app.session.active().is_some()
+                && lightcraft_engine::ir_edition::IrEdition::current().allows(lightcraft_engine::ir_edition::IrWorkspace::MonoDebayer)
+        }
+        s if s.starts_with("section.") => {
+            let allowed = lightcraft_engine::ir_edition::IrWorkspace::from_section_id(&s["section.".len()..])
+                .is_none_or(|ws| lightcraft_engine::ir_edition::IrEdition::current().allows(ws));
+            app.session.active().is_some() && allowed
+        }
+        s if s.starts_with("panel.") || s.starts_with("tool.") => app.session.active().is_some() || s == "panel.close",
         "app.export" | "dialog.export" | "dialog.createPreset" | "dialog.rename" | "dialog.captureTime" | "dialog.copySettings" => {
             app.session.active().is_some()
         }

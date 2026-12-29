@@ -97,7 +97,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, id_prefix
     let selected_cat: String = ui.data(|m| m.get_temp(cat_key)).unwrap_or_else(|| "All".to_string());
 
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
+        ui.label(
+            RichText::new(crate::i18n::tr("Replaces treatment (B&W), light, vignette, grain, mono film; keeps debayer, WB, and mixer."))
+                .size(10.5)
+                .color(t.text_dim),
+        );
         ui.spacing_mut().item_spacing.y = 4.0;
+        let has_mono_look = d.treatment == Treatment::Bw
+            || !d.mono.is_default()
+            || d.ir_style.as_ref().is_some_and(|st| st.kind == lightcraft_develop::IrStyleKind::MonoLook);
         ui.horizontal_wrapped(|ui| {
             for cat in CATEGORIES {
                 if text_button(ui, &format!("{id_prefix}Cat:{cat}"), cat, selected_cat == cat)
@@ -107,6 +115,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut Ui, d: &DevelopSettings, id_prefix
                     ui.data_mut(|m| m.insert_temp(cat_key, cat.to_string()));
                 }
             }
+            ui.add_enabled_ui(has_mono_look, |ui| {
+                if text_button(ui, &format!("{id_prefix}ClearLook"), "Clear Film Look", false)
+                    .on_hover_text(crate::i18n::tr("Return treatment to Color and clear Mono film look settings"))
+                    .clicked()
+                    && let Err(e) = app.run("develop.irClearStyle", json!({"scope": "monoLook"}))
+                {
+                    app.toast(ui.ctx(), e);
+                }
+            });
         });
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 3.0;

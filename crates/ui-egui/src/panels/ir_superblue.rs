@@ -15,7 +15,7 @@ use lightcraft_pipeline::ir_swap::catalog::{HUB_IR_MIXES, HubIrMixSpec};
 use serde_json::json;
 
 use super::edit::{control, sub_title};
-use super::ir_edit::{is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
+use super::ir_edit::{IrWbContext, is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
 use super::ir_mix::{render_group, run};
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -123,10 +123,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id:
         "irSbWbPicker",
         "irSbMixerPicker",
         "irSbResetMixer",
-        "channelMixer",
         "White Balance Selector (W) — pick white clouds or neutral grey (not foliage)",
     );
-    wb_controls(app, ui, d, develops_raw, raw_kelvin);
+    wb_controls(app, ui, d, develops_raw, raw_kelvin, IrWbContext::SuperBlue);
     control(app, ui, d, "light.exposure", true);
 
     let active_look = active_superblue_look(d);

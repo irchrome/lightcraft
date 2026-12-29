@@ -169,6 +169,10 @@ fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: 
             ("masking", Icon::Mask, RightPanel::Masking, "Masking (M)"),
             ("redeye", Icon::Eye, RightPanel::RedEye, "Red Eye"),
         ] {
+            if id == "debayer" && !lightcraft_engine::ir_edition::IrEdition::current().allows(lightcraft_engine::ir_edition::IrWorkspace::MonoDebayer)
+            {
+                continue;
+            }
             let on = app.ui.right == panel || (panel == RightPanel::Edit && app.ui.right == RightPanel::Profiles);
             let response = icon_button(ui, id, icon, sz, on, has_photo || on, tip);
             panel_menu(app, ui, &response, Panel::Tools);

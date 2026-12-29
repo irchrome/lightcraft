@@ -9,8 +9,8 @@
 //! `mixer` HSL sliders and unrelated `PointColor` / curve edits untouched.
 
 use lightcraft_develop::{
-    Calibration, ChannelMixer, ColorAdj, ColorGrading, DevelopSettings, Effects, Grain, Hsl, Light, MAX_POINT_COLORS, Mixer, PointColor, ToneCurve,
-    Vignette, VignetteStyle, Wheel, controls::WB_MIN_TEMP,
+    Calibration, ChannelMixer, ColorAdj, ColorGrading, DevelopSettings, Effects, Grain, Hsl, IrStyleKind, IrStyleState, Light, MAX_POINT_COLORS,
+    Mixer, PointColor, ToneCurve, Vignette, VignetteStyle, Wheel, controls::WB_MIN_TEMP,
 };
 use lightcraft_geom::Point;
 use lightcraft_raster::Rgb32f;
@@ -56,6 +56,13 @@ pub fn find_extra_chrome_spec(id: &str) -> Option<&'static HubIrMixSpec> {
     } else {
         None
     }
+}
+
+/// Returns the fork-defined IR Chrome spec (`own-80a-native` or `own-aerochrome-e6-deep`) if it
+/// is the active IR mix matching `d.channel_mixer`.
+pub fn active_extra_chrome_spec(d: &DevelopSettings) -> Option<&'static HubIrMixSpec> {
+    let spec = active_hub_ir_mix(d)?;
+    find_extra_chrome_spec(spec.id)
 }
 
 /// Smooth filmic highlight shoulder curve compressing hot highlights on sunlit IR foliage.
@@ -1063,6 +1070,9 @@ pub fn clear_chrome_style(d: &mut DevelopSettings) {
     d.effects = Effects::default();
     d.vignette = Vignette::default();
     d.grain = Grain { seed, ..Grain::default() };
+    if d.ir_style.as_ref().is_some_and(|st| st.kind == IrStyleKind::ChromeStyle) {
+        d.ir_style = None;
+    }
 }
 
 fn write_chrome_style(d: &mut DevelopSettings, style: IrChromeStyle, amount: f64) {
@@ -1215,6 +1225,22 @@ pub fn active_chrome_style(d: &DevelopSettings) -> Option<IrChromeStyle> {
     active_chrome_style_with_amount(d).map(|(s, _)| s)
 }
 
+/// Returns `(style, amount, modified)` using exact preset matching first (`modified = false`),
+/// then falling back to recorded [`IrStyleState`] provenance (`modified = true`) so UI/CLI know
+/// when a curated style has been tweaked away from its stock sliders.
+pub fn active_or_recorded_chrome_style(d: &DevelopSettings) -> Option<(IrChromeStyle, f64, bool)> {
+    if let Some((style, amount)) = active_chrome_style_with_amount(d) {
+        return Some((style, amount, false));
+    }
+    let st = d.ir_style.as_ref()?;
+    if st.kind != IrStyleKind::ChromeStyle {
+        return None;
+    }
+    let style = IrChromeStyle::from_id(&st.id)?;
+    let amount = if st.amount.is_finite() { (st.amount / 100.0).clamp(0.0, 2.0) } else { 1.0 };
+    Some((style, amount, true))
+}
+
 /// Applies `style` at `amount` (`1.0` = 100%, clamped to `0.0..=2.0`) with clean non-stacking and
 /// toggle semantics:
 /// - Applying the exact already-active `(style, amount)` toggles it off back to neutral style fields.
@@ -1235,6 +1261,7 @@ pub fn apply_chrome_style(d: &mut DevelopSettings, style: IrChromeStyle, amount:
         return false;
     }
     write_chrome_style(d, style, a);
+    d.ir_style = Some(IrStyleState { kind: IrStyleKind::ChromeStyle, id: style.id().to_string(), amount: (a * 100.0).round() });
     true
 }
 

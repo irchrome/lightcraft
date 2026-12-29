@@ -1,6 +1,6 @@
 # LightCraft IR — 2027 Strategy & Roadmap
 
-> **Status:** Active plan · **Latest release:** `v0.24.0-ir.1-beta.2` (`ir` branch on upstream `v0.24.0`) · **Updated:** 2026-12-28
+> **Status:** Active plan · **Latest release:** `v0.24.0-ir.1-beta.2` (`ir` branch on upstream `v0.24.0`) · **Updated:** 2026-12-29
 >
 > This document tracks **LightCraft IR** fork strategy and 2027 milestones. Upstream parity tracking stays untouched in [`ROADMAP.md`](../ROADMAP.md).
 
@@ -8,7 +8,7 @@
 
 **Library ownership.** After closing one editor, try opening its library from another edition. It must refuse before any catalog write. Verify that same-edition updates, moves, multiple series libraries, explicit paths and recent lists preserve ownership. Keep older unmarked libraries intact until a separate copy-and-verify migration is available. Include the original editor's recent list and file associations in release qualification.
 
-**Desktop pilot.** Evaluate the red-foliage and monochrome workflows sequentially before expanding to the other editions. Allow one participating desktop per user across editions and repeated launches. Test both launch orders with the original through the common launcher, simultaneous attempts, recovery after a crash and a single-edition rollback. Keep edition settings and libraries separate. Defer concurrent editing and live handoff between windows. Development and independent headless tests can still run in parallel.
+**Desktop pilot.** Evaluate the red-foliage and monochrome workflows sequentially before expanding to the other editions. Allow one participating desktop per user across editions and repeated launches. Test both launch orders with the original through the common launcher, simultaneous attempts, recovery after a crash and a single-edition rollback. Keep edition settings and libraries separate. Defer concurrent editing and live handoff between windows. Development and independent headless tests can still run in parallel. Stage B (`IR-05`–`IR-09`: per-edition library ownership and single-desktop lock, edition-scoped tools and hidden-edit guardrails, 4-action reset contract, anchored log-gain Fine WB with dual resets, non-invasive build fingerprints with single-edition rollback rehearsal, and reference RAW WB protocol) is verified on `ir`.
 
 **Backlog — LightCraft UV edition.** A dedicated **LightCraft UV (320–400 nm)** desktop edition (`edition-uv`) is queued in the post-pilot backlog, not built yet. Splitting it out depends on the pilot decision (`IR-12`) and completing UV IR-leak calibration research (`IR-22`).
 

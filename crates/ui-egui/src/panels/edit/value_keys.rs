@@ -58,7 +58,7 @@ fn tools_available(app: &LightcraftApp, ctx: &egui::Context) -> bool {
 
 /// A Develop control's readout: a control spec, or one of the white balance rows that have none.
 fn develop_control(name: &str) -> bool {
-    controls::find(name).is_some() || matches!(name, "wb.tempRel" | "wb.tintRel")
+    controls::find(name).is_some() || matches!(name, "wb.tempRel" | "wb.tintRel" | "wb.irFineTemp" | "wb.irFineTint")
 }
 
 /// Walk the tracks in panel order, skipping closed sections and disabled controls. The hit
