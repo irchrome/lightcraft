@@ -1,5 +1,11 @@
 # What's new in LightCraft IR
 
+## Unreleased
+
+- Each native edition now has a separate default library and recent list. Within one edition, create and switch between as many series libraries as you like; opening another edition's library tells you which edition owns it. Keep the whole library folder together when moving or backing it up. Existing untagged libraries stay with their original editor.
+
+- The desktop pilot allows one LightCraft editor at a time per user. Close the current editor before opening another edition. For the original desktop, use the Stable fork's `--launch-original` shortcut described in the README. A directly launched older binary cannot enforce the rule.
+
 ## LightCraft IR 0.24.0-ir.1-beta.2
 
 ### IR Highlight Continuity, GFX 50 Spectral Matrices & Aerochrome v0.24 Recalibration

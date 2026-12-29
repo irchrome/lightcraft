@@ -7,18 +7,28 @@ USAGE: lightcraft [OPTIONS] [FILES/FOLDERS…]   (files and folders are imported
                                                folder opens that library)
 
 OPTIONS:
+  --launch-original PATH
+                   run the original LightCraft executable by absolute path under the same desktop lock
+                   (Stable only, use this option alone)
   --library DIR    open (or create) this library (env LIGHTCRAFT_LIBRARY; default: the last library opened, or
                    a list of the recent ones with Settings > General > At launch: Ask me or Alt/Option held,
-                   else LightCraft Library in your Pictures folder)
+                   else this edition's folder under LightCraft IR Libraries in Pictures)
   --no-demo        don't seed a new library with the procedural demo photos
-  --memory         throwaway in-memory session (alias --demo); nothing is saved
+  --memory         throwaway in-memory session (alias --demo), no library or settings saved
   --control PORT   serve the JSON-lines control channel on 127.0.0.1:PORT (env LIGHTCRAFT_CONTROL_PORT;
                    see docs/control-protocol.md)
   --no-update-check
                    skip the Stable release check at startup for this run; manual checks still work
   --version, --help
 
+Only one participating LightCraft desktop can run per user, including memory sessions.
+Close it before switching editions. A busy desktop causes exit code 3.
+The empty ~/.lightcraft-desktop.lock file stays in place. The OS releases the lock on exit.
+
 ENVIRONMENT:
+  LIGHTCRAFT_IR_FLAVOR=mono|irchrome|bwir-color|super-blue|ir   select the edition for this run.
+                   Each library belongs to one edition; create or open any series library within it.
+                   Use a new folder for an untagged library.
   LIGHTCRAFT_CONFIG_DIR=DIR   use this settings folder instead of the platform default (empty = no settings folder).
                    Without it, a portable.txt file next to the program puts the folder beside it (LightCraftData)
   LIGHTCRAFT_GPU_BACKEND=dx12|vulkan|metal|auto|off   graphics backend (default: DX12 on Windows, Metal on macOS,

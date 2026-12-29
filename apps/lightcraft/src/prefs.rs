@@ -43,16 +43,16 @@ pub(crate) fn as_remembered(
 /// Windows maximizes a remembered maximized window once it shows (see [`as_remembered`]).
 pub(crate) const MAXIMIZE_LATER: bool = cfg!(target_os = "windows");
 
-/// `<config>/ui.json`, the saved UI state and app settings — `None` when nothing is read or
+/// The current edition's `ui.json` — `None` when nothing is read or
 /// written: `LIGHTCRAFT_NO_PREFS` (tests, scripts) or no home folder.
 pub(crate) fn prefs_path() -> Option<std::path::PathBuf> {
     if std::env::var_os("LIGHTCRAFT_NO_PREFS").is_some() {
         return None;
     }
-    config_dir().map(|d| d.join("ui.json"))
+    config_dir().map(|d| lightcraft_engine::library::profile::settings_dir(&d).join("ui.json"))
 }
 
-/// The saved UI state and app settings (`<config>/ui.json`), if any, and a warning for the user
+/// The saved UI state and app settings, if any, and a warning for the user
 /// when the file exists but can't be used (issue #103): a damaged file is kept as
 /// `ui.json.corrupt-<unix time>` first, so the next save can't lose the library location in it;
 /// one that can't be read at all is not written this session (`keep_file`).

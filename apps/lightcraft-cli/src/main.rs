@@ -130,6 +130,9 @@ USAGE:
       are made in a new folder under DIR (default: the temp folder); nothing is written next to the
       photos. --files K reads only the first K files by name (a sample of a slow network folder).
   lightcraft-cli --version | --help
+
+Local libraries belong to one LIGHTCRAFT_IR_FLAVOR edition (default: ir). Create or open any
+series library within that edition, or choose a new folder for an untagged library.
 ";
 
 #[cfg(feature = "dhat-heap")]
@@ -176,6 +179,10 @@ fn launch_profile_refusal(args: impl Iterator<Item = String>) -> Option<String> 
 fn main() -> ExitCode {
     if let Some(refusal) = launch_profile_refusal(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned())) {
         eprintln!("{refusal}");
+        return ExitCode::from(2);
+    }
+    if let Err(reason) = lightcraft_ui_egui::ir_fork::select_library_profile() {
+        eprintln!("lightcraft-cli: {reason}");
         return ExitCode::from(2);
     }
     // `--features dhat-heap`: count allocations; the profile is written when `_heap` drops

@@ -1193,6 +1193,73 @@ fn devices_are_listed_and_imported_from() {
     assert_eq!(line["result"]["candidates"].as_array().map(Vec::len), Some(1), "{line}");
 }
 
+fn library_probe(path: &std::path::Path, edition: &str) -> std::process::Output {
+    Command::new(binary()).env("LIGHTCRAFT_IR_FLAVOR", edition).args(["run", "--library"]).arg(path).arg("library.info").output().unwrap()
+}
+
+#[test]
+fn library_ownership_survives_moves_supports_multiple_series_and_refuses_other_editions() {
+    let dir_a = tmp("edition-series-a");
+    let moved_a = tmp("edition-series-a-moved");
+    let dir_b = tmp("edition-series-b");
+    let created_a = library_probe(&dir_a, "bwir");
+    assert!(created_a.status.success(), "{}", String::from_utf8_lossy(&created_a.stderr));
+    let created_b = library_probe(&dir_b, "bwir");
+    assert!(created_b.status.success(), "{}", String::from_utf8_lossy(&created_b.stderr));
+    std::fs::rename(&dir_a, &moved_a).unwrap();
+    let reopened_a = library_probe(&moved_a, "false-color");
+    assert!(reopened_a.status.success(), "{}", String::from_utf8_lossy(&reopened_a.stderr));
+    let report: Value = serde_json::from_slice(&reopened_a.stdout).unwrap();
+    let snap = moved_a.join("catalog.snap");
+    let before = std::fs::read(&snap).unwrap();
+    let owner = moved_a.join("lightcraft-library.json");
+    let binding = std::fs::read(&owner).unwrap();
+    let recorded: Value = serde_json::from_slice(&binding).unwrap();
+    assert_eq!(report["result"]["libraryProfile"]["edition"], "bwir-color");
+    assert_eq!(recorded, json!({"schema": 1, "edition": "bwir-color"}));
+    let lock = moved_a.join("catalog.lock");
+    if lock.exists() {
+        std::fs::remove_file(&lock).unwrap();
+    }
+    for edition in ["mono", "irchrome", "ir-blue", "ir"] {
+        for path in [&moved_a, &snap] {
+            let denied = library_probe(path, edition);
+            let reason = String::from_utf8_lossy(&denied.stderr);
+            assert!(!denied.status.success() && reason.contains("bwir-color"), "{edition}: {reason}");
+            assert!(!lock.exists(), "must reject before locking a foreign catalog");
+            assert_eq!(std::fs::read(&owner).unwrap(), binding);
+            assert_eq!(std::fs::read(&snap).unwrap(), before);
+        }
+    }
+    assert!(library_probe(&snap, "bwir-color").status.success());
+    assert!(library_probe(&dir_b, "false-color").status.success());
+    std::fs::remove_dir_all(moved_a).unwrap();
+    std::fs::remove_dir_all(dir_b).unwrap();
+}
+
+#[test]
+fn a_missing_broken_or_newer_owner_is_never_repaired_automatically() {
+    let dir = tmp("legacy-library");
+    assert!(!library_probe(&dir, "mistyped-edition").status.success());
+    assert!(!dir.exists());
+    std::fs::create_dir(&dir).unwrap();
+    let snap = dir.join("catalog.snap");
+    std::fs::write(&snap, b"legacy catalog").unwrap();
+    let owner = dir.join("lightcraft-library.json");
+    for data in [None, Some("{"), Some(r#"{"schema":1,"edition":"mono","capture_group":"720nm"}"#), Some(r#"{"schema":999,"edition":"mono"}"#)] {
+        if let Some(data) = data {
+            std::fs::write(&owner, data).unwrap();
+        }
+        let denied = library_probe(&dir, "mono");
+        let reason = String::from_utf8_lossy(&denied.stderr);
+        assert!(!denied.status.success() && reason.contains("owner"), "{reason}");
+        assert_eq!(std::fs::read_to_string(&owner).ok().as_deref(), data);
+        assert_eq!(std::fs::read(&snap).unwrap(), b"legacy catalog");
+        assert!(!dir.join("catalog.lock").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Issue #99: a library open in one process (here `mcp --library`) is refused by a second one,
 /// with who has it and how to drive the running app instead; free again once the first exits.
 #[test]
@@ -1363,13 +1430,14 @@ fn snapshot_preserves_fractional_scale_rounding() {
 #[cfg(target_os = "linux")]
 #[test]
 fn snapshot_leaves_desktop_gpu_preferences_untouched() {
+    lightcraft_ui_egui::ir_fork::select_library_profile().unwrap();
     let dir = tmp("snapshot-desktop-preferences");
     let library = dir.join("library");
     let mut session = lightcraft_engine::Session::new().with_fs();
     session.open_library(&library, true).unwrap();
     drop(session);
     let config = dir.join("config");
-    let app_config = config.join("lightcraft");
+    let app_config = lightcraft_engine::library::profile::settings_dir(&config.join("lightcraft"));
     std::fs::create_dir_all(&app_config).unwrap();
     let ui_path = app_config.join("ui.json");
     let mut ui = lightcraft_ui_egui::UiState::default();

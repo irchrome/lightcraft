@@ -102,7 +102,11 @@ pub fn window_title(collection: Option<&str>) -> String {
 }
 
 fn name_owned() -> String {
-    name().to_owned()
+    if lightcraft_engine::library::profile::current().is_some() && !is_nightly() {
+        crate::ir_fork::window_title_override().unwrap_or_else(name).to_owned()
+    } else {
+        name().to_owned()
+    }
 }
 
 #[cfg(test)]

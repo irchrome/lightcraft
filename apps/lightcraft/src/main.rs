@@ -5,11 +5,11 @@
 //! The library (catalog, presets, thumbnail cache) lives in `--library DIR`, else
 //! `$LIGHTCRAFT_LIBRARY`, else — with Settings ▸ General ▸ At launch set to *Ask me*, or Alt/Option
 //! held as the window appears — the one chosen in a list of the recent libraries, else the library
-//! last opened, else `LightCraft Library` in the user's Pictures folder
+//! last opened in this edition, else its own folder under `LightCraft IR Libraries` in Pictures
 //! ([`lightcraft_engine::library::default_dir`], [`lightcraft_ui_egui::panels::library_problem::launch_plan`]); a new library starts with the
 //! procedural demo photos unless `--no-demo` or files are given. Files and folders on the command
-//! line are imported (duplicates are skipped). `--memory` runs an in-memory session that writes
-//! nothing (demo photos unless files are given; used by the README showcase scripts). A library
+//! line are imported (duplicates are skipped). `--memory` saves no settings or library. It shares
+//! the empty per-user desktop lock file with all other desktop sessions. A library
 //! that can't be opened is never replaced silently: the window says why and asks what to do
 //! (`lightcraft_ui_egui::panels::library_problem`).
 //!
@@ -34,6 +34,7 @@ mod build_flavor;
 #[cfg(target_os = "linux")]
 mod colord;
 mod control_server;
+mod desktop_lock;
 mod dialog_filter;
 mod editors;
 mod hdr_display;
@@ -507,6 +508,7 @@ struct AppOptions {
 #[derive(Debug, PartialEq)]
 enum AppCommand {
     Start(AppOptions),
+    Original(std::path::PathBuf),
     Version,
     Help,
 }
@@ -516,6 +518,13 @@ enum AppCommand {
 /// `-- files…`, so the first `--` ends the options and every later word is a file, even one spelled
 /// like an option.
 fn app_command(args: &[String], nightly: bool) -> Result<AppCommand, String> {
+    // An explicit Stable shortcut only. Never interpret a forwarded or dropped file as a program.
+    if !nightly
+        && let [flag, path] = args
+        && flag == "--launch-original"
+    {
+        return desktop_lock::original_path(path).map(AppCommand::Original);
+    }
     let mut options = AppOptions { seed_demo: true, ..AppOptions::default() };
     let mut args = args.iter();
     while let Some(argument) = args.next() {
@@ -569,6 +578,7 @@ fn main() -> eframe::Result {
         Ok(AppCommand::Start(options)) => {
             (options.files, options.control, options.library, options.seed_demo, options.in_memory, options.skip_update_check)
         }
+        Ok(AppCommand::Original(path)) => desktop_lock::run_original(&path),
         Ok(AppCommand::Version) => {
             println!("lightcraft {} ({})", env!("CARGO_PKG_VERSION"), lightcraft_ui_egui::ir_fork::fork_version());
             return Ok(());
@@ -582,6 +592,11 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    // All editions compete for the same lease before opening settings, libraries, or the renderer.
+    let mut desktop = Some(desktop_lock::acquire_or_exit());
+    if let Err(reason) = lightcraft_ui_egui::ir_fork::select_library_profile() {
+        desktop_lock::refuse(&reason, 2);
+    }
     // Nightly has no control server: the option and its port are still consumed, and ignored.
     if !nightly && let Some(value) = control {
         control_port = control_port_from("--control", Some(value));
@@ -920,6 +935,12 @@ fn main() -> eframe::Result {
             }),
         )
     }));
+    // Both GPU recovery paths start a new process. Release only on the actual hand-off,
+    // after the old window and session have finished. Otherwise retain the lease until exit.
+    let finish_for_restart = || {
+        nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+        drop(desktop.take());
+    };
     if came_up.load(std::sync::atomic::Ordering::Relaxed) {
         // the window was up: a panic that escaped it now is LightCraft stopping, typically the
         // window's renderer after the graphics driver reset the GPU (issue #1337: egui-wgpu panics
@@ -948,7 +969,6 @@ fn main() -> eframe::Result {
             // the window is gone but the library is saved: start again rather than stop
             // (the Nightly record is finished first, so the new process owns its own session
             // instead of joining this one's doomed record as a secondary)
-            let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
             // Not while launch files wait for the library chooser: the restart would drop them, and
             // choosing a library afterwards would import nothing. Without a marker on disk
             // (`LIGHTCRAFT_NO_PREFS`, a failed write) the restart is told to use the CPU itself.
@@ -959,7 +979,12 @@ fn main() -> eframe::Result {
             }
             // the library open now, else the launch's choice
             let library = RESTART_LIBRARY.lock().map_or_else(|_| restart_library.clone(), |l| l.clone());
-            if window_lost.is_some() && !in_memory && !files_held && !too_soon && restart_after_gpu_lost(library.as_deref(), !recorded, finish) {
+            if window_lost.is_some()
+                && !in_memory
+                && !files_held
+                && !too_soon
+                && restart_after_gpu_lost(library.as_deref(), !recorded, finish_for_restart)
+            {
                 return Ok(());
             }
             // (not "app creation error: …": the app had been created)
@@ -981,8 +1006,7 @@ fn main() -> eframe::Result {
         // the renderer never came up: start again, which tries the next one in the chain. The
         // Nightly record is finished first (a clean hand-off), so the new process owns its own
         // session instead of joining this one's doomed record as a secondary.
-        let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
-        if window_gpu::relaunch_after_failure(&win_files, gpu_off_unsaved, finish) {
+        if window_gpu::relaunch_after_failure(&win_files, gpu_off_unsaved, finish_for_restart) {
             log::error!("LightCraft could not open its window with {}: {e}; trying the next renderer", window_renderer.name());
             return Ok(());
         }

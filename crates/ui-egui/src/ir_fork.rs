@@ -21,6 +21,8 @@ pub const FORK_VERSION: &str = "0.24.0-ir.1-beta.2";
 /// Isolated test-build flavors installed alongside master `LightCraft IR.app`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TestFlavor {
+    /// Black-and-white and false-color edits from a color infrared sensor.
+    BwirColor,
     /// Side-by-side 0.24 Alpha build (`LightCraft IR 0.24 Alpha.app`).
     Alpha,
     /// Open AI Masking test build (`LightCraft SAM.app`).
@@ -39,6 +41,7 @@ impl TestFlavor {
     /// Canonical CLI/plist slug.
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::BwirColor => "bwir-color",
             Self::Alpha => "alpha",
             Self::Sam => "sam",
             Self::SuperBlue => "super-blue",
@@ -51,6 +54,7 @@ impl TestFlavor {
     /// Standalone `.app` / OS window title for Mission Control and the Dock.
     pub const fn app_name(self) -> &'static str {
         match self {
+            Self::BwirColor => "LightCraft BWIR + False Color",
             Self::Alpha => "LightCraft IR 0.24 Alpha",
             Self::Sam => "LightCraft SAM",
             Self::SuperBlue => "LightCraft SuperBlue",
@@ -63,6 +67,7 @@ impl TestFlavor {
     /// Full top-bar badge label (shape prefix + uppercase name so color is never the sole cue).
     pub const fn badge_label(self) -> &'static str {
         match self {
+            Self::BwirColor => "\u{25A0} BWIR + FALSE COLOR \u{00B7} TEST",
             Self::Alpha => "\u{25B2} 0.24 \u{00B7} ALPHA",
             Self::Sam => "\u{25C6} SAM \u{00B7} TEST",
             Self::SuperBlue => "\u{25B2} SUPER BLUE \u{00B7} TEST",
@@ -75,6 +80,7 @@ impl TestFlavor {
     /// Compact label used when narrow windows leave less room before the search box.
     pub const fn short_label(self) -> &'static str {
         match self {
+            Self::BwirColor => "\u{25A0} BWIR + FC",
             Self::Alpha => "\u{25B2} 0.24\u{03B1}",
             Self::Sam => "\u{25C6} SAM",
             Self::SuperBlue => "\u{25B2} SB",
@@ -87,6 +93,7 @@ impl TestFlavor {
     /// Bright 3 px top-edge stripe color across the entire window header.
     pub const fn stripe_color(self) -> Color32 {
         match self {
+            Self::BwirColor => Color32::from_rgb(34, 211, 238),
             Self::Alpha => Color32::from_rgb(245, 158, 11),     // Amber #F59E0B
             Self::Sam => Color32::from_rgb(16, 185, 129),       // Emerald #10B981
             Self::SuperBlue => Color32::from_rgb(56, 189, 248), // Electric Blue #38BDF8
@@ -99,6 +106,7 @@ impl TestFlavor {
     /// Solid pill background guaranteeing >= 8:1 WCAG contrast with pure white text in any theme.
     pub const fn pill_fill(self) -> Color32 {
         match self {
+            Self::BwirColor => Color32::from_rgb(22, 78, 99),
             Self::Alpha => Color32::from_rgb(120, 53, 15),     // #78350F (~9.4:1 vs white)
             Self::Sam => Color32::from_rgb(6, 95, 70),         // #065F46 (~8.0:1 vs white)
             Self::SuperBlue => Color32::from_rgb(30, 58, 138), // #1E3A8A (~10.7:1 vs white)
@@ -132,15 +140,23 @@ fn parse_flavor_str(raw: &str) -> Option<FlavorChoice> {
         | "lightcraft ir 0.23 alpha"
         | "lightcraft-ir-alpha" => Some(FlavorChoice::Test(TestFlavor::Alpha)),
         "sam" | "sam2" | "sam3" | "masks" | "art.irchrome.lightcraft-sam" | "lightcraft sam" => Some(FlavorChoice::Test(TestFlavor::Sam)),
-        "super-blue" | "superblue" | "super_blue" | "super-blue-ir" | "sb" | "art.irchrome.lightcraft-superblue" | "lightcraft superblue" => {
-            Some(FlavorChoice::Test(TestFlavor::SuperBlue))
+        "bwir-color" | "bwir" | "false-color" | "lightcraft bwir + false color" | "art.irchrome.lightcraft-bwir-color" => {
+            Some(FlavorChoice::Test(TestFlavor::BwirColor))
         }
+        "ir-blue"
+        | "super-blue"
+        | "superblue"
+        | "super_blue"
+        | "super-blue-ir"
+        | "sb"
+        | "art.irchrome.lightcraft-superblue"
+        | "lightcraft superblue" => Some(FlavorChoice::Test(TestFlavor::SuperBlue)),
         "irchrome" | "ir-chrome" | "aerochrome" | "chrome" | "art.irchrome.lightcraft-irchrome" | "lightcraft irchrome" => {
             Some(FlavorChoice::Test(TestFlavor::IrChrome))
         }
         "mono" | "monochrome" | "ir-mono" | "bw" | "art.irchrome.lightcraft-mono" | "lightcraft mono" => Some(FlavorChoice::Test(TestFlavor::Mono)),
         "dev" | "art.irchrome.lightcraft-dev" | "lightcraft dev" => Some(FlavorChoice::Test(TestFlavor::Dev)),
-        _ => Some(FlavorChoice::Test(TestFlavor::Dev)),
+        _ => None,
     }
 }
 
@@ -188,7 +204,10 @@ fn detect_from_bundle_path(exe_path: &Path) -> Option<FlavorChoice> {
             if lower.contains("sam") {
                 return Some(FlavorChoice::Test(TestFlavor::Sam));
             }
-            if lower.contains("superblue") || lower.contains("super blue") || lower.contains("super-blue") {
+            if lower.contains("bwir") || lower.contains("false color") {
+                return Some(FlavorChoice::Test(TestFlavor::BwirColor));
+            }
+            if lower.contains("superblue") || lower.contains("super blue") || lower.contains("super-blue") || lower.contains("ir blue") {
                 return Some(FlavorChoice::Test(TestFlavor::SuperBlue));
             }
             if lower.contains("irchrome") || lower.contains("aerochrome") {
@@ -257,6 +276,24 @@ fn resolve_flavor() -> Option<TestFlavor> {
 pub fn active_flavor() -> Option<TestFlavor> {
     static FLAVOR: OnceLock<Option<TestFlavor>> = OnceLock::new();
     *FLAVOR.get_or_init(resolve_flavor)
+}
+
+/// Desktop and headless hosts use the same normalized edition, including the same aliases.
+pub fn select_library_profile() -> Result<(), String> {
+    // Unknown names must never silently share a catalog with another build or the main edition.
+    let runtime = match std::env::var("LIGHTCRAFT_IR_FLAVOR") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err("LIGHTCRAFT_IR_FLAVOR must be valid text".into()),
+    };
+    if let Some(raw) = runtime.as_deref().filter(|v| !v.is_empty()).or(option_env!("LIGHTCRAFT_IR_FLAVOR"))
+        && !raw.is_empty()
+        && parse_flavor_str(raw).is_none()
+    {
+        return Err("Unknown LIGHTCRAFT_IR_FLAVOR. Choose a recognized edition before opening a library.".into());
+    }
+    let edition = active_flavor().map_or("ir", TestFlavor::slug);
+    lightcraft_engine::library::profile::select(edition)
 }
 
 /// Whether this build must isolate its settings and catalog directory under the Alpha profile root
@@ -512,7 +549,15 @@ mod tests {
 
     #[test]
     fn all_flavor_pills_exceed_wcag_aa_text_contrast_and_carry_distinct_labels() {
-        let flavors = [TestFlavor::Alpha, TestFlavor::Sam, TestFlavor::SuperBlue, TestFlavor::IrChrome, TestFlavor::Mono, TestFlavor::Dev];
+        let flavors = [
+            TestFlavor::Alpha,
+            TestFlavor::Sam,
+            TestFlavor::SuperBlue,
+            TestFlavor::IrChrome,
+            TestFlavor::Mono,
+            TestFlavor::BwirColor,
+            TestFlavor::Dev,
+        ];
         let white_lum = relative_luminance(Color32::WHITE);
         for (i, &f) in flavors.iter().enumerate() {
             let fill_lum = relative_luminance(f.pill_fill());

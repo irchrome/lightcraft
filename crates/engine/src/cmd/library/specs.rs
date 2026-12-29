@@ -2002,6 +2002,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({
                 "persistent": true,
                 "path": lib.dir.display().to_string(),
+                "libraryProfile": crate::library::profile::current().map(|edition| json!({"edition": edition})),
                 "photos": photos,
                 "albums": albums,
                 "seq": j.seq(),

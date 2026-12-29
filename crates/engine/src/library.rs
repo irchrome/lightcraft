@@ -41,16 +41,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, Interaction, LibrarySource, Result, Selection, Session};
 
+pub mod profile;
+
 /// Library directory name inside the user's Pictures folder.
 pub const DEFAULT_NAME: &str = "LightCraft Library";
 
 /// Whether `name` is one of a library folder's own files (`catalog.snap`, `catalog.log`, `catalog.lock`,
-/// `presets.json`, `view.json`, `prefs.json`), in any letter case.
+/// `lightcraft-library.json`, `presets.json`, `view.json`, `prefs.json`), in any letter case.
 pub fn is_own_file(name: &str) -> bool {
     [
         lightcraft_catalog::journal::SNAPSHOT,
         lightcraft_catalog::journal::LOG,
         lightcraft_catalog::lock::LOCK,
+        profile::FILE,
         "presets.json",
         "view.json",
         "prefs.json",
@@ -134,14 +137,15 @@ pub fn default_dir() -> Option<PathBuf> {
     // A Nightly profile opens its own library: an inherited LIGHTCRAFT_LIBRARY could otherwise point
     // Nightly's catalog at Stable's library (the launch-profile validator refuses that variable too).
     if let Some(root) = crate::config::profile_root() {
-        return Some(root.join("Library"));
+        let base = root.join("Library");
+        return Some(profile::default_folder(&base).unwrap_or(base));
     }
     if let Some(p) = std::env::var_os("LIGHTCRAFT_LIBRARY").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
     let home = pictures_home();
     let pictures = pictures_folder_in(home.as_deref(), desktop_pictures())?;
-    Some(default_dir_in(home.as_deref(), &pictures))
+    Some(profile::default_folder(&pictures).unwrap_or_else(|| default_dir_in(home.as_deref(), &pictures)))
 }
 
 /// The user's Pictures folder: the one the desktop names (`XDG_PICTURES_DIR` in `user-dirs.dirs`
@@ -1009,6 +1013,7 @@ impl Session {
             return Err(EngineError::Other(format!("{} is not a folder", dir.display())));
         }
         std::fs::read_dir(&dir).map_err(|e| EngineError::Other(format!("can't open library {}: {e}", dir.display())))?;
+        profile::check(&dir)?;
         // the library open in this session keeps its lock when reopened, if it was taken in the folder
         // at the path now (as in `open_library`); any other must be free
         let here = OpenedFolder::at(&dir).ok();
@@ -1050,6 +1055,7 @@ impl Session {
             return Err(EngineError::Other(format!("{} is not a LightCraft library", dir.display())));
         }
         let dir = resolve_dir(&dir)?;
+        profile::check(&dir)?;
         let catalog = FsStore::open(&dir).map_err(|e| EngineError::Other(format!("can't open library {}: {e}", dir.display())))?;
         // the folder `dir` names now: both stores write only while it still does (issue #3240)
         let folder = catalog.folder().clone();
@@ -1073,7 +1079,8 @@ impl Session {
         if let Some(note) = lock.as_ref().and_then(LibraryLock::note) {
             folder.vouch(note);
         }
-        if let Err(e) = self.open_stores(stores, seed_demo, &mut lock, Some(folder)) {
+        let bound = profile::bind(&dir, &folder);
+        if let Err(e) = bound.and_then(|()| self.open_stores(stores, seed_demo, &mut lock, Some(folder))) {
             if reusing && let Some(lib) = self.library.as_mut() {
                 lib.lock = lock.take();
             }
@@ -1086,6 +1093,9 @@ impl Session {
     /// this session's catalog. Not locked: the host guards against a second opener (see
     /// [`Session::open_library`] for directories).
     pub fn open_library_in(&mut self, stores: LibraryStores, seed_demo: bool) -> Result<&LoadReport> {
+        if stores.on_disk {
+            profile::check(&stores.dir)?;
+        }
         self.open_stores(stores, seed_demo, &mut None, None)?;
         self.loaded_report()
     }

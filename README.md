@@ -122,6 +122,31 @@ On macOS, add `--nikon-he` if you have a local LibRaw build in `~/Documents/_ven
 
 ## Compatibility & Licence
 
-Develop settings written by LightCraft IR store extra IR fields (`ir_mix`) that upstream LightCraft ignores and drops when saving — avoid editing the same library simultaneously with both builds.
+**Desktop pilot (unreleased).** You can install multiple editions side by side. Close the current LightCraft desktop before opening the next one. This includes a second copy, other IR flavors and in-memory sessions, even with separate libraries. The second launch exits with code 3 and leaves the first editor alone. Help, version queries and `lightcraft-cli` remain available.
+
+To include the original desktop, point its shortcut at the new Stable fork executable with `--launch-original` and the absolute path to the original `LightCraft.exe` (Windows) or `lightcraft` executable (Linux, or inside the macOS app bundle). Use the actual executable that stays running. The launcher holds the same lock while it waits. Older or upstream binaries started directly, including from old shortcuts and file associations, bypass this protection. Close any such session first.
+
+On Windows, a shortcut target with both paths quoted looks like this. Replace the two paths with your own.
+
+```text
+"C:\Apps\IR\lightcraft.exe" --launch-original "C:\Apps\Original\LightCraft.exe"
+```
+
+Keep the launcher running until the original editor closes. Killing the launcher or handing off to another unguarded process releases protection. An inaccessible lock file stops the new launch with code 1. Leave the empty lock file in the user's home directory in place.
+
+Keep separate libraries. Upstream LightCraft drops extra IR fields such as `ir_mix` when saving, even if the two editors run one after another.
+
+**Library ownership in the pilot.** A new native library remembers the edition that created it. The desktop and CLI refuse a different edition before locking or reading the catalog. Within one edition, you can create and switch between as many series libraries as you like. Moving the whole folder or updating the same edition preserves access. Keep `lightcraft-library.json` with the catalog, including in backups. An existing library with no owner, an unreadable marker or a newer marker format stays untouched. Open an older library with the version that created it. Use a fresh folder to start a new one.
+
+The default location is `Pictures/LightCraft IR Libraries/edition-<edition>`. Each edition has its own recent libraries and UI preferences. Choose the edition with `LIGHTCRAFT_IR_FLAVOR` (`mono`, `irchrome`, `bwir-color`, `super-blue` or `ir`). Changing the folder with `--library` or `LIGHTCRAFT_LIBRARY` still checks the owner edition.
+
+For example, launch MONO from PowerShell.
+
+```powershell
+$env:LIGHTCRAFT_IR_FLAVOR = 'mono'
+.\lightcraft.exe
+```
+
+The Stable launcher checks an explicit `LIGHTCRAFT_LIBRARY` before starting the original editor. An unmodified original can still open a marked library from its own menus or recent list. Keep the original in its own folder. The marker guards against mistakes in participating apps. It does not restrict filesystem access or the use of shared photos and sidecars.
 
 Licensed under `MIT OR Apache-2.0` ([`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE), [`NOTICE`](NOTICE)), as upstream. The ArtCraft name, wordmark, and logos are trademarks of the ArtCraft Team (`docs/brand/` is excluded per upstream's licence). Maintained independently by [Alexandr Korolev](https://cv.irchrome.art/) at [irchrome.art](https://irchrome.art) and [t.me/revvoensovet](https://t.me/revvoensovet); not affiliated with or endorsed by ArtCraft. No Adobe camera profiles, lens profiles, or third-party LUTs are included in this repository ([`assets/ATTRIBUTION.md`](assets/ATTRIBUTION.md)).

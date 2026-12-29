@@ -370,6 +370,14 @@ moves to the first one that can be opened once every check has answered, unless 
 Enter opens it and Escape quits (over an open library: closes the window and keeps it). `app.openLibrary {path}`
 opening a library ends it. While it shows, the settings are saved as usual (a removal is kept).
 
+In the IR desktop pilot each native library belongs to one edition. For example,
+`library.info` returns `libraryProfile: {"edition":"mono"}` for a persistent MONO
+library. A connected client uses the running editor's edition. Within that edition, users can
+create and switch between multiple series libraries. `app.openLibrary` refuses
+another edition's folder or catalog file and keeps the current library open. An existing unmarked
+catalog or an unreadable owner file also fails the check. Create a separate library with
+`app.newLibrary` in a fresh folder. Keep `lightcraft-library.json` with its library on backups and moves.
+
 `app.recentLibraries` returns `[{path, name, exists, checking, open, lastOpened}]`. `exists` is what the last
 background check found (`false`: moved, on a disconnected drive, not a folder or no longer a library; `null`: not
 checked yet, or the check couldn't tell, e.g. a folder that can't be listed, an unreadable catalog or a lookup that
