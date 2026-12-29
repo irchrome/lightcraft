@@ -98,6 +98,67 @@ pub(crate) fn sample_point_with(
     acc
 }
 
+/// Sample a normalized rectangle `(x0..=x1, y0..=y1)` for UV PTFE white balance, excluding pixels
+/// where any channel exceeds `clip_threshold` (e.g. `0.98`) so specular glare on PTFE never
+/// poisons the balance. Returns `(mean_rgb, clipped_fraction, total_samples)`.
+/// Falls back to the unfiltered mean when every pixel in the rectangle is clipped.
+pub(crate) fn sample_rect_unclipped_with(
+    src: &Rgb32f,
+    orientation: Orientation,
+    rect: [f64; 4],
+    clip_threshold: f32,
+    convert: impl Fn([f32; 3]) -> [f32; 3],
+) -> ([f32; 3], f64, usize) {
+    let [x0, y0, x1, y1] = rect;
+    let Some(o) = Oriented::new(src, orientation) else {
+        return ([0.0; 3], 0.0, 0);
+    };
+    let (ax, ay) = o.at(x0.min(x1), y0.min(y1));
+    let (bx, by) = o.at(x0.max(x1), y0.max(y1));
+    let (x_lo, x_hi) = (ax.clamp(0, o.width as isize - 1), bx.clamp(0, o.width as isize - 1));
+    let (y_lo, y_hi) = (ay.clamp(0, o.height as isize - 1), by.clamp(0, o.height as isize - 1));
+    let span_x = (x_hi - x_lo + 1).max(1);
+    let span_y = (y_hi - y_lo + 1).max(1);
+    // Stride large marquees to at most ~100×100 samples so dragging stays instant.
+    let step_x = (span_x / 100).max(1);
+    let step_y = (span_y / 100).max(1);
+    let mut acc_ok = [0.0f64; 3];
+    let mut acc_all = [0.0f64; 3];
+    let mut n_ok = 0usize;
+    let mut n_all = 0usize;
+    let mut y = y_lo;
+    while y <= y_hi {
+        let mut x = x_lo;
+        while x <= x_hi {
+            let c = convert(o.get(x, y));
+            if c.iter().all(|v| v.is_finite()) {
+                n_all += 1;
+                for i in 0..3 {
+                    acc_all[i] += f64::from(c[i]);
+                }
+                if c[0].max(c[1]).max(c[2]) < clip_threshold {
+                    n_ok += 1;
+                    for i in 0..3 {
+                        acc_ok[i] += f64::from(c[i]);
+                    }
+                }
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if n_all == 0 {
+        return ([0.0; 3], 0.0, 0);
+    }
+    let clipped_frac = (n_all.saturating_sub(n_ok)) as f64 / n_all as f64;
+    let mean = if n_ok > 0 {
+        [acc_ok[0] as f32 / n_ok as f32, acc_ok[1] as f32 / n_ok as f32, acc_ok[2] as f32 / n_ok as f32]
+    } else {
+        [acc_all[0] as f32 / n_all as f32, acc_all[1] as f32 / n_all as f32, acc_all[2] as f32 / n_all as f32]
+    };
+    (mean, clipped_frac, n_all)
+}
+
 /// How a sampled colour is shown and read: the photo's current white balance, then sRGB. Nothing else of the edit
 /// (exposure, tone) is applied.
 struct Display {

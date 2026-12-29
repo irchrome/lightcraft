@@ -478,6 +478,10 @@ fn prepare_launch() -> Option<Vec<String>> {
     // On isolated Alpha builds (`0.24.0-ir.1-alpha.1`), route them away from 0.23's shared folders.
     let finish = finish.and_then(|()| match launch_profile::current().root() {
         Some(root) => lightcraft_engine::config::set_profile_root(root.to_path_buf()),
+        None if !nightly && lightcraft_ui_egui::ir_fork::is_uv_edition() => match lightcraft_ui_egui::ir_fork::uv_profile_root() {
+            Some(root) => lightcraft_engine::config::set_profile_root(root),
+            None => Err("could not determine isolated LightCraft UV profile directory".into()),
+        },
         None if !nightly && lightcraft_ui_egui::ir_fork::is_alpha_isolated() => match lightcraft_ui_egui::ir_fork::alpha_profile_root() {
             Some(root) => lightcraft_engine::config::set_profile_root(root),
             None => Err("could not determine isolated LightCraft IR Alpha profile directory".into()),

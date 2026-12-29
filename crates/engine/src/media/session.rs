@@ -15,6 +15,9 @@ fn ir_render_salt(p: &Photo, settings: &DevelopSettings) -> u64 {
         || !settings.channel_mixer.is_identity()
         || settings.wb.ir_temp != 0.0
         || settings.wb.ir_tint != 0.0
+        || settings.wb.uv_trim_temp != 0.0
+        || settings.wb.uv_trim_tint != 0.0
+        || settings.wb.uv_safe_highlights
         || !settings.point_colors.is_empty();
     if uses_ir_pipeline { IR_RENDER_CACHE_EPOCH } else { 0 }
 }

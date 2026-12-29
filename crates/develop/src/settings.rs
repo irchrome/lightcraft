@@ -276,6 +276,9 @@ pub struct DevelopSettings {
     /// Monochrome film-look processing (H&D curve, halation, mono NR, base gamma, toner; left out while at default).
     #[serde(default, skip_serializing_if = "crate::MonoFilm::is_default")]
     pub mono: crate::MonoFilm,
+    /// Pre-demosaic UV calibration (flat-field, PDAF line suppression, linear frame subtraction; left out while at default).
+    #[serde(default, skip_serializing_if = "crate::UvPreDemosaic::is_default")]
+    pub uv_pre: crate::UvPreDemosaic,
     /// Section on/off toggles (the "eye" buttons on panel headers): section id → enabled.
     pub disabled_sections: Vec<String>,
 }
@@ -316,6 +319,7 @@ impl Default for DevelopSettings {
             ir_mix: None,
             debayer: crate::DebayerSettings::default(),
             mono: crate::MonoFilm::default(),
+            uv_pre: crate::UvPreDemosaic::default(),
             disabled_sections: Vec::new(),
         }
     }
@@ -729,13 +733,35 @@ pub struct WhiteBalance {
     /// Fork (irchrome/lightcraft): wide-range infrared green <-> magenta shift (`-200..+200`, `0` = off).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ir_tint: f64,
+    /// Fork (`edition: "uv"`, `IR-08`): fine relative temperature trim (`-30..+30`, `0` = no-op) around
+    /// the wide UV/IR base anchor (`ir_temp`/`ir_tint`), reset independently of the base anchor.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub uv_trim_temp: f64,
+    /// Fork (`edition: "uv"`, `IR-08`): fine relative tint trim (`-15..+15`, `0` = no-op) around
+    /// the wide UV/IR base anchor (`ir_temp`/`ir_tint`), reset independently of the base anchor.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub uv_trim_tint: f64,
+    /// Fork (`edition: "uv"`): normalize wide UV white-balance gains so `max(g_r, g_g, g_b) <= 1.0`,
+    /// attenuating strong R/B channels rather than boosting G above 1.0 so unclipped UV clouds stay intact.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uv_safe_highlights: bool,
 }
 
 impl Default for WhiteBalance {
     fn default() -> Self {
         // (`Legacy`, like an absent field: a default photo's settings JSON stays what it was; the engine marks the
         // scale when white balance is written on a raw that has one, `lightcraft_pipeline::local::normalize_wb`)
-        Self { mode: WbMode::AsShot, temp: 6500.0, tint: 0.0, scale: WbScale::Legacy, ir_temp: 0.0, ir_tint: 0.0 }
+        Self {
+            mode: WbMode::AsShot,
+            temp: 6500.0,
+            tint: 0.0,
+            scale: WbScale::Legacy,
+            ir_temp: 0.0,
+            ir_tint: 0.0,
+            uv_trim_temp: 0.0,
+            uv_trim_tint: 0.0,
+            uv_safe_highlights: false,
+        }
     }
 }
 

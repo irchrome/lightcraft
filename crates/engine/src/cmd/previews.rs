@@ -1263,7 +1263,7 @@ fn original_only(source: crate::media::SourceRef) -> Option<crate::media::Source
     use crate::media::SourceRef;
     match source {
         // (a smart preview keeps the file's own colour: an imported camera profile is applied when the original is read)
-        SourceRef::File { path, max_edge, loader, denoise, outliers, infrared, lens, debayer, .. } => Some(SourceRef::File {
+        SourceRef::File { path, max_edge, loader, denoise, outliers, infrared, lens, debayer, uv_pre, .. } => Some(SourceRef::File {
             path,
             max_edge,
             loader,
@@ -1274,6 +1274,7 @@ fn original_only(source: crate::media::SourceRef) -> Option<crate::media::Source
             infrared,
             lens,
             debayer,
+            uv_pre,
             reduced: None,
         }),
         SourceRef::Loaded(d) if d.info.is_some() && !d.from_proxy && !d.reduced => Some(SourceRef::Loaded(d)),
@@ -1942,6 +1943,7 @@ mod tests {
             infrared: false,
             lens: None,
             debayer: Default::default(),
+            uv_pre: Default::default(),
             reduced: None,
         };
         assert!(run_photo(jobs), "the thumbnail rendered from the view's decoded source");

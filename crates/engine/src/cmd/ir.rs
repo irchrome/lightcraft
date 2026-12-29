@@ -359,9 +359,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     mode: lightcraft_develop::WbMode::AsShot,
                     temp: info.as_shot_temp,
                     tint: info.as_shot_tint,
-                    ir_temp: 0.0,
-                    ir_tint: 0.0,
                     scale: d.wb.scale,
+                    ..Default::default()
                 };
                 lightcraft_pipeline::local::normalize_wb(&mut d, &info);
                 s.set_develop(id, d, "Reset IR WB & Mix")?;

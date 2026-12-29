@@ -1439,7 +1439,14 @@ pub(super) fn view_edits(app: &LightcraftApp, job: lightcraft_engine::media::Ren
 /// Request the loupe's own render at `[rw, rh]` (drafts during drags).
 fn request_main(app: &mut LightcraftApp, ui: &egui::Ui, a: &LoupeAsk, [rw, rh]: [usize; 2], whole_draft: bool) {
     let (id, interacting, fit_px, overlay) = (a.id, a.interacting, a.fit_px, a.overlay);
-    if let Some(job) = app.session.loupe_job(id, rw.max(8), rh.max(8), a.with_crop) {
+    let base_job = if app.ui.uv_temp_bw {
+        let mut bw = (*app.session.develop_of(id).unwrap_or_default()).clone();
+        bw.treatment = lightcraft_develop::Treatment::Bw;
+        app.session.preview_job(id, rw.max(8), rh.max(8), a.with_crop, &bw)
+    } else {
+        app.session.loupe_job(id, rw.max(8), rh.max(8), a.with_crop)
+    };
+    if let Some(job) = base_job {
         let job = loupe_request_job(app, job, interacting, fit_px);
         let job = job.with_overlay(overlay).with_proof(app.ui.soft_proof.then_some(app.ui.proof));
         let job = view_edits(app, job);

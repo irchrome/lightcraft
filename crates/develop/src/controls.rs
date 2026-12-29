@@ -261,6 +261,8 @@ controls! {
     "wb.tint" => wb.tint, "Tint", Color, -150, 150, 0, 1, 0, Tint;
     "wb.irTemp" => wb.ir_temp, "Temp", Color, -200, 200, 0, 0.5, 1, Temp;
     "wb.irTint" => wb.ir_tint, "Tint", Color, -200, 200, 0, 0.5, 1, Tint;
+    "wb.uvTrimTemp" => wb.uv_trim_temp, "Fine Temp", Color, -30, 30, 0, 0.5, 1, Temp;
+    "wb.uvTrimTint" => wb.uv_trim_tint, "Fine Tint", Color, -15, 15, 0, 0.5, 1, Tint;
     "light.exposure" => light.exposure, "Exposure", Light, -5, 5, 0, 0.01, 2, Centered;
     "light.contrast" => light.contrast, "Contrast", Light, -100, 100, 0, 1, 0, Centered;
     "light.highlights" => light.highlights, "Highlights", Light, -100, 100, 0, 1, 0, Centered;
@@ -402,6 +404,9 @@ controls! {
     "debayer.phase01" => debayer.phase_gains.p01, "Phase (0,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
     "debayer.phase10" => debayer.phase_gains.p10, "Phase (1,0)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
     "debayer.phase11" => debayer.phase_gains.p11, "Phase (1,1)", Debayer, 0.5, 1.5, 1.0, 0.005, 3, Centered;
+    "uvPre.pdafStrength" => uv_pre.pdaf_strength, "PDAF Banding", Debayer, 0, 100, 0, 1, 0, Plain;
+    "uvPre.flatStrength" => uv_pre.flat_field_strength, "Flat-Field Strength", Debayer, 0, 100, 100, 1, 0, Plain;
+    "uvPre.subtractWeight" => uv_pre.subtract_weight, "Subtraction Weight", Debayer, 0, 2, 1.0, 0.05, 2, Plain;
     "mono.hdCurve" => mono.hd_curve_s, "H&D Film Curve", MonoFilm, 0, 4, 0, 0.05, 2, Plain;
     "mono.halationAmount" => mono.halation_amount, "Halation", MonoFilm, 0, 100, 0, 1, 0, Plain;
     "mono.halationThreshold" => mono.halation_threshold, "Halation Threshold", MonoFilm, 0.5, 0.99, 0.86, 0.01, 2, Plain;

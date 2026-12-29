@@ -180,7 +180,8 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
             // lens and perspective correction to the pixel shown under the pointer
             let n = map.photo_point(q);
             let size = app.ui.settings.wb_sample_size();
-            if let Err(e) = app.run("develop.wbPick", json!({"x": n.x, "y": n.y, "size": size})) {
+            let wb_cmd = if crate::ir_fork::is_uv_edition() { "develop.uvWbPick" } else { "develop.wbPick" };
+            if let Err(e) = app.run(wb_cmd, json!({"x": n.x, "y": n.y, "size": size})) {
                 app.toast_error(ui.ctx(), e);
             }
             if app.ui.settings.wb_close_after_pick {

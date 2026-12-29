@@ -29,7 +29,8 @@ pub const POWER: f32 = 1.2;
 pub fn active(s: &DevelopSettings) -> bool {
     s.profile.id.starts_with("dcp:")
         || (s.section_enabled("channelMixer") && !s.channel_mixer.is_identity())
-        || (s.wb.mode != lightcraft_develop::WbMode::AsShot && (s.wb.ir_temp != 0.0 || s.wb.ir_tint != 0.0))
+        || (s.wb.mode != lightcraft_develop::WbMode::AsShot
+            && (s.wb.ir_temp != 0.0 || s.wb.ir_tint != 0.0 || s.wb.uv_trim_temp != 0.0 || s.wb.uv_trim_tint != 0.0 || s.wb.uv_safe_highlights))
 }
 
 /// The scale `s` of the ACES compression curve for [`THRESHOLD`], [`LIMIT`], [`POWER`].

@@ -519,8 +519,13 @@ pub(super) fn profile_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develo
     }
 }
 
-/// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
+/// Dedicated infrared (or ultraviolet in `edition: "uv"`) workflow sections prepended at the top
+/// of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    if crate::ir_fork::is_uv_edition() {
+        super::uv_edit::sections(app, ui, d, id);
+        return;
+    }
     let updated = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) && follow_photo(app, id);
     if app.ui.ir_keyword_navigation.conflict() {
         let response = ui.label(crate::i18n::tr("Keywords match multiple IR sections. Open a section below."));

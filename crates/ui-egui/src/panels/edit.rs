@@ -448,7 +448,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             {
                 let _ = app.run("develop.merge", json!({"settings": {"profile": {"camera_local_tone": on}}, "label": "Camera Local Tone Mapping"}));
             }
-            if let Some(current) = infrared
+            if !crate::ir_fork::is_uv_edition()
+                && let Some(current) = infrared
                 && let Some(enabled) = profile_checkbox(
                     ui,
                     id,

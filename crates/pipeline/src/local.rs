@@ -287,6 +287,31 @@ pub fn ir_wb_matrix_for(info: &SourceInfo, ir_temp: f64, ir_tint: f64) -> Option
     }
 }
 
+/// Exposure-safe variant of [`ir_wb_matrix_for`] for reflected UV (`edition: "uv"`): normalizes
+/// sensor-space gains by `max(g_r, g_g, g_b)` (and at least `y_eff`) so boosting the weak UV
+/// green channel (`ir_tint ≈ -72..-85`) attenuates R/B instead of pushing unclipped clouds past 1.0.
+pub fn ir_wb_matrix_max_norm_for(info: &SourceInfo, ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
+    if !ir_temp.is_finite() || !ir_tint.is_finite() || (ir_temp.abs() < 1e-9 && ir_tint.abs() < 1e-9) {
+        return None;
+    }
+    let alpha = ir_slider_to_log(ir_temp, IR_ALPHA_C1, IR_ALPHA_C2);
+    let beta = ir_slider_to_log(ir_tint, IR_BETA_C1, IR_BETA_C2);
+    let g_r = (alpha + beta / 3.0).exp();
+    let g_g = (-2.0 * beta / 3.0).exp();
+    let g_b = (-alpha + beta / 3.0).exp();
+    let d = lightcraft_color::Mat3::diag(g_r, g_g, g_b);
+    let raw_m = match sensor_basis(info) {
+        Some((m, m_inv, _)) => m.mul(&d).mul(&m_inv),
+        None => d,
+    };
+    let max_g = g_r.max(g_g).max(g_b);
+    let luma = |c: [f64; 3]| c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593;
+    let w = raw_m.apply([1.0, 1.0, 1.0]);
+    let y_pos = luma(w.map(|v| v.max(0.0)));
+    let norm = max_g.max(if y_pos.is_finite() { y_pos } else { 0.0 });
+    if norm.is_finite() && norm > 1e-12 { Some(raw_m.mul(&lightcraft_color::Mat3::diag(1.0 / norm, 1.0 / norm, 1.0 / norm))) } else { Some(raw_m) }
+}
+
 /// Singularity-free per-channel exponential white-balance matrix in linear Rec.2020 for
 /// wide-range infrared shifts (`ir_temp`, `ir_tint` in `-200..+200`).
 pub fn ir_wb_matrix(ir_temp: f64, ir_tint: f64) -> Option<lightcraft_color::Mat3> {
@@ -405,8 +430,8 @@ pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]
     if info.is_mono_source {
         return None;
     }
-    if let Some(ir) = (s.wb.mode != lightcraft_develop::WbMode::AsShot).then(|| ir_wb_matrix_for(info, s.wb.ir_temp, s.wb.ir_tint)).flatten() {
-        // Wide IR WB supersedes Kelvin Temp/Tint so stale/pasted/clamped Kelvin values never stack on top.
+    if let Some(ir) = crate::uv_mix::wide_wb_matrix_for(info, &s.wb) {
+        // Wide IR/UV WB supersedes Kelvin Temp/Tint so stale/pasted/clamped Kelvin values never stack on top.
         return Some(ir.to_f32());
     }
     let rebalance = |target: craft_color_transform::Xy| {

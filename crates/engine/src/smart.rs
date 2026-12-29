@@ -1034,6 +1034,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         infrared: false,
         lens: None,
         debayer: Default::default(),
+        uv_pre: Default::default(),
         from_proxy: true,
         reduced: false,
     })

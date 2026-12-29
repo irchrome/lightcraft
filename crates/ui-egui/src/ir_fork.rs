@@ -31,6 +31,8 @@ pub enum TestFlavor {
     IrChrome,
     /// Monochrome RAW debayering & film looks test build (`LightCraft Mono.app`).
     Mono,
+    /// Dedicated Ultraviolet photography edition (`LightCraft UV.app`, 320–400 nm).
+    Uv,
     /// Generic branch test build (`LightCraft Dev.app`).
     Dev,
 }
@@ -44,6 +46,7 @@ impl TestFlavor {
             Self::SuperBlue => "super-blue",
             Self::IrChrome => "irchrome",
             Self::Mono => "mono",
+            Self::Uv => "uv",
             Self::Dev => "dev",
         }
     }
@@ -56,6 +59,7 @@ impl TestFlavor {
             Self::SuperBlue => "LightCraft SuperBlue",
             Self::IrChrome => "LightCraft IRChrome",
             Self::Mono => "LightCraft Mono",
+            Self::Uv => "LightCraft UV",
             Self::Dev => "LightCraft Dev",
         }
     }
@@ -68,6 +72,7 @@ impl TestFlavor {
             Self::SuperBlue => "\u{25B2} SUPER BLUE \u{00B7} TEST",
             Self::IrChrome => "\u{25CF} IRCHROME \u{00B7} TEST",
             Self::Mono => "* MONO \u{00B7} TEST",
+            Self::Uv => "\u{25C6} UV \u{00B7} EDITION",
             Self::Dev => "\u{25C7} DEV \u{00B7} TEST",
         }
     }
@@ -80,6 +85,7 @@ impl TestFlavor {
             Self::SuperBlue => "\u{25B2} SB",
             Self::IrChrome => "\u{25CF} CHR",
             Self::Mono => "* MONO",
+            Self::Uv => "\u{25C6} UV",
             Self::Dev => "\u{25C7} DEV",
         }
     }
@@ -92,6 +98,7 @@ impl TestFlavor {
             Self::SuperBlue => Color32::from_rgb(56, 189, 248), // Electric Blue #38BDF8
             Self::IrChrome => Color32::from_rgb(251, 113, 133), // Aerochrome Coral #FB7185
             Self::Mono => Color32::from_rgb(228, 228, 231),     // Silver #E4E4E7
+            Self::Uv => Color32::from_rgb(168, 85, 247),        // Ultraviolet #A855F7
             Self::Dev => Color32::from_rgb(192, 132, 252),      // Violet #C084FC
         }
     }
@@ -104,6 +111,7 @@ impl TestFlavor {
             Self::SuperBlue => Color32::from_rgb(30, 58, 138), // #1E3A8A (~10.7:1 vs white)
             Self::IrChrome => Color32::from_rgb(159, 18, 57),  // #9F1239 (~8.9:1 vs white)
             Self::Mono => Color32::from_rgb(39, 39, 42),       // #27272A (~15.0:1 vs white)
+            Self::Uv => Color32::from_rgb(76, 29, 149),        // #4C1D95 (~12.4:1 vs white)
             Self::Dev => Color32::from_rgb(88, 28, 135),       // #581C87 (~11.3:1 vs white)
         }
     }
@@ -139,6 +147,9 @@ fn parse_flavor_str(raw: &str) -> Option<FlavorChoice> {
             Some(FlavorChoice::Test(TestFlavor::IrChrome))
         }
         "mono" | "monochrome" | "ir-mono" | "bw" | "art.irchrome.lightcraft-mono" | "lightcraft mono" => Some(FlavorChoice::Test(TestFlavor::Mono)),
+        "uv" | "ultraviolet" | "edition-uv" | "art.irchrome.lightcraft-uv" | "lightcraft uv" | "lightcraft-uv" => {
+            Some(FlavorChoice::Test(TestFlavor::Uv))
+        }
         "dev" | "art.irchrome.lightcraft-dev" | "lightcraft dev" => Some(FlavorChoice::Test(TestFlavor::Dev)),
         _ => Some(FlavorChoice::Test(TestFlavor::Dev)),
     }
@@ -196,6 +207,9 @@ fn detect_from_bundle_path(exe_path: &Path) -> Option<FlavorChoice> {
             }
             if lower.contains("mono") {
                 return Some(FlavorChoice::Test(TestFlavor::Mono));
+            }
+            if lower == "lightcraft uv" || lower.ends_with(" uv") || lower.contains("-uv") {
+                return Some(FlavorChoice::Test(TestFlavor::Uv));
             }
             if lower.starts_with("lightcraft ") && lower != "lightcraft" {
                 return Some(FlavorChoice::Test(TestFlavor::Dev));
@@ -303,9 +317,52 @@ fn alpha_profile_root_with(get_env: impl Fn(&str) -> Option<std::ffi::OsString>)
     }
 }
 
+/// Whether this build is the dedicated `LightCraft UV` desktop edition (`edition: "uv"`).
+pub fn is_uv_edition() -> bool {
+    active_flavor() == Some(TestFlavor::Uv)
+}
+
+/// Isolated profile root (`Settings/`, `Settings/logs/`, `Library/`) for `LightCraft UV`.
+pub fn uv_profile_root() -> Option<std::path::PathBuf> {
+    uv_profile_root_with(|k| std::env::var_os(k))
+}
+
+fn uv_profile_root_with(get_env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = get_env("HOME").filter(|v| !v.is_empty())?;
+        Some(std::path::PathBuf::from(home).join("Library/Application Support/LightCraft UV"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = get_env("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(std::path::PathBuf::from(appdata).join("LightCraft UV"));
+        }
+        let home = get_env("USERPROFILE").filter(|v| !v.is_empty())?;
+        Some(std::path::PathBuf::from(home).join("AppData").join("Roaming").join("LightCraft UV"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Some(xdg) = get_env("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            let p = std::path::PathBuf::from(xdg);
+            if p.is_absolute() {
+                return Some(p.join("lightcraft-uv"));
+            }
+        }
+        let home = get_env("HOME").filter(|v| !v.is_empty())?;
+        Some(std::path::PathBuf::from(home).join(".local/share/lightcraft-uv"))
+    }
+}
+
 /// Wayland app id / `.desktop` entry name matching the active flavor.
 pub fn linux_app_id() -> &'static str {
-    if is_alpha_isolated() { "art.irchrome.lightcraft-ir-alpha" } else { "art.irchrome.lightcraft-ir" }
+    if is_uv_edition() {
+        "art.irchrome.lightcraft-uv"
+    } else if is_alpha_isolated() {
+        "art.irchrome.lightcraft-ir-alpha"
+    } else {
+        "art.irchrome.lightcraft-ir"
+    }
 }
 
 /// OS window title override so Mission Control / Dock distinguish master and test builds.
@@ -349,8 +406,12 @@ pub fn show_topbar_badge(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left
     };
     let size = vec2(galley.size().x + 16.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let tip =
-        format!("{} — {} ({})", flavor.app_name(), fork_version(), crate::i18n::tr("isolated test build; master LightCraft IR.app is untouched"));
+    let subtitle = if flavor == TestFlavor::Uv {
+        crate::i18n::tr("isolated UV edition; master LightCraft IR.app is untouched")
+    } else {
+        crate::i18n::tr("isolated test build; master LightCraft IR.app is untouched")
+    };
+    let tip = format!("{} — {} ({subtitle})", flavor.app_name(), fork_version());
     crate::widgets::announce(&resp, label);
     crate::widgets::register_response("badge:irFlavor", rect, &resp);
     let fill = if resp.hovered() { flavor.pill_fill().gamma_multiply(1.18) } else { flavor.pill_fill() };
@@ -372,18 +433,22 @@ pub fn about_name() -> &'static str {
 
 /// Fork blurb shown in the Craft About dialog.
 pub fn about_blurb() -> &'static str {
-    crate::i18n::tr(
-        "Infrared photography fork of LightCraft: IR Chrome, SuperBlue, Monochrome Debayer, open AI masking, MIDI controller, and Nikon HE.",
-    )
+    if is_uv_edition() {
+        crate::i18n::tr(
+            "Ultraviolet photography edition of LightCraft: exposure-safe PTFE WB, two-layer WB trim, Reflected UV palettes, single-shot UV+B+G Bee/Bug LMS swap, and UVIVF fluorescence.",
+        )
+    } else {
+        crate::i18n::tr(
+            "Infrared photography fork of LightCraft: IR Chrome, SuperBlue, Monochrome Debayer, open AI masking, MIDI controller, and Nikon HE.",
+        )
+    }
 }
 
 /// Version line shown in the About dialog (with optional Nikon HE & active flavor badge).
 pub fn about_version_line() -> String {
-    let base = if lightcraft_engine::HAS_NIKON_HE {
-        format!("LightCraft IR {} (Nikon HE)", fork_version())
-    } else {
-        format!("LightCraft IR {}", fork_version())
-    };
+    let product = if is_uv_edition() { "LightCraft UV" } else { "LightCraft IR" };
+    let base =
+        if lightcraft_engine::HAS_NIKON_HE { format!("{product} {} (Nikon HE)", fork_version()) } else { format!("{product} {}", fork_version()) };
     match active_flavor() {
         Some(flavor) => format!("{base} · {}", flavor.badge_label()),
         None => base,
@@ -457,6 +522,8 @@ mod tests {
         assert_eq!(parse_flavor_str("super-blue"), Some(FlavorChoice::Test(TestFlavor::SuperBlue)));
         assert_eq!(parse_flavor_str("irchrome"), Some(FlavorChoice::Test(TestFlavor::IrChrome)));
         assert_eq!(parse_flavor_str("mono"), Some(FlavorChoice::Test(TestFlavor::Mono)));
+        assert_eq!(parse_flavor_str("uv"), Some(FlavorChoice::Test(TestFlavor::Uv)));
+        assert_eq!(parse_flavor_str("lightcraft uv"), Some(FlavorChoice::Test(TestFlavor::Uv)));
     }
 
     #[test]
@@ -491,6 +558,10 @@ mod tests {
             Some(FlavorChoice::Test(TestFlavor::Mono)),
         );
         assert_eq!(
+            detect_from_bundle_path(&PathBuf::from("/Applications/LightCraft UV.app/Contents/MacOS/LightCraft UV")),
+            Some(FlavorChoice::Test(TestFlavor::Uv)),
+        );
+        assert_eq!(
             detect_from_bundle_path(&PathBuf::from("/Applications/LightCraft IR.app/Contents/MacOS/LightCraft IR")),
             Some(FlavorChoice::MasterIr),
         );
@@ -512,7 +583,8 @@ mod tests {
 
     #[test]
     fn all_flavor_pills_exceed_wcag_aa_text_contrast_and_carry_distinct_labels() {
-        let flavors = [TestFlavor::Alpha, TestFlavor::Sam, TestFlavor::SuperBlue, TestFlavor::IrChrome, TestFlavor::Mono, TestFlavor::Dev];
+        let flavors =
+            [TestFlavor::Alpha, TestFlavor::Sam, TestFlavor::SuperBlue, TestFlavor::IrChrome, TestFlavor::Mono, TestFlavor::Uv, TestFlavor::Dev];
         let white_lum = relative_luminance(Color32::WHITE);
         for (i, &f) in flavors.iter().enumerate() {
             let fill_lum = relative_luminance(f.pill_fill());

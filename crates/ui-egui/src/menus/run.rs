@@ -1704,6 +1704,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.legacy_dcp_selection = on.unwrap_or(!app.ui.legacy_dcp_selection);
             json!({"legacyDcpSelection": app.ui.legacy_dcp_selection})
         }),
+        "view.uvTempBw" => bool_param(id, p, "on").map(|on| {
+            app.ui.uv_temp_bw = on.unwrap_or(!app.ui.uv_temp_bw);
+            json!({"uvTempBw": app.ui.uv_temp_bw})
+        }),
         "view.irKeywordSections" => (|| {
             let on = bool_param(id, p, "on")?;
             let settings = &mut app.ui.settings;

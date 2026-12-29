@@ -43,6 +43,7 @@ pub mod metadata;
 pub mod missing;
 pub mod mono;
 pub mod negative;
+mod uv;
 pub(crate) use negative::{SCAN, choice_needs_measuring, converts_alike, measure_read, remeasure_for_choice};
 mod organize;
 mod prefs;
@@ -198,6 +199,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(lut_profiles::specs());
         v.extend(dcp_profiles::specs());
         v.extend(ir::specs());
+        v.extend(uv::specs());
         v.extend(mono::specs());
         v.extend(mask_effects::specs());
         v.extend(cull::specs());

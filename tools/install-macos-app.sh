@@ -64,6 +64,7 @@ detect_flavor() {
       super-blue | superblue | super_blue | super-blue-ir | sb) echo "super-blue" ;;
       irchrome | ir-chrome | aerochrome | chrome) echo "irchrome" ;;
       mono | monochrome | ir-mono) echo "mono" ;;
+      uv | ultraviolet | edition-uv | lightcraft-uv) echo "uv" ;;
       *) echo "dev" ;;
     esac
     return
@@ -86,6 +87,8 @@ detect_flavor() {
     echo "super-blue"
   elif [[ "$combined" == *mono* ]]; then
     echo "mono"
+  elif [[ "$branch" == */uv || "$branch" == *"/uv-"* || "$branch" == uv/* || "$wt_name" == "uv" || "$wt_name" == "lightcraft-uv" ]]; then
+    echo "uv"
   elif [[ "$branch" == *irchrome || "$branch" == *aerochrome* || "$wt_name" == "irchrome" ]]; then
     echo "irchrome"
   else
@@ -124,6 +127,11 @@ case "$FLAVOR" in
     APP_TITLE="LightCraft Mono"
     BUNDLE_ID="art.irchrome.lightcraft-mono"
     VER_SUFFIX="mono"
+    ;;
+  uv)
+    APP_TITLE="LightCraft UV"
+    BUNDLE_ID="art.irchrome.lightcraft-uv"
+    VER_SUFFIX="uv"
     ;;
   *)
     FLAVOR="dev"

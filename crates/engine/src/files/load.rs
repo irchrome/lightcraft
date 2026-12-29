@@ -168,6 +168,42 @@ fn load_bytes_now(
                 eprintln!("[profile] raw outliers: {n} photosites replaced in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             }
         }
+        // Pre-demosaic Ultraviolet (UV) linear sensor calibration (v2):
+        // linear frame subtraction (dark/ambient/OOB-IR), PDAF horizontal line suppression,
+        // and diffused PTFE linear flat-fielding before demosaicing.
+        if let Some(uv_pre) = with.uv_pre
+            && uv_pre.is_active()
+        {
+            let load_ref_raw = |label: &str, path: &str| -> Result<lightcraft_raw::RawImage, String> {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = (label, path);
+                    Err(format!("UV {label} RAW files require the native desktop app"))
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let data = std::fs::read(path).map_err(|e| format!("could not read UV {label} RAW `{path}`: {e}"))?;
+                    lightcraft_raw::decode(&data).map_err(|e| format!("could not decode UV {label} RAW `{path}`: {e}"))
+                }
+            };
+            let subtract_frame = match uv_pre.subtract_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(path) if uv_pre.subtract_weight > 0.0 => Some(load_ref_raw("reference", path)?),
+                _ => None,
+            };
+            let flat_field_frame = match uv_pre.flat_field_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(path) if uv_pre.flat_field_strength > 0.0 => Some(load_ref_raw("flat-field", path)?),
+                _ => None,
+            };
+            let opts = lightcraft_raw::uv_predemosaic::UvPreDemosaicOptions {
+                subtract_frame: subtract_frame.as_ref(),
+                subtract_weight: uv_pre.subtract_weight as f32,
+                pdaf_strength: (uv_pre.pdaf_strength as f32 / 100.0).clamp(0.0, 1.0),
+                flat_field_frame: flat_field_frame.as_ref(),
+                flat_field_strength: (uv_pre.flat_field_strength as f32 / 100.0).clamp(0.0, 1.0),
+                flat_color_only: uv_pre.flat_color_only,
+            };
+            lightcraft_raw::uv_predemosaic::apply_uv_predemosaic(&mut raw, &opts).map_err(|e| format!("UV pre-demosaic: {e}"))?;
+        }
         // the camera look is fitted with the profile the render applies: one chosen by hand over one looked up here, as a
         // looked-up one would be (the share its camera JPEG shows); a file's own correction is what that JPEG shows, so
         // it stays (issue #1049)

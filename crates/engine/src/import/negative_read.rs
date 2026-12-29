@@ -230,6 +230,7 @@ impl ScanReader {
                     infrared: crate::media::uses_infrared(&p, d),
                     lens: crate::media::chosen_lens(&p),
                     debayer: Box::new(d.debayer),
+                    uv_pre: Box::new(d.uv_pre.clone()),
                     reduced: None,
                 };
                 (from, profile.map(|(id, _)| id))

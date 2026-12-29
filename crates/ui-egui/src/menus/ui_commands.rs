@@ -239,6 +239,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("section.irMono", "IR-MONO", None, ""),
     ("section.irAerochrome", "AEROCHROME", None, ""),
     ("section.irSuperBlue", "IR-SUPERBLUE", None, ""),
+    ("section.uvReflected", "UV-REFLECTED", None, ""),
+    ("section.uvBgBee", "UV-BG / BEE", None, ""),
+    ("section.uvFluorescence", "UV-FLUORESCENCE", None, ""),
+    ("section.uvCalibration", "UV-CALIBRATION", None, ""),
+    // {on?}; no params toggles. Temporary non-destructive B&W luminance view for UV tonal checks.
+    ("view.uvTempBw", "Temporary B&W Tone Check", None, ""),
     // {on?}; no params toggles. Show legacy camera DCP selection in IR sections and Profile menus.
     ("view.legacyDcpSelection", "Enable DCP selection (legacy)", None, ""),
     // {on?, rules?}; rules are the complete dictionary, one keyword=section per line.
