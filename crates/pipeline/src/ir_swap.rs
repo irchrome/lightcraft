@@ -161,18 +161,24 @@ pub fn active_ir_mix(d: &DevelopSettings) -> Option<IrMix> {
 
 fn choose_srgb_mix_inner(d: &mut DevelopSettings, id: &str, rows_unit: [[f64; 3]; 3]) -> Result<f64, &'static str> {
     let active_spec = active_hub_ir_mix(d);
-    let base = match (&d.ir_mix, active_spec) {
-        (Some(state), Some(_)) => state.base,
-        _ => d.channel_mixer,
+    let (base, prev_strength, prev_luma) = match (&d.ir_mix, active_spec) {
+        (Some(state), Some(spec)) => {
+            let same_special = spec.family == "chrome" || spec.filters.contains(&"superblue");
+            if same_special { (state.base, 100.0, false) } else { (state.base, state.strength, state.preserve_luminance) }
+        }
+        _ => (d.channel_mixer, 100.0, false),
     };
     if active_spec.is_some_and(|s| s.id == id || s.ir_mix_id == Some(id)) {
         d.channel_mixer = base;
         d.ir_mix = None;
         return Ok(0.0);
     }
+    let next_spec = find_srgb_spec(id);
+    let next_special = next_spec.is_some_and(|s| s.family == "chrome" || s.filters.contains(&"superblue"));
+    let (strength, preserve_luminance) = if next_special { (100.0, false) } else { (prev_strength, prev_luma) };
     let (mixer, darker) = apply_srgb_matrix(rows_unit, &base)?;
     d.channel_mixer = mixer;
-    d.ir_mix = Some(IrMixState { base, mix: id.to_string(), foliage: None });
+    d.ir_mix = Some(IrMixState { base, mix: id.to_string(), foliage: None, strength, preserve_luminance });
     Ok(darker)
 }
 
@@ -305,6 +311,46 @@ impl MaskIrMixEntry {
 
 fn compose3(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+/// Precomputed global IR channel-mix interpolation parameters used by CPU and GPU finish stages (`IR-17`).
+#[derive(Clone, Copy, Debug)]
+pub struct GlobalIrMixEntry {
+    /// Blend strength in `0.0..=1.0` between `base_matrix * x` and (optionally luminance-preserved) `mix_matrix * x`.
+    pub strength: f32,
+    /// Keep linear Rec.2020 luminance of the pre-mix base signal before gamut compression.
+    pub preserve_luma: bool,
+    /// Smooth IR gamut-compression coverage in `0.0..=1.0` (`1.0` when base/WB/DCP already activates global `ir_gamut`, else `strength`).
+    pub gamut_cov: f32,
+    /// Row-major 3×3 matrix `C · B` (calibration composed with pre-IR base mixer) on linear Rec.2020.
+    pub base_matrix: [[f32; 3]; 3],
+    /// Row-major 3×3 matrix `C · G` (calibration composed with full active mix) on linear Rec.2020.
+    pub mix_matrix: [[f32; 3]; 3],
+}
+
+/// Prepare global IR mix interpolation when an active hub IR mix has `strength < 100%` or
+/// `preserve_luminance == true`. Returns `None` for the default `(100%, false)` so existing
+/// edits take the exact original single-matrix path with zero drift.
+pub fn prepare_global_ir_mix(s: &DevelopSettings) -> Option<GlobalIrMixEntry> {
+    if !s.section_enabled("channelMixer") {
+        return None;
+    }
+    let state = s.ir_mix.as_ref()?;
+    let _spec = active_hub_ir_mix(s)?;
+    let strength = if state.strength.is_finite() { (state.strength / 100.0).clamp(0.0, 1.0) as f32 } else { 1.0 };
+    if strength >= 1.0 - 1e-6 && !state.preserve_luminance {
+        return None;
+    }
+    let calib = if s.section_enabled("calibration") { crate::colorops::calibration_matrix(&s.calibration) } else { None };
+    let identity = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let b_mat = crate::colorops::channel_mixer_matrix(&state.base).unwrap_or(identity);
+    let g_mat = crate::colorops::channel_mixer_matrix(&s.channel_mixer).unwrap_or(identity);
+    let (base_matrix, mix_matrix) = match calib {
+        Some(c) => (compose3(c, b_mat), compose3(c, g_mat)),
+        None => (b_mat, g_mat),
+    };
+    let gamut_cov = if crate::ir_gamut::active(s) { 1.0 } else { strength };
+    Some(GlobalIrMixEntry { strength, preserve_luma: state.preserve_luminance, gamut_cov, base_matrix, mix_matrix })
 }
 
 /// Precompute per-mask `C · M` entries for `masks` (in the same order as `masks::evaluated`).
@@ -503,7 +549,7 @@ mod tests {
     #[test]
     fn a_damaged_state_is_no_mix() {
         let mut d = with_mixer(picked());
-        d.ir_mix = Some(IrMixState { base: picked(), mix: "nope".into(), foliage: None });
+        d.ir_mix = Some(IrMixState { base: picked(), mix: "nope".into(), ..Default::default() });
         assert_eq!(active_ir_mix(&d), None);
         choose_ir_mix(&mut d, IrMix::SwapGB).unwrap();
         assert_eq!(d.channel_mixer, apply_ir_mix(IrMix::SwapGB, &picked()).unwrap().0);
@@ -1038,5 +1084,45 @@ mod tests {
         assert!(global_darker > 0.0);
         assert_eq!(local_m, global_m);
         assert!((local_darker - global_darker).abs() < 1e-12);
+    }
+
+    #[test]
+    fn global_ir_strength_and_preserve_luminance_match_base_full_and_mask_reference() {
+        use lightcraft_develop::MaskIrMix;
+        let src = test_scene(48, 48);
+        let info = crate::SourceInfo { raw: true, ..Default::default() };
+        let req = crate::RenderRequest::fit(48, 48);
+
+        let base = with_mixer(picked());
+        let ref_base = crate::render(&src, &info, &base, &req).image;
+
+        let mut full = base.clone();
+        choose_ir_mix(&mut full, IrMix::SwapRB).unwrap();
+        assert!(prepare_global_ir_mix(&full).is_none(), "default (100%, false) uses original path");
+        let ref_full = crate::render(&src, &info, &full, &req).image;
+
+        // 0% reproduces pre-mix base bit-for-bit.
+        let mut s0 = full.clone();
+        s0.ir_mix.as_mut().unwrap().strength = 0.0;
+        assert_eq!(px_max_diff(&crate::render(&src, &info, &s0, &req).image, &ref_base), 0);
+
+        // 100%, preserve_luminance = false reproduces existing full mix bit-for-bit.
+        let mut s100 = full.clone();
+        s100.ir_mix.as_mut().unwrap().strength = 100.0;
+        s100.ir_mix.as_mut().unwrap().preserve_luminance = false;
+        assert_eq!(px_max_diff(&crate::render(&src, &info, &s100, &req).image, &ref_full), 0);
+
+        // 100%, preserve_luminance = true matches full-frame local MaskIrMix with preserve_luminance.
+        let mut sluma = full.clone();
+        sluma.ir_mix.as_mut().unwrap().preserve_luminance = true;
+        let got_luma = crate::render(&src, &info, &sluma, &req).image;
+
+        let mut ref_mask = base.clone();
+        let mut m = full_mask(1, MaskIrMix::SwapRB);
+        m.adjust.ir_preserve_luminance = true;
+        ref_mask.masks.push(m);
+        let ref_luma = crate::render(&src, &info, &ref_mask, &req).image;
+        assert_eq!(px_max_diff(&got_luma, &ref_luma), 0);
+        assert!(px_max_diff(&got_luma, &ref_full) > 5, "preserve_luminance must measurably shift bright chroma patches");
     }
 }

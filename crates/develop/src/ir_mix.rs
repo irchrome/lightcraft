@@ -12,7 +12,7 @@ use crate::ChannelMixer;
 /// The infrared mix that is on and the mixer it was applied to ([`crate::DevelopSettings::ir_mix`]). It describes the
 /// Channel Mixer only while the mixer still shows `mix` applied to `base`: once anything else changes the mixer
 /// (a slider, the neutral picker, a reset, a paste), the next IR mix starts from the mixer as it is then.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IrMixState {
     /// The mixer before the first IR mix of the current series (a white balance made in the mixer stays in it).
@@ -22,6 +22,30 @@ pub struct IrMixState {
     /// Optional SuperBlue foliage colour id (`yellow`, `orange`, `red`, `pink`) applied in OkLab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foliage: Option<String>,
+    /// Global mix strength in `0.0..=100.0` (default `100.0`; omitted from JSON when default).
+    #[serde(default = "default_ir_mix_strength", skip_serializing_if = "is_default_ir_mix_strength")]
+    pub strength: f64,
+    /// Keep linear Rec.2020 luminance of the pre-mix base signal (default `false`; omitted from JSON when default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preserve_luminance: bool,
+}
+
+fn default_ir_mix_strength() -> f64 {
+    100.0
+}
+
+fn is_default_ir_mix_strength(v: &f64) -> bool {
+    (*v - 100.0).abs() <= 1e-9
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl Default for IrMixState {
+    fn default() -> Self {
+        Self { base: ChannelMixer::default(), mix: String::new(), foliage: None, strength: default_ir_mix_strength(), preserve_luminance: false }
+    }
 }
 
 /// Fork (irchrome/lightcraft, infrared): which curated style system wrote [`IrStyleState`].
@@ -61,11 +85,22 @@ mod tests {
         assert!(plain.to_json().get("ir_mix").is_none());
         let mut d = plain.clone();
         d.channel_mixer.red = MixRow { red: 0.0, green: 0.0, blue: 100.0 };
-        d.ir_mix = Some(IrMixState { base: plain.channel_mixer, mix: "swapRB".into(), foliage: None });
+        d.ir_mix = Some(IrMixState { base: plain.channel_mixer, mix: "swapRB".into(), ..Default::default() });
         let back = DevelopSettings::from_json(&d.to_json()).unwrap();
         assert_eq!(back, d);
         assert_eq!(d.to_json()["ir_mix"]["mix"], json!("swapRB"));
         assert!(d.to_json()["ir_mix"].get("foliage").is_none());
+        assert!(d.to_json()["ir_mix"].get("strength").is_none(), "default strength 100 must be omitted");
+        assert!(d.to_json()["ir_mix"].get("preserve_luminance").is_none(), "default preserve_luminance false must be omitted");
+        let mut tuned = d.clone();
+        let st = tuned.ir_mix.as_mut().unwrap();
+        st.strength = 42.5;
+        st.preserve_luminance = true;
+        assert_eq!(tuned.to_json()["ir_mix"]["strength"], json!(42.5));
+        assert_eq!(tuned.to_json()["ir_mix"]["preserve_luminance"], json!(true));
+        assert_eq!(DevelopSettings::from_json(&tuned.to_json()).unwrap(), tuned);
+        let merged_default_strength = plain.merged(&json!({"ir_mix": {"mix": "swapRB"}})).unwrap();
+        assert_eq!(merged_default_strength.ir_mix.as_ref().map(|s| (s.strength, s.preserve_luminance)), Some((100.0, false)));
         // with SuperBlue foliage set, foliage round-trips and merges cleanly
         let mut sb = d.clone();
         sb.ir_mix.as_mut().unwrap().foliage = Some("pink".into());

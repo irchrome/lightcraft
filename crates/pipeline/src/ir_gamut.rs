@@ -26,9 +26,23 @@ pub const POWER: f32 = 1.2;
 
 /// Whether a photo's edit is an infrared one: a user camera profile (`dcp:` ids, the imported .dcp
 /// profiles), a channel mixer that is on and not neutral, or active wide DCP-free IR white balance.
+/// When a global IR mix is dialed below 100 % strength, `GlobalIrMixEntry::gamut_cov` handles smooth
+/// compression unless the pre-mix base mixer or WB/DCP already requires global compression.
 pub fn active(s: &DevelopSettings) -> bool {
+    let base_mixer_active = if s.section_enabled("channelMixer") {
+        if let Some(st) = &s.ir_mix
+            && crate::ir_swap::active_hub_ir_mix(s).is_some()
+            && st.strength < 100.0 - 1e-4
+        {
+            !st.base.is_identity()
+        } else {
+            !s.channel_mixer.is_identity()
+        }
+    } else {
+        false
+    };
     s.profile.id.starts_with("dcp:")
-        || (s.section_enabled("channelMixer") && !s.channel_mixer.is_identity())
+        || base_mixer_active
         || (s.wb.mode != lightcraft_develop::WbMode::AsShot && (s.wb.ir_temp != 0.0 || s.wb.ir_tint != 0.0))
 }
 

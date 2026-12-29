@@ -1115,6 +1115,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let side = wb_sample::actual_side(size, src.width.max(src.height));
                 let sample = wb_sample::sample_point_with(&src, d.orientation, x, y, side, positive);
                 let use_ir_wb = info.raw && !lightcraft_pipeline::negative::enabled(&d) && !crate::cmd::dcp_profiles::is_dcp_id(&d.profile.id);
+                let raw_spot_clipped = info.raw
+                    && info.highlight_clip.as_deref().is_some_and(|hc| {
+                        let (rx, ry) = d.orientation.inverse().map(x, y, 1.0, 1.0);
+                        hc.sample(rx, ry) >= 0.25
+                    });
+                let clip_warning = raw_spot_clipped
+                    .then_some("Sampled area contains saturated raw sensor pixels; lost highlight data cannot be recovered by white balance");
                 if use_ir_wb {
                     let target_sample = if d.section_enabled("channelMixer") && !d.channel_mixer.is_identity() {
                         let rows = d.channel_mixer.rows().map(|r| r.map(|v| v.clamp(-200.0, 200.0) / 100.0));
@@ -1138,9 +1145,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.ir_anchor = Some([ir_temp, ir_tint]);
                         Ok(())
                     })?;
-                    Ok(
-                        json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint, "ir_anchor": [ir_temp, ir_tint]}),
-                    )
+                    let mut resp = json!({"temp": info.as_shot_temp, "tint": info.as_shot_tint, "ir_temp": ir_temp, "ir_tint": ir_tint, "ir_anchor": [ir_temp, ir_tint]});
+                    if raw_spot_clipped {
+                        resp["rawHighlightClipped"] = json!(true);
+                        resp["warning"] = json!(clip_warning);
+                    }
+                    Ok(resp)
                 } else {
                     let patch = lightcraft_raster::Rgb32f::filled(4, 4, sample);
                     let (t, tint) = lightcraft_pipeline::auto::auto_wb(&patch, &info);
@@ -1154,7 +1164,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.wb.ir_anchor = None;
                         Ok(())
                     })?;
-                    Ok(json!({"temp": t, "tint": tint}))
+                    let mut resp = json!({"temp": t, "tint": tint});
+                    if raw_spot_clipped {
+                        resp["rawHighlightClipped"] = json!(true);
+                        resp["warning"] = json!(clip_warning);
+                    }
+                    Ok(resp)
                 }
             }
         ),
@@ -1225,7 +1240,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.set_section_enabled("channelMixer", true);
                         }
                         d.channel_mixer = mixer;
-                        d.ir_mix = Some(lightcraft_develop::IrMixState { base: new_base, mix: state.mix, foliage: state.foliage });
+                        d.ir_mix = Some(lightcraft_develop::IrMixState { base: new_base, ..state });
                         Ok(())
                     })?;
                     return Ok(json!({

@@ -79,6 +79,7 @@ impl Default for MediaCache {
             camera_profiles: HashMap::new(),
             imported_profiles: Default::default(),
             camera_debayer_rules: Vec::new(),
+            channel_clips: HashMap::new(),
         }
     }
 }
@@ -159,6 +160,7 @@ impl MediaCache {
         self.unmeasurable_scans.clear();
         self.full.clear();
         self.wb_held = None;
+        self.channel_clips.clear();
     }
 
     /// Release decoded pixels for photos other than the ones in use and the on-screen photo.
@@ -375,6 +377,9 @@ impl MediaCache {
     }
 
     pub(crate) fn insert_source(&mut self, id: PhotoId, level: SourceLevel, img: DecodedSource) {
+        if let Some(clip) = img.info.as_ref().and_then(|i| i.channel_clip.clone()) {
+            self.channel_clips.insert(id, clip);
+        }
         let tick = lightcraft_preview::next_tick();
         match level {
             SourceLevel::Thumb => {
@@ -421,6 +426,17 @@ impl MediaCache {
         if self.wb_held.as_ref().is_some_and(|h| h.0 == id) {
             self.wb_held = None;
         }
+        self.channel_clips.remove(&id);
+    }
+
+    /// Cached pre-WB per-channel saturation diagnosis for `id`, if measured (`IR-15`).
+    pub fn channel_clip(&self, id: PhotoId) -> Option<lightcraft_pipeline::ChannelClipDiagnosis> {
+        self.channel_clips.get(&id).cloned()
+    }
+
+    /// Cache a pre-WB or fallback per-channel saturation diagnosis for `id` (`IR-15`).
+    pub fn set_channel_clip(&mut self, id: PhotoId, clip: lightcraft_pipeline::ChannelClipDiagnosis) {
+        self.channel_clips.insert(id, clip);
     }
 
     /// Hold `src`, loaded for photo `id` as `key` says, for the White Balance Selector alone (it replaces the one held).

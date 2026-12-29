@@ -203,7 +203,7 @@ pub(crate) fn ir_wb_sliders_for(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &
     use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
 
     let t = Tokens::get(ui.ctx());
-    let mode_key = egui::Id::unique(("irWbScaleMode", ctx_kind.key()));
+    let mode_key = egui::Id::unique(("irWbScaleMode", ctx_kind.key(), app.session.active(), d.wb.ir_anchor.is_some()));
     let selected: IrWbScalePreset = ui.data(|m| m.get_temp(mode_key)).unwrap_or_else(|| ctx_kind.default_preset(d));
     let perm = active_channel_permutation(d);
     let anchor = d.wb.ir_anchor.unwrap_or([d.wb.ir_temp, d.wb.ir_tint]);
@@ -577,7 +577,128 @@ pub(super) fn legacy_dcp_profile_block(
     }
 }
 
+/// Pre-WB per-channel saturation warning banner shared across IR Edit sections (`IR-15`).
+pub(super) fn raw_channel_clip_banner(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, prefix: &str) {
+    let t = Tokens::get(ui.ctx());
+    let cached = app.session.media.channel_clip(id).or_else(|| app.session.source_info(id).channel_clip);
+    match cached {
+        Some(cc) => {
+            let clipped = cc.clipped_channels(0.001);
+            let non_raw = !matches!(
+                cc.measured_on,
+                lightcraft_pipeline::ChannelClipMeasuredOn::RawSensor | lightcraft_pipeline::ChannelClipMeasuredOn::MonoSensor
+            );
+            if clipped.is_empty() && !non_raw {
+                return;
+            }
+            let stroke_c = if clipped.is_empty() { t.button_border } else { t.accent };
+            egui::Frame::NONE
+                .fill(t.inset)
+                .stroke(Stroke::new(1.0, stroke_c))
+                .corner_radius(5.0)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .outer_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 })
+                .show(ui, |ui| {
+                    let prefix_sym = if clipped.is_empty() { "" } else { "▲ " };
+                    let heading = format!("{prefix_sym}{}", cc.summary());
+                    let r = ui.add(egui::Label::new(egui::RichText::new(heading).size(11.0).color(if clipped.is_empty() { t.text_label } else { t.accent })).wrap());
+                    register(ui, format!("notice:{prefix}ChannelClip"), r.rect);
+                    if !clipped.is_empty() {
+                        crate::widgets::announce_live(&r);
+                        ui.label(
+                            egui::RichText::new(crate::i18n::tr(
+                                "Saturated source channels lost detail before white balance and channel mixing; WB picker cannot recover clipped highlights.",
+                            ))
+                            .size(10.5)
+                            .color(t.text_dim),
+                        );
+                    }
+                });
+        }
+        None => {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 2 }).show(ui, |ui| {
+                if text_button(ui, &format!("{prefix}InspectClip"), "Check Channel Clipping", false)
+                    .on_hover_text(crate::i18n::tr("Measure pre-WB saturation per sensor channel (or rendered/preview source)"))
+                    .clicked()
+                {
+                    match app.run("photo.channelClip", json!({"id": id.0})) {
+                        Ok(v) => {
+                            if let Some(summary) = v["summary"].as_str() {
+                                app.toast(ui.ctx(), summary.to_string());
+                            }
+                        }
+                        Err(e) => app.toast_error(ui.ctx(), e),
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Warning banner shown when a pure monochrome sensor RAW is opened in a colour IR section (`IR-13`).
+pub(super) fn pure_mono_guard_banner(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
+    if !super::edit::is_pure_mono_photo(app, id, d) {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .fill(t.inset)
+        .stroke(Stroke::new(1.0, t.accent))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .outer_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 })
+        .show(ui, |ui| {
+            let r = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(crate::i18n::tr(
+                        "▲ Pure monochrome sensor RAW — open in LightCraft MONO. Colour channel swaps and colour IR presets do not apply.",
+                    ))
+                    .size(11.0)
+                    .color(t.accent),
+                )
+                .wrap(),
+            );
+            register(ui, "notice:irPureMonoGuard", r.rect);
+            crate::widgets::announce_live(&r);
+        });
+}
+
+/// Global IR channel-mix `Strength` (`0..=100%`) and `Preserve Luminance` controls (`IR-17`).
+fn mix_strength_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, prefix: &str) {
+    use lightcraft_develop::controls::{ControlSpec, Section as CtrlSec, Track};
+    let active = active_hub_ir_mix(d).is_some();
+    let strength = d.ir_mix.as_ref().map(|st| st.strength).unwrap_or(100.0);
+    let preserve = d.ir_mix.as_ref().is_some_and(|st| st.preserve_luminance);
+    let spec = ControlSpec {
+        id: "irMix.strength",
+        label: "Mix Strength",
+        section: CtrlSec::Color,
+        min: 0.0,
+        max: 100.0,
+        default: 100.0,
+        step: 1.0,
+        decimals: 0,
+        track: Track::Plain,
+    };
+    let out = crate::widgets::slider(ui, &spec, strength, active, None);
+    apply_slider_out(app, &spec, out, |app, v| app.run("develop.irMixParams", json!({"strength": v})));
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 4 }).show(ui, |ui| {
+        ui.add_enabled_ui(active, |ui| {
+            let mut next = preserve;
+            let cb = ui.checkbox(&mut next, crate::i18n::tr("Preserve Luminance")).on_hover_text(crate::i18n::tr(
+                "Scale the mixed result to match the pre-mix base luminance in linear Rec.2020 before gamut compression",
+            ));
+            register(ui, format!("check:{prefix}PreserveLuma"), cb.rect);
+            if cb.changed() {
+                run(app, ui, "develop.irMixParams", json!({"preserveLuminance": next}));
+            }
+        });
+    });
+}
+
 fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    pure_mono_guard_banner(app, ui, id, d);
+    raw_channel_clip_banner(app, ui, id, "irFc");
     let ir_dcps: Vec<(String, String)> = if app.ui.legacy_dcp_selection {
         app.session
             .imported_profiles_for(Some(id))
@@ -654,20 +775,50 @@ fn false_color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSe
         }
     });
 
+    mix_strength_controls(app, ui, d, "irFc");
     control(app, ui, d, "color.vibrance", true);
     control(app, ui, d, "color.saturation", true);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        if text_button(ui, "irFcVirtualCopy", "New Virtual Copy", false)
+            .on_hover_text(crate::i18n::tr("Create an independent virtual copy (e.g. to edit BWIR and False Color side by side from one RAW)"))
+            .clicked()
+            && let Err(e) = app.run("photo.virtualCopy", json!({}))
+        {
+            app.toast_error(ui.ctx(), e);
+        }
+    });
     ui.add_space(8.0);
 }
 
-fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    pure_mono_guard_banner(app, ui, id, d);
+    raw_channel_clip_banner(app, ui, id, "irMono");
+    sub_title(ui, "White Balance");
     picker_bar(app, ui, "irMonoWbPicker", "irMonoMixerPicker", "irMonoResetMixer");
+    wb_controls(app, ui, d, develops_raw, raw_kelvin, IrWbContext::FalseColor);
 
-    let active_id = active_hub_ir_mix(d).map(|s| s.id);
+    let active_spec = active_hub_ir_mix(d);
+    let active_id = active_spec.map(|s| s.id);
     let monos: Vec<&HubIrMixSpec> = HUB_IR_MIXES.iter().filter(|s| s.family == "mono" && !s.filters.contains(&"superblue")).collect();
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         render_group(app, ui, d, active_id, None, "irMonoMix", &monos);
+        let weights = if let Some(spec) = active_spec {
+            let r = spec.rows_unit[0];
+            crate::i18n::tr_format!(
+                "Channel weights (sRGB): R {r:+.0}% · G {g:+.0}% · B {b:+.0}%",
+                r = r[0] * 100.0,
+                g = r[1] * 100.0,
+                b = r[2] * 100.0
+            )
+        } else {
+            let r = d.channel_mixer.red;
+            crate::i18n::tr_format!("Channel weights (mixer): R {r:+.0}% · G {g:+.0}% · B {b:+.0}%", r = r.red, g = r.green, b = r.blue)
+        };
+        let wr = ui.add(egui::Label::new(egui::RichText::new(weights).size(11.0).color(Tokens::get(ui.ctx()).text_dim)).wrap());
+        register(ui, "label:irMonoWeights", wr.rect);
     });
+    mix_strength_controls(app, ui, d, "irMono");
 
     sub_title(ui, "Mono Film Presets");
     super::mono_looks::show(app, ui, d, "irMonoFilm");
@@ -676,6 +827,15 @@ fn mono_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
     for c in ["light.exposure", "light.contrast", "light.whites", "light.blacks", "effects.clarity", "effects.dehaze"] {
         control(app, ui, d, c, true);
     }
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        if text_button(ui, "irMonoVirtualCopy", "New Virtual Copy", false)
+            .on_hover_text(crate::i18n::tr("Create an independent virtual copy (e.g. to edit BWIR and False Color side by side from one RAW)"))
+            .clicked()
+            && let Err(e) = app.run("photo.virtualCopy", json!({}))
+        {
+            app.toast_error(ui.ctx(), e);
+        }
+    });
     ui.add_space(8.0);
 }
 
@@ -791,7 +951,7 @@ pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings,
         ir_section(app, ui, Section::FalseColor, "IR-FALSE-COLOR", reveal, |app, ui| false_color_section(app, ui, d, id, develops_raw, raw_kelvin));
     }
     if edition.allows(IrWorkspace::IrMono) {
-        ir_section(app, ui, Section::Mono, "IR-MONO", reveal, |app, ui| mono_section(app, ui, d));
+        ir_section(app, ui, Section::Mono, "IR-MONO", reveal, |app, ui| mono_section(app, ui, d, id, develops_raw, raw_kelvin));
     }
     if edition.allows(IrWorkspace::IrChrome) {
         ir_section(app, ui, Section::Aerochrome, "AEROCHROME", reveal, |app, ui| super::ir_chrome::body(app, ui, d, id, develops_raw, raw_kelvin));
@@ -1065,6 +1225,9 @@ mod tests {
                 "icon:irFcMixerPicker",
                 "button:irFcResetMixer",
                 "slider:light.exposure",
+                "slider:irMix.strength",
+                "check:irFcPreserveLuma",
+                "button:irFcVirtualCopy",
                 "button:irFcSwapRB",
                 "button:irFcFilter:all",
                 "button:irFcFilter:builtin",
@@ -1105,7 +1268,17 @@ mod tests {
         assert_fits(
             &h,
             panel,
-            &["icon:irMonoWbPicker", "icon:irMonoMixerPicker", "button:irMonoResetMixer", "irMonoMix:course-mono-swap", "slider:light.exposure"],
+            &[
+                "icon:irMonoWbPicker",
+                "icon:irMonoMixerPicker",
+                "button:irMonoResetMixer",
+                "irMonoMix:course-mono-swap",
+                "label:irMonoWeights",
+                "slider:irMix.strength",
+                "check:irMonoPreserveLuma",
+                "slider:light.exposure",
+                "button:irMonoVirtualCopy",
+            ],
         );
         assert_eq!(h.request("ui.clickWidget", json!({"id": "irMonoMix:course-mono-swap"}), T)["ok"], true);
         h.settle(SETTLE);
@@ -1341,6 +1514,21 @@ mod tests {
         assert!(widget(&h, "notice:irWbOutOfWindow").is_none(), "re-anchoring must clear out-of-window warning");
         let anc = h.app.session.develop_of(pid).unwrap().wb.ir_anchor.expect("anchor saved");
         assert!((anc[0] - before_t).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn false_color_wb_scale_defaults_full_before_anchor_and_fine_after_anchor() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("fc-wb-scale");
+        h.app.run("section.irFalseColor", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "before anchor False Color starts on Full ±200");
+        assert!(widget(&h, "slider:wb.irFineTemp").is_none());
+
+        h.app.run("develop.irWbTrim", json!({"setAnchor": true})).unwrap();
+        h.settle(SETTLE);
+        assert!(widget(&h, "slider:wb.irFineTemp").is_some(), "after anchor False Color switches to Fine ±40/±20");
+        assert!(widget(&h, "slider:wb.irFineTint").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

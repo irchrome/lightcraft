@@ -2526,6 +2526,8 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         "file.importProfiles" => file_import_profiles_command(app, ctx, id, p),
         "file.importKeywords" => file_import_keywords_command(app, ctx, id, p),
         "file.exportKeywords" => file_export_keywords_command(app, ctx, id, p),
+        "file.exportSelectionList" => file_export_selection_list_command(app, ctx, id, p),
+        "file.importSelectionList" => file_import_selection_list_command(app, ctx, id, p),
         "dialog.saveMaskEffect" => {
             if app.session.active_mask.is_none() {
                 return Some(Err("select a mask first".into()));
@@ -2575,6 +2577,79 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         _ => return None,
     };
     Some(r)
+}
+
+/// The `file.exportSelectionList` command (`IR-15`): save a JSON file list with zero develop edits.
+fn file_export_selection_list_command(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Result<Value, String> {
+    let path = match p.get("path").and_then(Value::as_str) {
+        Some(x) => x.to_string(),
+        None => {
+            let name = "selection-list.json";
+            let req = PickRequest::save(crate::i18n::tr("Save Selected File List"), crate::i18n::tr("Selection List"), &["json"], name);
+            match crate::pick::ask(app, id, p, "path", req, |s| s.save_keyword_list.as_mut().map(|f| f(name).into_iter().collect())) {
+                Picked::Now(v) => match v.into_iter().next() {
+                    Some(x) => x,
+                    None => return Ok(Value::Null),
+                },
+                Picked::Later => return Ok(Value::Null),
+                Picked::Unavailable | Picked::Failed(_) => return Err(NO_FILE_DIALOG.into()),
+            }
+        }
+    };
+    let mut params = json!({"path": path});
+    if let Some(ids) = p.get("ids") {
+        params["ids"] = ids.clone();
+    }
+    if let Some(picked) = p.get("onlyPicked") {
+        params["onlyPicked"] = picked.clone();
+    }
+    let r = app.session.execute("library.exportSelectionList", &params).map_err(|e| e.to_string());
+    match &r {
+        Ok(v) => {
+            let n = v["count"].as_u64().unwrap_or(0);
+            app.toast(ctx, crate::i18n::tr_format!("Saved {n} file{} to selection list", if n == 1 { "" } else { "s" }, n = n));
+        }
+        Err(e) => app.toast_error(ctx, e.clone()),
+    }
+    r
+}
+
+/// The `file.importSelectionList` command (`IR-15`): load a JSON file list without foreign edits.
+fn file_import_selection_list_command(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Result<Value, String> {
+    let path = match p.get("path").and_then(Value::as_str) {
+        Some(x) => x.to_string(),
+        None => {
+            let req = PickRequest::file(crate::i18n::tr("Load Selected File List"), crate::i18n::tr("Selection List"), &["json"]);
+            match crate::pick::ask(app, id, p, "path", req, |s| s.pick_keyword_list.as_mut().map(|f| f())) {
+                Picked::Now(v) => match v.into_iter().next() {
+                    Some(x) => x,
+                    None => return Ok(Value::Null),
+                },
+                Picked::Later => return Ok(Value::Null),
+                Picked::Unavailable | Picked::Failed(_) => return Err(NO_FILE_DIALOG.into()),
+            }
+        }
+    };
+    let mut params = json!({"path": path});
+    if let Some(m) = p.get("importMissing") {
+        params["importMissing"] = m.clone();
+    }
+    if let Some(f) = p.get("restorePickFlags") {
+        params["restorePickFlags"] = f.clone();
+    }
+    let r = app.session.execute("library.importSelectionList", &params).map_err(|e| e.to_string());
+    match &r {
+        Ok(v) => {
+            let matched = v["matched"].as_u64().unwrap_or(0);
+            let imported = v["imported"].as_u64().unwrap_or(0);
+            app.toast(
+                ctx,
+                crate::i18n::tr_format!("Loaded selection list: {matched} matched, {imported} imported", matched = matched, imported = imported),
+            );
+        }
+        Err(e) => app.toast_error(ctx, e.clone()),
+    }
+    r
 }
 
 /// Part 12 of 12 of the UI commands; `None` means the id is not one of this part's.

@@ -2,7 +2,7 @@
 //! sync touches two lines of `cmd.rs` and nothing else.
 
 use lightcraft_develop::ir_wb::{IR_WB_MAX, IrWbAxis, IrWbScalePreset, apply_fine_offset_to_slider, available_fine_range, fine_offset_from_slider};
-use lightcraft_develop::{DevelopSettings, Grain, IrStyleKind, Light, MonoFilm, Treatment, Vignette, WbMode, WhiteBalance};
+use lightcraft_develop::{DebayerMode, DevelopSettings, Grain, IrStyleKind, Light, MonoFilm, Treatment, Vignette, WbMode, WhiteBalance};
 use lightcraft_pipeline::ir_chrome::{
     IrChromeBase, IrChromeFinish, IrChromeStyle, active_chrome_base, active_chrome_look, active_chrome_style_with_amount,
     active_or_recorded_chrome_style, apply_chrome_look, apply_chrome_style, clear_chrome_finish, clear_chrome_style,
@@ -15,9 +15,9 @@ use lightcraft_pipeline::ir_swap::{IrMix, active_hub_ir_mix, active_ir_mix, cata
 use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_from_display, ir_wb_to_display};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, cmd, has_active, str_param};
+use super::{CommandSpec, always, bad, bool_or, cmd, has_active, str_param};
 use crate::ir_edition::{IrEdition, check_command_allowed, detect_hidden_adjustments};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Selection, Session};
 
 const DEFAULT_FORK_VERSION: &str = "0.24.0-ir.1-beta.2";
 
@@ -129,6 +129,162 @@ fn active(s: &Session, c: &str) -> Result<lightcraft_catalog::PhotoId> {
     s.active().ok_or_else(|| bad(c, "no active photo"))
 }
 
+fn is_pure_mono_sensor(s: &Session, id: lightcraft_catalog::PhotoId) -> bool {
+    let info = s.source_info(id);
+    if info.is_mono_source {
+        return true;
+    }
+    let Some(ph) = s.catalog.photo(id) else {
+        return false;
+    };
+    if ph.develops_raw()
+        && matches!(
+            s.media.effective_debayer(ph).mode,
+            DebayerMode::MonoRaw
+                | DebayerMode::MonoEqualized
+                | DebayerMode::MonoSuperpixel
+                | DebayerMode::MonoChannelR
+                | DebayerMode::MonoChannelG
+                | DebayerMode::MonoChannelB
+        )
+    {
+        return true;
+    }
+    if ph.kind == lightcraft_catalog::MediaKind::Raw
+        && let lightcraft_catalog::Source::File { path } = &ph.source
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(ri) = lightcraft_raw::probe_info(&bytes)
+        && ri.cpp == 1
+        && ri.cfa.is_none()
+    {
+        return true;
+    }
+    false
+}
+
+fn guard_not_pure_mono(s: &Session, id: lightcraft_catalog::PhotoId, cmd: &str) -> Result<()> {
+    if is_pure_mono_sensor(s, id) {
+        return Err(EngineError::Disabled(
+            cmd.into(),
+            "Pure monochrome sensor RAW — open in LightCraft MONO. Colour channel swaps and colour IR presets do not apply.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn norm_tag(tag: &str) -> String {
+    tag.chars().filter(|ch| !matches!(ch, '-' | '_' | '‐' | '‑' | '–' | '—') && !ch.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+/// Tagging gate for automatic SuperBlue preset application (`IR-14`).
+pub fn verify_superblue_tagging(s: &Session, id: lightcraft_catalog::PhotoId) -> Value {
+    if is_pure_mono_sensor(s, id) {
+        return json!({
+            "status": "mismatched",
+            "confirmed": false,
+            "reason": "Pure monochrome sensor RAW cannot use SuperBlue auto setup; open in LightCraft MONO.",
+            "matchedTags": [],
+            "conflictingTags": [],
+        });
+    }
+    let Some(ph) = s.catalog.photo(id) else {
+        return json!({
+            "status": "unconfirmed",
+            "confirmed": false,
+            "reason": "Photo not found in catalog.",
+            "matchedTags": [],
+            "conflictingTags": [],
+        });
+    };
+    const SB_TAGS: &[&str] = &["superblue", "irsuperblue", "bg3"];
+    const CONFLICT_TAGS: &[&str] =
+        &["550nm", "590nm", "665nm", "720nm", "742nm", "760nm", "830nm", "850nm", "irchrome", "aerochrome", "80a", "irmono", "monodebayer"];
+    let mut matched = Vec::new();
+    let mut conflicts = Vec::new();
+    for kw in &ph.meta.keywords {
+        let n = norm_tag(kw);
+        if SB_TAGS.iter().any(|t| n == *t) {
+            matched.push(kw.clone());
+        } else if CONFLICT_TAGS.iter().any(|t| n == *t) {
+            conflicts.push(kw.clone());
+        }
+    }
+    if !conflicts.is_empty() {
+        json!({
+            "status": "mismatched",
+            "confirmed": false,
+            "reason": format!("Conflicting filter tag(s): {}", conflicts.join(", ")),
+            "matchedTags": matched,
+            "conflictingTags": conflicts,
+        })
+    } else if !matched.is_empty() {
+        json!({
+            "status": "confirmed",
+            "confirmed": true,
+            "reason": Value::Null,
+            "matchedTags": matched,
+            "conflictingTags": [],
+        })
+    } else {
+        json!({
+            "status": "unconfirmed",
+            "confirmed": false,
+            "reason": "No confirmed SuperBlue/BG3 filter tag on this photo; automatic preset application is blocked.",
+            "matchedTags": [],
+            "conflictingTags": [],
+        })
+    }
+}
+
+fn channel_clip_to_json(cc: &lightcraft_pipeline::ChannelClipDiagnosis) -> Value {
+    let channels = if cc.is_mono { json!({"mono": cc.channels[0]}) } else { json!({"r": cc.channels[0], "g": cc.channels[1], "b": cc.channels[2]}) };
+    json!({
+        "measuredOn": cc.measured_on,
+        "measuredLabel": cc.measured_label(),
+        "isMono": cc.is_mono,
+        "channels": channels,
+        "clippedChannels": cc.clipped_channels(0.001),
+        "whiteLevels": cc.white_levels,
+        "threshold": cc.threshold,
+        "summary": cc.summary(),
+    })
+}
+
+fn norm_cmp_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = canon.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) { s.to_ascii_lowercase() } else { s }
+}
+
+fn apply_mix_params_to(d: &mut DevelopSettings, p: &Value, cmd: &str) -> Result<bool> {
+    let mut changed = false;
+    if let Some(strength) = opt_finite(p, "strength", cmd)? {
+        if !(0.0..=100.0).contains(&strength) {
+            return Err(bad(cmd, format!("`strength` must be between 0 and 100, got {strength}")));
+        }
+        if let Some(st) = d.ir_mix.as_mut()
+            && (st.strength - strength).abs() > 1e-9
+        {
+            st.strength = strength;
+            changed = true;
+        }
+    }
+    match p.get("preserveLuminance") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(b)) => {
+            if let Some(st) = d.ir_mix.as_mut()
+                && st.preserve_luminance != *b
+            {
+                st.preserve_luminance = *b;
+                changed = true;
+            }
+        }
+        Some(other) => return Err(bad(cmd, format!("`preserveLuminance` must be true or false, not {other}"))),
+    }
+    Ok(changed)
+}
+
 /// Fork (infrared): changing the camera profile invalidates any active IR swap, SuperBlue foliage,
 /// IR Chrome finish, or channel-mixer neutral pick calibrated for the previous profile's colour matrices.
 pub(crate) fn reset_swap_on_profile_change(d: &mut lightcraft_develop::DevelopSettings) {
@@ -149,15 +305,18 @@ fn finish_mix(s: &mut Session, id: lightcraft_catalog::PhotoId, d: lightcraft_de
     }
     let on = active_ir_mix(&d).map(IrMix::id).or_else(|| active_hub_ir_mix(&d).map(|spec| spec.ir_mix_id.unwrap_or(spec.id)));
     let mixer = d.channel_mixer;
+    let strength = d.ir_mix.as_ref().map(|st| st.strength).unwrap_or(100.0);
+    let preserve_luminance = d.ir_mix.as_ref().is_some_and(|st| st.preserve_luminance);
     s.set_develop(id, d, label)?;
-    Ok(json!({"mixer": mixer, "darker": darker, "irMix": on}))
+    Ok(json!({"mixer": mixer, "darker": darker, "irMix": on, "strength": strength, "preserveLuminance": preserve_luminance}))
 }
 
 /// Choose `mix` for the active photo's Channel Mixer in one undo step ([`choose_ir_mix`]: it replaces the IR mix
 /// that is on, or turns it off when it is that one), switching the section on when its eye is off (a mix the render
 /// ignores would look like a dead button).
-fn run_mix(s: &mut Session, c: &str, mix: IrMix, label: &str) -> Result<Value> {
+fn run_mix(s: &mut Session, c: &str, mix: IrMix, label: &str, params: &Value) -> Result<Value> {
     let id = active(s, c)?;
+    guard_not_pure_mono(s, id, c)?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
     if active_superblue_base(&d).is_some() {
         clear_superblue_foliage(&mut d);
@@ -166,11 +325,13 @@ fn run_mix(s: &mut Session, c: &str, mix: IrMix, label: &str) -> Result<Value> {
         clear_chrome_finish(&mut d);
     }
     let darker = choose_ir_mix(&mut d, mix).map_err(|e| bad(c, e))?;
+    apply_mix_params_to(&mut d, params, c)?;
     finish_mix(s, id, d, darker, label)
 }
 
-fn run_hub_mix(s: &mut Session, c: &str, spec: &catalog::HubIrMixSpec) -> Result<Value> {
+fn run_hub_mix(s: &mut Session, c: &str, spec: &catalog::HubIrMixSpec, params: &Value) -> Result<Value> {
     let id = active(s, c)?;
+    guard_not_pure_mono(s, id, c)?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
     if active_superblue_base(&d).is_some() && SuperBlueBase::from_id(spec.id).is_none() {
         clear_superblue_foliage(&mut d);
@@ -179,6 +340,7 @@ fn run_hub_mix(s: &mut Session, c: &str, spec: &catalog::HubIrMixSpec) -> Result
         clear_chrome_finish(&mut d);
     }
     let darker = choose_hub_ir_mix(&mut d, spec).map_err(|e| bad(c, e))?;
+    apply_mix_params_to(&mut d, params, c)?;
     finish_mix(s, id, d, darker, spec.name)
 }
 
@@ -193,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, _| {
                 check_command_allowed(IrEdition::current(), "develop.mixerSwapRBsRGB", &json!({}))?;
-                run_mix(s, "develop.mixerSwapRBsRGB", IrMix::SwapRB, "Swap Red and Blue (sRGB)")
+                run_mix(s, "develop.mixerSwapRBsRGB", IrMix::SwapRB, "Swap Red and Blue (sRGB)", &json!({}))
             }
         ),
         cmd!(
@@ -201,18 +363,55 @@ pub fn specs() -> Vec<CommandSpec> {
             "Infrared Channel Mix",
             [],
             None,
-            "{mix: swapRB | swapRG | swapGB | rotateRGB | rotateRBG | swapRB70 | swapRB30 | monoRed | <hub-recipe-id>} → {mixer, darker, irMix: the IR mix now on or null} — an infrared channel mix between sRGB primaries (built-in or clean-room hub catalog) applied to the mixer from before the first IR mix (a white balance or neutral pick made before stays in): it replaces the IR mix that is on, and the mix that is on, chosen again, returns to that mixer; a mixer changed since by anything else is the new starting point; one undo step; scaled into ±200 % when needed (`darker` says by how many EV)",
+            "{mix: swapRB | swapRG | swapGB | rotateRGB | rotateRBG | swapRB70 | swapRB30 | monoRed | <hub-recipe-id>, strength?: 0..100, preserveLuminance?: bool} → {mixer, darker, irMix: the IR mix now on or null, strength, preserveLuminance} — an infrared channel mix between sRGB primaries (built-in or clean-room hub catalog) applied to the mixer from before the first IR mix (a white balance or neutral pick made before stays in): it replaces the IR mix that is on, and the mix that is on, chosen again, returns to that mixer; a mixer changed since by anything else is the new starting point; one undo step; scaled into ±200 % when needed (`darker` says by how many EV)",
             has_active,
             |s, p| {
                 const C: &str = "develop.mixerIrMix";
                 check_command_allowed(IrEdition::current(), C, p)?;
                 let name = str_param(p, "mix").ok_or_else(|| bad(C, "missing `mix`"))?;
                 if let Some((mix, _, label)) = IrMix::ALL.iter().find(|(_, id, _)| *id == name).copied() {
-                    return run_mix(s, C, mix, label);
+                    return run_mix(s, C, mix, label, p);
                 }
                 let spec =
                     catalog::find_hub_ir_mix(name).or_else(|| find_extra_chrome_spec(name)).ok_or_else(|| bad(C, format!("unknown mix `{name}`")))?;
-                run_hub_mix(s, C, spec)
+                run_hub_mix(s, C, spec, p)
+            }
+        ),
+        cmd!(
+            "develop.irMixParams",
+            "Infrared Mix Strength & Luminance",
+            [],
+            None,
+            "{strength?: 0..100, preserveLuminance?: bool} → {irMix, strength, preserveLuminance, changed} — adjusts the global blend strength (0% = untouched base mixer, 100% = full active mix) and Rec.2020 luminance preservation of the active IR channel mix in one undo step",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.irMixParams";
+                check_command_allowed(IrEdition::current(), C, p)?;
+                let id = active(s, C)?;
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                let Some(active_spec) = active_hub_ir_mix(&d) else {
+                    return Err(bad(C, "no active IR channel mix"));
+                };
+                if let Some(ws) = crate::ir_edition::classify_mix_id(active_spec.id)
+                    && !IrEdition::current().allows(ws)
+                {
+                    return Err(EngineError::Disabled(
+                        C.into(),
+                        format!(
+                            "{} is not available in edition `{}`. Open a copy in LightCraft IR to use it.",
+                            ws.label(),
+                            IrEdition::current().slug()
+                        ),
+                    ));
+                }
+                let changed = apply_mix_params_to(&mut d, p, C)?;
+                let on = active_hub_ir_mix(&d).map(|spec| spec.ir_mix_id.unwrap_or(spec.id));
+                let strength = d.ir_mix.as_ref().map(|st| st.strength).unwrap_or(100.0);
+                let preserve_luminance = d.ir_mix.as_ref().is_some_and(|st| st.preserve_luminance);
+                if changed {
+                    s.set_develop(id, d, "IR Mix Strength")?;
+                }
+                Ok(json!({"irMix": on, "strength": strength, "preserveLuminance": preserve_luminance, "changed": changed}))
             }
         ),
         cmd!(
@@ -233,6 +432,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(other) => return Err(bad(C, format!("invalid `foliage`: {other}"))),
                 };
                 let id = active(s, C)?;
+                guard_not_pure_mono(s, id, C)?;
                 let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
                 if active_chrome_base(&d).is_some() {
                     clear_chrome_finish(&mut d);
@@ -279,6 +479,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(other) => return Err(bad(C, format!("invalid `rolloff`: {other}"))),
                 };
                 let id = active(s, C)?;
+                guard_not_pure_mono(s, id, C)?;
                 let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
                 if active_superblue_base(&d).is_some() {
                     clear_superblue_foliage(&mut d);
@@ -687,11 +888,309 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "develop.superBlueAuto",
+            "Auto SuperBlue Look (Tag-Gated)",
+            [],
+            None,
+            "{base?: sb-snow-cobalt | …, foliage?: base | …} → {mixer, darker, irMix, base, foliage, tagStatus} — applies a SuperBlue look ONLY when camera/filter metadata confirms a SuperBlue/BG3 tag with no conflicting filter tags and a colour sensor; blocks unconfirmed or mismatched photos",
+            has_active,
+            |s, p| {
+                const C: &str = "develop.superBlueAuto";
+                check_command_allowed(IrEdition::current(), "develop.superBlueLook", p)?;
+                let id = active(s, C)?;
+                let tag = verify_superblue_tagging(s, id);
+                if tag["confirmed"] != Value::Bool(true) {
+                    let why = tag["reason"].as_str().unwrap_or("unconfirmed SuperBlue camera/filter tagging");
+                    return Err(EngineError::Disabled(C.into(), why.to_string()));
+                }
+                let base_id = str_param(p, "base").unwrap_or("sb-snow-cobalt");
+                let base = SuperBlueBase::from_id(base_id).ok_or_else(|| bad(C, format!("unknown SuperBlue base `{base_id}`")))?;
+                let foliage = match p.get("foliage") {
+                    None | Some(Value::Null) => SuperBlueFoliage::Base,
+                    Some(Value::String(v)) => SuperBlueFoliage::from_id(v).ok_or_else(|| bad(C, format!("unknown SuperBlue foliage `{v}`")))?,
+                    Some(other) => return Err(bad(C, format!("invalid `foliage`: {other}"))),
+                };
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                if active_chrome_base(&d).is_some() {
+                    clear_chrome_finish(&mut d);
+                }
+                let darker = apply_superblue_look(&mut d, base, foliage).map_err(|e| bad(C, e))?;
+                if !d.section_enabled("channelMixer") {
+                    d.set_section_enabled("channelMixer", true);
+                }
+                let active_sb = active_superblue_look(&d);
+                let label = format!("Auto {}", base.label());
+                let mixer = d.channel_mixer;
+                let on = active_hub_ir_mix(&d).map(|spec| spec.ir_mix_id.unwrap_or(spec.id));
+                s.set_develop(id, d, &label)?;
+                Ok(json!({
+                    "mixer": mixer,
+                    "darker": darker,
+                    "irMix": on,
+                    "base": active_sb.map(|(b, _)| b.id()),
+                    "foliage": active_sb.map(|(_, f)| f.id()),
+                    "tagStatus": tag,
+                }))
+            }
+        ),
+        cmd!(
+            read "photo.channelClip",
+            "Inspect Pre-WB Channel Clipping",
+            [],
+            None,
+            "{id?} → {id, measuredOn, measuredLabel, isMono, channels, clippedChannels, whiteLevels, threshold, summary} — reports per-channel saturation measured before white balance, channel swaps, and styles (explicitly labels rawSensor, monoSensor, embeddedPreview, or renderedImage)",
+            always,
+            |s, p| {
+                const C: &str = "photo.channelClip";
+                let id = match super::photo_id(p, C)? {
+                    Some(id) if s.catalog.photo(id).is_some() => id,
+                    Some(id) => return Err(bad(C, format!("no such photo {}", id.0))),
+                    None => s.active().ok_or_else(|| bad(C, "no active photo"))?,
+                };
+                let cached = s.media.channel_clip(id).or_else(|| s.source_info(id).channel_clip);
+                let diag = match cached {
+                    Some(cc) => cc,
+                    None => {
+                        // Load thumbnail-level source once so RAW headers/samples are measured directly;
+                        // sources without decoder `SourceInfo` (demo scenes, offline smart previews) measure on the linear proxy.
+                        let img = s.source_now(id, crate::SourceLevel::Thumb).map_err(|e| bad(C, e))?;
+                        match s.media.channel_clip(id).or_else(|| s.source_info(id).channel_clip) {
+                            Some(cc) => cc,
+                            None => {
+                                let cc = lightcraft_pipeline::measure_rendered_channel_clip(
+                                    &img,
+                                    lightcraft_pipeline::ChannelClipMeasuredOn::RenderedImage,
+                                    crate::files::HIGHLIGHT_CLIP,
+                                );
+                                s.media.set_channel_clip(id, cc.clone());
+                                cc
+                            }
+                        }
+                    }
+                };
+                let mut out = channel_clip_to_json(&diag);
+                out["id"] = json!(id.0);
+                Ok(out)
+            }
+        ),
+        cmd!(
+            query "library.exportSelectionList",
+            "Save Selected File List",
+            [],
+            None,
+            "{path, ids?, onlyPicked?: bool} → {ok, path, count, exportedFromEdition} — writes a portable JSON selection manifest containing file paths, names, content hashes, and flags with zero DevelopSettings",
+            always,
+            |s, p| {
+                const C: &str = "library.exportSelectionList";
+                let path = str_param(p, "path").ok_or_else(|| bad(C, "missing `path`"))?;
+                s.check_write_target(path).map_err(|e| bad(C, e))?;
+                let only_picked = bool_or(p, "onlyPicked", false);
+                let ids: Vec<lightcraft_catalog::PhotoId> = if p.get("ids").is_some() {
+                    super::photo_ids(p, C)?.unwrap_or_default()
+                } else if only_picked {
+                    s.catalog
+                        .photos()
+                        .filter(|ph| !ph.deleted && ph.flag == lightcraft_catalog::Flag::Pick)
+                        .map(|ph| ph.id)
+                        .collect()
+                } else {
+                    s.selected()
+                };
+                let mut items = Vec::new();
+                for id in ids {
+                    let Some(ph) = s.catalog.photo(id).filter(|ph| !ph.deleted) else { continue };
+                    let lightcraft_catalog::Source::File { path: fpath } = &ph.source else { continue };
+                    let flag = match ph.flag {
+                        lightcraft_catalog::Flag::Pick => "pick",
+                        lightcraft_catalog::Flag::Reject => "reject",
+                        lightcraft_catalog::Flag::None => "none",
+                    };
+                    items.push(json!({
+                        "path": fpath,
+                        "fileName": ph.file_name,
+                        "contentHash": ph.content_hash,
+                        "flag": flag,
+                    }));
+                }
+                let edition = IrEdition::current().slug();
+                let payload = json!({
+                    "schema": 1,
+                    "kind": "lightcraft-ir-selection-list",
+                    "exportedFromEdition": edition,
+                    "items": items,
+                });
+                let dest = std::path::Path::new(path);
+                if let Some(parent) = dest.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                }
+                let text = serde_json::to_string_pretty(&payload).map_err(|e| bad(C, e.to_string()))? + "\n";
+                lightcraft_catalog::safe_file::write_atomic(dest, text.as_bytes()).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                Ok(json!({
+                    "ok": true,
+                    "path": path,
+                    "count": items.len(),
+                    "exportedFromEdition": edition,
+                }))
+            }
+        ),
+        cmd!(
+            "library.importSelectionList",
+            "Load Selected File List",
+            [],
+            None,
+            "{path, importMissing?: bool (default true), restorePickFlags?: bool (default false)} → {ok, sourceEdition, matched, imported, missing, selectedIds} — selects files from a saved selection list in the current edition without importing any foreign DevelopSettings",
+            always,
+            |s, p| {
+                use std::io::Read as _;
+                const C: &str = "library.importSelectionList";
+                const MAX_SELECTION_LIST_BYTES: u64 = 16 * 1024 * 1024;
+                let path = str_param(p, "path").ok_or_else(|| bad(C, "missing `path`"))?;
+                let import_missing = bool_or(p, "importMissing", true);
+                let restore_flags = bool_or(p, "restorePickFlags", false);
+                let file = std::fs::File::open(path).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                let mut bytes = Vec::new();
+                file.take(MAX_SELECTION_LIST_BYTES + 1).read_to_end(&mut bytes).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                if bytes.len() as u64 > MAX_SELECTION_LIST_BYTES {
+                    return Err(bad(C, format!("{path}: larger than {} MB, not a selection list", MAX_SELECTION_LIST_BYTES >> 20)));
+                }
+                let raw = String::from_utf8(bytes).map_err(|_| bad(C, format!("{path}: not UTF-8 text")))?;
+                let doc: Value = serde_json::from_str(&raw).map_err(|e| bad(C, format!("{path}: {e}")))?;
+                if doc.get("schema").and_then(Value::as_u64) != Some(1)
+                    || doc.get("kind").and_then(Value::as_str) != Some("lightcraft-ir-selection-list")
+                {
+                    return Err(bad(C, "not a schema 1 lightcraft-ir-selection-list JSON file"));
+                }
+                let source_edition = doc.get("exportedFromEdition").and_then(Value::as_str).map(str::to_string);
+                let items = doc.get("items").and_then(Value::as_array).ok_or_else(|| bad(C, "selection list missing `items` array"))?;
+
+                let mut matched_ids: Vec<lightcraft_catalog::PhotoId> = Vec::new();
+                let mut to_import: Vec<(String, Option<String>)> = Vec::new();
+                let mut missing_paths: Vec<String> = Vec::new();
+                let mut flag_targets: Vec<(lightcraft_catalog::PhotoId, lightcraft_catalog::Flag)> = Vec::new();
+
+                let parse_flag = |v: Option<&str>| match v {
+                    Some("pick") => lightcraft_catalog::Flag::Pick,
+                    Some("reject") => lightcraft_catalog::Flag::Reject,
+                    _ => lightcraft_catalog::Flag::None,
+                };
+
+                for item in items {
+                    let fpath = item.get("path").and_then(Value::as_str).unwrap_or("");
+                    let fname = item.get("fileName").and_then(Value::as_str).unwrap_or("");
+                    let chash = item.get("contentHash").and_then(Value::as_str).unwrap_or("");
+                    let want_flag = item.get("flag").and_then(Value::as_str);
+
+                    let norm_want = if fpath.is_empty() { String::new() } else { norm_cmp_path(fpath) };
+                    let by_path = if norm_want.is_empty() {
+                        None
+                    } else {
+                        s.catalog
+                            .photos()
+                            .find(|ph| {
+                                !ph.deleted && matches!(&ph.source, lightcraft_catalog::Source::File { path } if norm_cmp_path(path) == norm_want)
+                            })
+                            .map(|ph| ph.id)
+                    };
+                    let by_hash = if by_path.is_none() && !chash.is_empty() {
+                        s.catalog.photos().find(|ph| !ph.deleted && ph.content_hash.as_deref() == Some(chash)).map(|ph| ph.id)
+                    } else {
+                        None
+                    };
+                    let by_name = if by_path.is_none() && by_hash.is_none() && !fname.is_empty() {
+                        let hits: Vec<_> = s.catalog.photos().filter(|ph| !ph.deleted && ph.file_name == fname).map(|ph| ph.id).collect();
+                        match hits.as_slice() {
+                            [only] => Some(*only),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(pid) = by_path.or(by_hash).or(by_name) {
+                        if !matched_ids.contains(&pid) {
+                            matched_ids.push(pid);
+                            if restore_flags {
+                                flag_targets.push((pid, parse_flag(want_flag)));
+                            }
+                        }
+                    } else if import_missing && !fpath.is_empty() && std::path::Path::new(fpath).is_file() {
+                        to_import.push((fpath.to_string(), want_flag.map(str::to_string)));
+                    } else if !fpath.is_empty() {
+                        missing_paths.push(fpath.to_string());
+                    }
+                }
+
+                let matched_count = matched_ids.len();
+                let mut imported_ids: Vec<lightcraft_catalog::PhotoId> = Vec::new();
+                if !to_import.is_empty() {
+                    let undo0 = s.undo.len();
+                    let import_paths: Vec<String> = to_import.iter().map(|(fp, _)| fp.clone()).collect();
+                    let opts = crate::import::ImportOptions { mode: crate::import::ImportMode::Add, ..Default::default() };
+                    let report = crate::import::import_with(s, &import_paths, &opts)?;
+                    for raw_id in report.imported {
+                        let pid = lightcraft_catalog::PhotoId(raw_id);
+                        // Strip any sidecar/embedded foreign develop settings or history so only the file list is transferred.
+                        if s.develop_of(pid).is_some_and(|d| *d != DevelopSettings::default()) {
+                            let _ = s.commit(
+                                "Reset",
+                                lightcraft_catalog::Op::SetDevelop {
+                                    id: pid,
+                                    settings: std::sync::Arc::new(DevelopSettings::default()),
+                                    label: "Reset".into(),
+                                    edited: None,
+                                },
+                            );
+                        }
+                        if s.catalog.photo(pid).is_some_and(|ph| !ph.history.is_empty()) {
+                            let _ = s.commit("Clear History", lightcraft_catalog::Op::SetHistory { id: pid, history: Vec::new() });
+                        }
+                        if !matched_ids.contains(&pid) {
+                            matched_ids.push(pid);
+                        }
+                        imported_ids.push(pid);
+                    }
+                    if restore_flags {
+                        for (pid, (_, wf)) in imported_ids.iter().zip(to_import.iter()) {
+                            flag_targets.push((*pid, parse_flag(wf.as_deref())));
+                        }
+                    }
+                    for f in report.failed {
+                        missing_paths.push(f.0);
+                    }
+                    let n = s.undo.len().saturating_sub(undo0);
+                    if n > 0 {
+                        s.merge_undo(n, "Load Selection List");
+                    }
+                }
+
+                if restore_flags && !flag_targets.is_empty() {
+                    let ops: Vec<lightcraft_catalog::Op> =
+                        flag_targets.into_iter().map(|(id, flag)| lightcraft_catalog::Op::SetFlag { id, flag }).collect();
+                    s.commit("Restore Pick Flags", lightcraft_catalog::Op::Batch { ops })?;
+                }
+
+                if !matched_ids.is_empty() {
+                    s.selection = Selection { active: matched_ids.first().copied(), ids: matched_ids.clone() };
+                    s.save_view();
+                }
+
+                Ok(json!({
+                    "ok": true,
+                    "sourceEdition": source_edition,
+                    "matched": matched_count,
+                    "imported": imported_ids.len(),
+                    "missing": missing_paths,
+                    "selectedIds": matched_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
+                }))
+            }
+        ),
+        cmd!(
             read "develop.irInspect",
             "Inspect IR Edition State",
             [],
             None,
-            "{id?} → {edition, allowedWorkspaces, hiddenAdjustments, activeStyle, wb}",
+            "{id?} → {edition, allowedWorkspaces, hiddenAdjustments, activeStyle, wb, channelClip, superBlueTagStatus, pureMono}",
             always,
             |s, p| {
                 const C: &str = "develop.irInspect";
@@ -702,12 +1201,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let d = s.develop_of(id).unwrap_or_default();
                 let edition = IrEdition::current();
+                let clip_json = s.media.channel_clip(id).or_else(|| s.source_info(id).channel_clip).as_ref().map(channel_clip_to_json);
                 Ok(json!({
                     "edition": edition.slug(),
                     "allowedWorkspaces": edition.allowed_workspaces().iter().map(|w| w.id()).collect::<Vec<_>>(),
                     "hiddenAdjustments": detect_hidden_adjustments(edition, &d),
                     "activeStyle": d.ir_style,
                     "wb": wb_trim_report(&d),
+                    "channelClip": clip_json,
+                    "superBlueTagStatus": verify_superblue_tagging(s, id),
+                    "pureMono": is_pure_mono_sensor(s, id),
                 }))
             }
         ),
@@ -1229,5 +1732,126 @@ mod tests {
         assert!((d.wb.ir_tint - out["irTint"].as_f64().unwrap()).abs() < 1e-6);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ir_mix_params_adjust_strength_luma_and_undo_in_one_step() {
+        let mut s = Session::with_demo();
+        assert!(s.execute("develop.irMixParams", &json!({"strength": 50.0})).is_err(), "no active mix");
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        let out = s.execute("develop.irMixParams", &json!({"strength": 35.0, "preserveLuminance": true})).unwrap();
+        assert_eq!(out["strength"], 35.0);
+        assert_eq!(out["preserveLuminance"], true);
+        let d = s.develop_of(s.active().unwrap()).unwrap();
+        assert_eq!(d.ir_mix.as_ref().map(|m| (m.strength, m.preserve_luminance)), Some((35.0, true)));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let d = s.develop_of(s.active().unwrap()).unwrap();
+        assert_eq!(d.ir_mix.as_ref().map(|m| (m.strength, m.preserve_luminance)), Some((100.0, false)));
+    }
+
+    #[test]
+    fn channel_clip_is_style_invariant_and_reports_source_plane() {
+        let mut s = Session::with_demo();
+        let id = s.active().unwrap();
+        let base = s.execute("photo.channelClip", &json!({"id": id.0})).unwrap();
+        assert_eq!(base["measuredOn"], "renderedImage");
+        s.execute("develop.mixerIrMix", &json!({"mix": "swapRB"})).unwrap();
+        s.execute("develop.irChromeStyle", &json!({"style": "nuclear-magenta", "amount": 100.0})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.contrast", "value": 60.0})).unwrap();
+        let after = s.execute("photo.channelClip", &json!({"id": id.0})).unwrap();
+        assert_eq!(base["channels"], after["channels"]);
+        assert_eq!(base["measuredOn"], after["measuredOn"]);
+        assert_eq!(base["summary"], after["summary"]);
+    }
+
+    #[test]
+    fn selection_list_round_trips_without_foreign_edits_and_protects_originals() {
+        use lightcraft_catalog::{Op, Photo, Source};
+        let dir = std::env::temp_dir().join(format!("lc-sel-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw_a = dir.join("a.png");
+        let raw_b = dir.join("b.png");
+        let make_png = |rgba: [u8; 4]| {
+            let mut img = lightcraft_raster::Rgba8::new(8, 8);
+            img.data.fill(rgba);
+            lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap()
+        };
+        std::fs::write(&raw_a, make_png([120, 140, 160, 255])).unwrap();
+        std::fs::write(&raw_b, make_png([160, 120, 140, 255])).unwrap();
+
+        let mut s1 = Session::new().with_fs();
+        s1.open_library(dir.join("lib1"), false).unwrap();
+        let add = |s: &mut Session, p: &std::path::Path, name: &str| {
+            let id = s.catalog.alloc_photo_id();
+            let ph = Photo::new(id, Source::File { path: p.to_string_lossy().into() }, name, "PNG", 8, 8, "2026-12-29");
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+            id
+        };
+        let a = add(&mut s1, &raw_a, "a.png");
+        let b = add(&mut s1, &raw_b, "b.png");
+        s1.execute("library.select", &json!({"ids": [a.0]})).unwrap();
+        s1.execute("develop.set", &json!({"control": "light.exposure", "value": 1.75})).unwrap();
+        s1.execute("library.select", &json!({"ids": [a.0, b.0]})).unwrap();
+
+        // Refuses overwriting a catalog photo.
+        assert!(s1.execute("library.exportSelectionList", &json!({"path": raw_a.to_string_lossy()})).is_err());
+
+        let list_path = dir.join("picks.json");
+        let exp = s1.execute("library.exportSelectionList", &json!({"path": list_path.to_string_lossy()})).unwrap();
+        assert_eq!(exp["count"], 2);
+        let text = std::fs::read_to_string(&list_path).unwrap();
+        assert!(!text.contains("exposure") && !text.contains("develop"), "selection list must carry zero DevelopSettings");
+
+        // Second library imports the list cleanly with zero foreign develop edits.
+        let mut s2 = Session::new().with_fs();
+        s2.open_library(dir.join("lib2"), false).unwrap();
+        let imp = s2.execute("library.importSelectionList", &json!({"path": list_path.to_string_lossy()})).unwrap();
+        assert_eq!(imp["imported"], 2);
+        let sel_ids = s2.selected();
+        assert_eq!(sel_ids.len(), 2);
+        for pid in sel_ids {
+            assert_eq!(*s2.develop_of(pid).unwrap(), lightcraft_develop::DevelopSettings::default());
+        }
+        s2.close_library().unwrap();
+        drop(s2);
+        let mut s3 = Session::new().with_fs();
+        s3.open_library(dir.join("lib2"), false).unwrap();
+        assert_eq!(s3.selected().len(), 2, "selection must persist across library reopen");
+        drop(s3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superblue_auto_gates_on_confirmed_tags_and_blocks_conflicts_or_mono() {
+        use lightcraft_catalog::{MediaKind, Op, Photo, Source};
+        let mut s = Session::new();
+        let mut add = |name: &str, kws: &[&str]| {
+            let id = s.catalog.alloc_photo_id();
+            let mut ph = Photo::new(id, Source::Demo { scene: 0 }, name, "ORF", 64, 64, "2026-12-29");
+            ph.kind = MediaKind::Raw;
+            ph.meta.keywords = kws.iter().map(|k| k.to_string()).collect();
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+            id
+        };
+        let untagged = add("u.orf", &[]);
+        let conflict = add("c.orf", &["superblue", "590nm"]);
+        let confirmed = add("ok.orf", &["superblue"]);
+
+        s.execute("library.select", &json!({"ids": [untagged.0]})).unwrap();
+        assert!(s.execute("develop.superBlueAuto", &json!({})).is_err());
+
+        s.execute("library.select", &json!({"ids": [conflict.0]})).unwrap();
+        assert!(s.execute("develop.superBlueAuto", &json!({})).is_err());
+
+        s.execute("library.select", &json!({"ids": [confirmed.0]})).unwrap();
+        let out = s.execute("develop.superBlueAuto", &json!({"base": "sb-snow-cobalt"})).unwrap();
+        assert_eq!(out["base"], "sb-snow-cobalt");
+        assert_eq!(out["tagStatus"]["confirmed"], true);
+
+        // Pure mono sensor debayer mode blocks both superBlueAuto and colour swaps.
+        s.execute("debayer.set", &json!({"mode": "monoRaw"})).unwrap();
+        assert!(s.execute("develop.superBlueAuto", &json!({})).is_err());
+        assert!(s.execute("develop.mixerSwapRBsRGB", &json!({})).is_err());
     }
 }

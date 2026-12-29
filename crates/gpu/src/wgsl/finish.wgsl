@@ -734,15 +734,55 @@ fn preserve_luminance_2020(g: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+// IR fork: `finish::global_ir_linear`: returns `vec4(g.rgb, gamut_cov)`.
+fn global_ir_linear(x: vec3<f32>) -> vec4<f32> {
+    let b = mul3(mat_at(F_GLOBAL_IR_BASE_M), x);
+    let t0 = mul3(mat_at(F_GLOBAL_IR_MIX_M), x);
+    var t = t0;
+    if (pu(F_GLOBAL_IR_LUMA) != 0u) {
+        t = preserve_luminance_2020(b, t0);
+    }
+    let w = pf(F_GLOBAL_IR_STRENGTH);
+    return vec4<f32>(b + (t - b) * w, pf(F_GLOBAL_IR_COV));
+}
+
+// IR fork: `finish::apply_global_ir_mix`: returns `vec4(calibrated.rgb, cov)`.
+fn apply_global_ir_mix(x: vec3<f32>) -> vec4<f32> {
+    let g_cov = global_ir_linear(x);
+    var result = g_cov.xyz;
+    let cov = g_cov.w;
+    if (pu(F_IR_GAMUT) != 0u) {
+        result = ir_compress(result);
+    } else if (cov > 0.0) {
+        let comp = ir_compress(result);
+        result = result + (comp - result) * cov;
+    }
+    result = max(result, vec3<f32>(0.0));
+    let st = pf(F_SHADOW_TINT);
+    if (st != 0.0) {
+        let y0 = lum2020(result);
+        let sw = 1.0 - sstep(-5.0, -0.5, log2(max(y0, 1e-7) / 0.18));
+        result.y *= max(1.0 - SHADOW_TINT_K * st * sw, 0.0);
+        let y1 = max(lum2020(result), 1e-9);
+        result = result * y0 / y1;
+    }
+    return vec4<f32>(result, cov);
+}
+
 // IR fork: `finish::apply_mask_ir_mix`: returns `vec4(calibrated.rgb, local_ir_cov)`.
 fn apply_mask_ir_mix(x: vec3<f32>, i: u32, n: u32) -> vec4<f32> {
     var g = x;
-    if (pu(F_CALIB) != 0u) {
+    var cov = 0.0;
+    var touched = false;
+    if (pu(F_HAS_GLOBAL_IR) != 0u) {
+        let g_cov = global_ir_linear(x);
+        g = g_cov.xyz;
+        cov = g_cov.w;
+        touched = true;
+    } else if (pu(F_CALIB) != 0u) {
         g = mul3(mat_at(F_CALIB_M), x);
     }
     var result = g;
-    var cov = 0.0;
-    var touched = false;
     let nm = pu(F_NMASK);
     let base_off = pu(F_MASK_IR_OFF);
     for (var rev = 0u; rev < nm; rev++) {
@@ -1266,10 +1306,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         c = c * exp2(delta);
     }
 
-    // --- calibration & local IR channel mix (scene linear, before the tone map)
+    // --- calibration, global IR strength/luma & local IR channel mix (scene linear, before the tone map)
     var local_ir_cov = 0.0;
     if (pu(F_HAS_MASK_IR) != 0u) {
         let mixed = apply_mask_ir_mix(c, i, n);
+        c = mixed.xyz;
+        local_ir_cov = mixed.w;
+    } else if (pu(F_HAS_GLOBAL_IR) != 0u) {
+        let mixed = apply_global_ir_mix(c);
         c = mixed.xyz;
         local_ir_cov = mixed.w;
     } else if (pu(F_CALIB) != 0u || pf(F_SHADOW_TINT) != 0.0) {

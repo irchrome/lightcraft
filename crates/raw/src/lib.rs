@@ -457,6 +457,114 @@ impl RawImage {
         let c = self.crop.clipped(width, height);
         if c.width == 0 || c.height == 0 { Rect::new(0, 0, width, height) } else { c }
     }
+
+    /// Measure pre-WB, pre-demosaic, pre-channel-swap saturation per sensor channel inside the
+    /// active area's default crop, comparing samples against camera black and white levels.
+    pub fn measure_channel_clip(&self, clip_fraction: f32) -> RawChannelClip {
+        let a = self.active_area;
+        let c = self.develop_crop(a.width, a.height);
+        let threshold = clip_fraction.clamp(0.5, 1.0);
+        let is_mono_sensor = self.cpp == 1 && self.cfa.is_none();
+        let mut total = [0u64; 3];
+        let mut clipped = [0u64; 3];
+        let white_levels = [self.white_at(0), self.white_at(1.min(self.cpp.saturating_sub(1))), self.white_at(2.min(self.cpp.saturating_sub(1)))];
+        let black_levels = [
+            self.black.at(0, 0, 0, self.cpp),
+            self.black.at(0, 0, 1.min(self.cpp.saturating_sub(1)), self.cpp),
+            self.black.at(0, 0, 2.min(self.cpp.saturating_sub(1)), self.cpp),
+        ];
+
+        if self.check(true).is_err() || c.width == 0 || c.height == 0 {
+            return RawChannelClip {
+                is_mono: is_mono_sensor,
+                rgb: [0.0; 3],
+                samples: total,
+                clipped_samples: clipped,
+                white_levels,
+                black_levels,
+                threshold_fraction: threshold,
+            };
+        }
+
+        let w = self.width;
+        let cpp = self.cpp;
+        for dy in 0..c.height {
+            let cy = c.y + dy;
+            let sy = a.y + cy;
+            let row_base = sy * w;
+            for dx in 0..c.width {
+                let cx = c.x + dx;
+                let sx = a.x + cx;
+                let idx = (row_base + sx) * cpp;
+                if is_mono_sensor {
+                    let v = self.data.get(idx);
+                    let b = self.black.at(cx, cy, 0, 1);
+                    let white = self.white_at(0);
+                    let range = white - b;
+                    let sat = if range > 0.0 { v >= white || (v - b) / range >= threshold } else { false };
+                    total[0] += 1;
+                    if sat {
+                        clipped[0] += 1;
+                    }
+                } else if cpp == 1 {
+                    let Some(cfa) = &self.cfa else { continue };
+                    let ch = usize::from(cfa.color_at(sx, sy).min(2));
+                    let v = self.data.get(idx);
+                    let b = self.black.at(cx, cy, 0, 1);
+                    let white = self.white_at(0);
+                    let range = white - b;
+                    let sat = if range > 0.0 { v >= white || (v - b) / range >= threshold } else { false };
+                    total[ch] += 1;
+                    if sat {
+                        clipped[ch] += 1;
+                    }
+                } else {
+                    for s in 0..3.min(cpp) {
+                        let v = self.data.get(idx + s);
+                        let b = self.black.at(cx, cy, s, cpp);
+                        let white = self.white_at(s);
+                        let range = white - b;
+                        let sat = if range > 0.0 { v >= white || (v - b) / range >= threshold } else { false };
+                        total[s] += 1;
+                        if sat {
+                            clipped[s] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let frac = |n: u64, d: u64| if d == 0 { 0.0 } else { (n as f64 / d as f64).clamp(0.0, 1.0) as f32 };
+        let rgb = if is_mono_sensor {
+            let m = frac(clipped[0], total[0]);
+            [m, m, m]
+        } else {
+            [frac(clipped[0], total[0]), frac(clipped[1], total[1]), frac(clipped[2], total[2])]
+        };
+
+        RawChannelClip {
+            is_mono: is_mono_sensor,
+            rgb,
+            samples: total,
+            clipped_samples: clipped,
+            white_levels,
+            black_levels,
+            threshold_fraction: threshold,
+        }
+    }
+}
+
+/// Pre-WB, pre-demosaic sensor saturation statistics measured inside the developed crop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawChannelClip {
+    pub is_mono: bool,
+    pub rgb: [f32; 3],
+    pub samples: [u64; 3],
+    pub clipped_samples: [u64; 3],
+    pub white_levels: [f32; 3],
+    pub black_levels: [f32; 3],
+    pub threshold_fraction: f32,
 }
 
 #[cfg(test)]
@@ -496,5 +604,54 @@ mod checked_arithmetic_tests {
         assert_eq!(checked_pixel_count(1, 1), Some(1));
         assert_eq!(checked_pixel_count(0, 100), None);
         assert_eq!(checked_pixel_count(100, 0), None);
+    }
+
+    #[test]
+    fn measure_channel_clip_separates_bayer_r_clip_from_pure_mono() {
+        let mk_raw = |cpp: usize, cfa: Option<Cfa>, vals: Vec<u16>| RawImage {
+            format: RawFormat::Dng,
+            width: 4,
+            height: 4,
+            cpp,
+            data: RawData::U16(vals),
+            cfa,
+            bits: 12,
+            black: BlackLevel::uniform(100.0),
+            white: vec![4095.0],
+            active_area: Rect::new(0, 0, 4, 4),
+            crop: Rect::new(0, 0, 4, 4),
+            orientation: Orientation::Normal,
+            color: ColorData::default(),
+            wb_multipliers: None,
+            linearized: false,
+            pixel_aspect: 1.0,
+            opcodes: OpcodeLists::default(),
+            metadata: Metadata::default(),
+            lens_metadata: LensMetadata::default(),
+        };
+        // RGGB Bayer: saturate every Red site only (even row, even col).
+        let mut rggb = vec![1000u16; 16];
+        for y in (0..4).step_by(2) {
+            for x in (0..4).step_by(2) {
+                rggb[y * 4 + x] = 4095;
+            }
+        }
+        let clip = mk_raw(1, Some(bayer("RGGB")), rggb).measure_channel_clip(0.99);
+        assert!(!clip.is_mono);
+        assert!((clip.rgb[0] - 1.0).abs() < 1e-6);
+        assert_eq!(clip.rgb[1], 0.0);
+        assert_eq!(clip.rgb[2], 0.0);
+        assert_eq!(clip.samples, [4, 8, 4]);
+
+        // Pure 1-channel monochrome sensor (cpp=1, cfa=None): 4 of 16 photosites saturated -> 25%.
+        let mut mono = vec![1000u16; 16];
+        for v in mono.iter_mut().take(4) {
+            *v = 4095;
+        }
+        let mclip = mk_raw(1, None, mono).measure_channel_clip(0.99);
+        assert!(mclip.is_mono);
+        assert!((mclip.rgb[0] - 0.25).abs() < 1e-6);
+        assert_eq!(mclip.rgb[0], mclip.rgb[1]);
+        assert_eq!(mclip.rgb[1], mclip.rgb[2]);
     }
 }

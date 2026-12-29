@@ -235,6 +235,90 @@ pub struct SourceInfo {
     pub mono_diagnostics: Option<Arc<lightcraft_raw::mono_debayer::MonoDiagnostics>>,
     /// Per-pixel mask of saturated highlights rebuilt toward as-shot neutral during decode.
     pub highlight_clip: Option<Arc<HighlightClipMap>>,
+    /// Pre-WB, pre-channel-swap saturation diagnosis per sensor channel (or rendered/preview source).
+    pub channel_clip: Option<ChannelClipDiagnosis>,
+}
+
+/// Which data plane [`ChannelClipDiagnosis`] measured (so rendered/preview files never masquerade as RAW sensor stats).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChannelClipMeasuredOn {
+    RawSensor,
+    MonoSensor,
+    EmbeddedPreview,
+    RenderedImage,
+}
+
+/// Per-channel saturation fractions measured before white balance, channel swaps, and creative styles.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelClipDiagnosis {
+    pub measured_on: ChannelClipMeasuredOn,
+    pub is_mono: bool,
+    /// Clipped fraction `0.0..=1.0` for `[R, G, B]`; for `is_mono`, all three equal the monochrome fraction.
+    pub channels: [f32; 3],
+    pub white_levels: Option<[f32; 3]>,
+    pub threshold: f32,
+}
+
+impl ChannelClipDiagnosis {
+    /// Human-readable English label naming exactly what was measured.
+    pub const fn measured_label(&self) -> &'static str {
+        match self.measured_on {
+            ChannelClipMeasuredOn::RawSensor => "RAW sensor (pre-WB)",
+            ChannelClipMeasuredOn::MonoSensor => "Monochrome RAW sensor (pre-WB)",
+            ChannelClipMeasuredOn::EmbeddedPreview => "Embedded JPEG preview (RAW undecoded)",
+            ChannelClipMeasuredOn::RenderedImage => "Rendered image (JPEG/PNG/TIFF)",
+        }
+    }
+
+    /// Channel names whose clipped fraction meets or exceeds `min_frac` (e.g. `0.001` = `0.1%`).
+    pub fn clipped_channels(&self, min_frac: f32) -> Vec<&'static str> {
+        if self.is_mono {
+            if self.channels[0] >= min_frac { vec!["Mono"] } else { Vec::new() }
+        } else {
+            [("R", self.channels[0]), ("G", self.channels[1]), ("B", self.channels[2])]
+                .into_iter()
+                .filter_map(|(name, v)| (v >= min_frac).then_some(name))
+                .collect()
+        }
+    }
+
+    /// Concise English text summarizing the source plane and per-channel clipped percentages.
+    pub fn summary(&self) -> String {
+        if self.is_mono {
+            format!("{}: Mono {:.1}% clipped", self.measured_label(), self.channels[0] * 100.0)
+        } else {
+            format!(
+                "{}: R {:.1}% · G {:.1}% · B {:.1}% clipped",
+                self.measured_label(),
+                self.channels[0] * 100.0,
+                self.channels[1] * 100.0,
+                self.channels[2] * 100.0
+            )
+        }
+    }
+}
+
+/// Measure per-channel saturation on a decoded display/preview raster (not raw sensor photosites).
+pub fn measure_rendered_channel_clip(img: &Rgb32f, measured_on: ChannelClipMeasuredOn, threshold: f32) -> ChannelClipDiagnosis {
+    let mut clipped = [0u64; 3];
+    let n = img.data.len() as u64;
+    for p in &img.data {
+        for c in 0..3 {
+            if p[c].is_finite() && p[c] >= threshold {
+                clipped[c] += 1;
+            }
+        }
+    }
+    let frac = |k: u64| if n == 0 { 0.0 } else { (k as f64 / n as f64).clamp(0.0, 1.0) as f32 };
+    ChannelClipDiagnosis {
+        measured_on,
+        is_mono: false,
+        channels: [frac(clipped[0]), frac(clipped[1]), frac(clipped[2])],
+        white_levels: None,
+        threshold,
+    }
 }
 
 impl Default for SourceInfo {
@@ -261,6 +345,7 @@ impl Default for SourceInfo {
             is_mono_source: false,
             mono_diagnostics: None,
             highlight_clip: None,
+            channel_clip: None,
         }
     }
 }

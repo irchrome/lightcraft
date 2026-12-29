@@ -79,7 +79,9 @@ pub fn load_embedded_preview(bytes: &[u8], max_edge: usize) -> Option<(Rgb32f, S
     let orientation = d.orientation;
     let img = d.into_working();
     let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Mitchell) } else { img };
-    Some((img.oriented(preview_orientation(bytes, orientation)), SourceInfo::default()))
+    let channel_clip =
+        lightcraft_pipeline::measure_rendered_channel_clip(&img, lightcraft_pipeline::ChannelClipMeasuredOn::EmbeddedPreview, super::HIGHLIGHT_CLIP);
+    Some((img.oriented(preview_orientation(bytes, orientation)), SourceInfo { channel_clip: Some(channel_clip), ..Default::default() }))
 }
 
 /// The embedded preview of a raw file for display (sRGB, oriented, no larger than `max_edge`): the

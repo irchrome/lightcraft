@@ -319,6 +319,8 @@ impl ChromaBound {
 pub struct FinishParams {
     /// IR fork: soft gamut compression for infrared edits ([`crate::ir_gamut`]).
     pub ir_gamut: bool,
+    /// IR fork: global IR channel-mix strength / luminance preservation (`IR-17`); `None` for default `(100%, false)`.
+    pub global_ir: Option<crate::ir_swap::GlobalIrMixEntry>,
     /// IR fork: per-mask local IR channel mixes ([`crate::ir_swap::prepare_mask_ir_mixes`]); empty when none differ from global.
     pub mask_ir: Vec<crate::ir_swap::MaskIrMixEntry>,
     /// IR fork: native OkLab SuperBlue foliage recolouring ([`crate::ir_superblue`]).
@@ -489,9 +491,11 @@ impl FinishParams {
         // from V23; `base_tone` takes the camera curve exactly when the source is a raw with one
         let profile_rgb = s.process.process() >= Process::V23 && info.raw && info.camera_tone.is_some() && info.camera_tone_rgb;
         let rgb_tone = profile_rgb || crate::default_tone::for_source(s, info).is_some();
+        let global_ir = if mono_source { None } else { crate::ir_swap::prepare_global_ir_mix(s) };
         let mask_ir = if mono_source { Vec::new() } else { crate::ir_swap::prepare_mask_ir_mixes(s, crate::masks::evaluated(&s.masks, frame, w, h)) };
         FinishParams {
             ir_gamut: if mono_source { false } else { crate::ir_gamut::active(s) }, // IR fork
+            global_ir,                                                              // IR fork
             mask_ir,                                                                // IR fork
             ir_sb_foliage: if mono_source { None } else { crate::ir_superblue::active_foliage_params(s) }, // IR fork
             peak,
@@ -823,6 +827,7 @@ pub(crate) fn finish(p: &Prepared, plan: &crate::Plan<'_>, info: &SourceInfo, re
         && fp.proraw.is_none()
         && fp.mono.is_none()
         && !fp.ir_gamut
+        && fp.global_ir.is_none()
         && fp.ir_sb_foliage.is_none()
         && fp.mask_ir.is_empty()
     {
@@ -1264,10 +1269,14 @@ fn scene_for_tone(
         c = c.map(|v| v * g);
     }
 
-    // --- calibration & local IR channel mix (scene linear, before the tone map)
+    // --- calibration, global IR strength/luma & local IR channel mix (scene linear, before the tone map)
     let mut local_ir_cov = 0.0f32;
     if !fp.mask_ir.is_empty() {
         let (mixed, cov) = apply_mask_ir_mix(p, fp, i, c);
+        local_ir_cov = cov;
+        c = mixed;
+    } else if let Some(gir) = fp.global_ir {
+        let (mixed, cov) = apply_global_ir_mix(fp, gir, c);
         local_ir_cov = cov;
         c = mixed;
     } else if fp.calib.is_some() || fp.shadow_tint != 0.0 {
@@ -1413,16 +1422,49 @@ struct PixelLocalTerms {
     tint: Option<([f32; 3], f32)>,
 }
 
-/// Apply per-mask local IR channel mixes bottom-to-top over `g = C·G·x`, then gamut compression,
-/// non-negative clamp and shadow tint. Returns `(calibrated_rgb, local_ir_cov)`.
+/// Compute the un-clamped, pre-gamut global IR mix result `(g, cov)` for `gir` (`IR-17`).
+#[inline]
+fn global_ir_linear(gir: crate::ir_swap::GlobalIrMixEntry, x: [f32; 3]) -> ([f32; 3], f32) {
+    let b = mul3(&gir.base_matrix, x);
+    let t0 = mul3(&gir.mix_matrix, x);
+    let t = if gir.preserve_luma { crate::ir_swap::preserve_luminance_2020(b, t0) } else { t0 };
+    let w = gir.strength;
+    let g = [b[0] + (t[0] - b[0]) * w, b[1] + (t[1] - b[1]) * w, b[2] + (t[2] - b[2]) * w];
+    (g, gir.gamut_cov)
+}
+
+/// Apply global IR channel-mix interpolation, smooth gamut compression, non-negative clamp and shadow tint.
+fn apply_global_ir_mix(fp: &FinishParams, gir: crate::ir_swap::GlobalIrMixEntry, x: [f32; 3]) -> ([f32; 3], f32) {
+    let (mut result, cov) = global_ir_linear(gir, x);
+    if fp.ir_gamut {
+        result = crate::ir_gamut::compress(result);
+    } else if cov > 0.0 {
+        let comp = crate::ir_gamut::compress(result);
+        result = [result[0] + (comp[0] - result[0]) * cov, result[1] + (comp[1] - result[1]) * cov, result[2] + (comp[2] - result[2]) * cov];
+    }
+    result = result.map(|v| v.max(0.0));
+    if fp.shadow_tint != 0.0 {
+        result = crate::colorops::calibrate(result, None, fp.shadow_tint);
+    }
+    (result, cov)
+}
+
+/// Apply per-mask local IR channel mixes bottom-to-top over `g` (from `global_ir` if active, else
+/// `C·G·x`), then gamut compression, non-negative clamp and shadow tint. Returns `(calibrated_rgb, local_ir_cov)`.
 fn apply_mask_ir_mix(p: &Prepared, fp: &FinishParams, index: usize, x: [f32; 3]) -> ([f32; 3], f32) {
-    let g = match fp.calib {
-        Some(m) => mul3(&m, x),
-        None => x,
+    let (g, base_cov) = match fp.global_ir {
+        Some(gir) => global_ir_linear(gir, x),
+        None => (
+            match fp.calib {
+                Some(m) => mul3(&m, x),
+                None => x,
+            },
+            0.0f32,
+        ),
     };
     let mut result = g;
-    let mut cov = 0.0f32;
-    let mut touched = false;
+    let mut cov = base_cov;
+    let mut touched = fp.global_ir.is_some();
     let n = p.masks.len().min(fp.mask_ir.len());
     for m_idx in (0..n).rev() {
         let entry = &fp.mask_ir[m_idx];

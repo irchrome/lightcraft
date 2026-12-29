@@ -335,6 +335,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("file.exportMaskEffects", "Export Effect Presets…", None, ""),
     ("file.importKeywords", "Import Keywords…", None, "File"),
     ("file.exportKeywords", "Export Keywords…", None, "File"),
+    ("file.exportSelectionList", "Save Selected File List…", None, "File"),
+    ("file.importSelectionList", "Load Selected File List…", None, "File"),
     // Edit panel ▸ Curve ▸ Point Curve dropdown
     ("file.importCurvePresets", "Import Point Curve Presets…", None, ""),
     ("file.exportCurvePresets", "Export Point Curve Presets…", None, ""),

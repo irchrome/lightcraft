@@ -27,7 +27,7 @@ pub mod filters;
 mod focus;
 pub mod folder_metadata;
 pub mod geocode;
-mod ir;
+pub mod ir;
 pub mod keywords;
 pub(crate) mod lens_choice;
 pub mod lens_refresh;

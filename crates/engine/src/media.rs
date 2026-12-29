@@ -126,6 +126,8 @@ pub struct MediaCache {
     pub imported_profiles: lightcraft_pipeline::imported::ImportedProfiles,
     /// Saved default debayer settings per camera model or serial (`debayer.setCameraDefault`).
     pub camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
+    /// Pre-WB, pre-swap per-channel saturation diagnoses retained even if decoded pixels are evicted (`IR-15`).
+    pub channel_clips: HashMap<PhotoId, lightcraft_pipeline::ChannelClipDiagnosis>,
 }
 
 /// An imported camera profile ready for the decoder, with a fingerprint of its file: decoded sources and cached renders

@@ -122,6 +122,19 @@ fn load_bytes_now(
             _ => None,
         };
         if let Some(mode) = mono_mode {
+            let raw_clip = raw.measure_channel_clip(HIGHLIGHT_CLIP);
+            let channel_clip = {
+                let total_all: u64 = if raw_clip.is_mono { raw_clip.samples[0] } else { raw_clip.samples.iter().sum() };
+                let clipped_all: u64 = if raw_clip.is_mono { raw_clip.clipped_samples[0] } else { raw_clip.clipped_samples.iter().sum() };
+                let frac = if total_all == 0 { 0.0 } else { (clipped_all as f64 / total_all as f64).clamp(0.0, 1.0) as f32 };
+                lightcraft_pipeline::ChannelClipDiagnosis {
+                    measured_on: lightcraft_pipeline::ChannelClipMeasuredOn::MonoSensor,
+                    is_mono: true,
+                    channels: [frac, frac, frac],
+                    white_levels: Some(raw_clip.white_levels),
+                    threshold: raw_clip.threshold_fraction,
+                }
+            };
             raw.opcodes.list3.retain(|op| !op.is_lens_correction());
             let equalize = match with.debayer.equalize {
                 lightcraft_develop::EqualizeMethod::Off => lightcraft_raw::mono_debayer::MonoEqualizeMethod::Off,
@@ -154,11 +167,26 @@ fn load_bytes_now(
                     legacy_relative_wb: false,
                     is_mono_source: true,
                     mono_diagnostics: Some(Arc::new(diag)),
+                    channel_clip: Some(channel_clip),
                     ..Default::default()
                 },
                 used_reduced,
             ));
         }
+
+        // Measure pre-WB, pre-outlier, pre-demosaic saturation per sensor channel (IR-15).
+        let raw_clip = raw.measure_channel_clip(HIGHLIGHT_CLIP);
+        let channel_clip = lightcraft_pipeline::ChannelClipDiagnosis {
+            measured_on: if raw_clip.is_mono {
+                lightcraft_pipeline::ChannelClipMeasuredOn::MonoSensor
+            } else {
+                lightcraft_pipeline::ChannelClipMeasuredOn::RawSensor
+            },
+            is_mono: raw_clip.is_mono,
+            channels: raw_clip.rgb,
+            white_levels: Some(raw_clip.white_levels),
+            threshold: raw_clip.threshold_fraction,
+        };
 
         // single outlier photosites, replaced in the mosaic before anything is developed from it (#1345)
         if with.outliers {
@@ -409,6 +437,7 @@ fn load_bytes_now(
                 is_mono_source: false,
                 mono_diagnostics: None,
                 highlight_clip,
+                channel_clip: Some(channel_clip),
             },
             used_reduced,
         ));
@@ -418,7 +447,9 @@ fn load_bytes_now(
     let orientation = d.orientation;
     let img = d.into_working();
     let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Mitchell) } else { img };
-    Ok((img.into_oriented(Orientation::from_exif(orientation)), None, SourceInfo::default(), false))
+    let channel_clip =
+        lightcraft_pipeline::measure_rendered_channel_clip(&img, lightcraft_pipeline::ChannelClipMeasuredOn::RenderedImage, HIGHLIGHT_CLIP);
+    Ok((img.into_oriented(Orientation::from_exif(orientation)), None, SourceInfo { channel_clip: Some(channel_clip), ..Default::default() }, false))
 }
 
 /// Which white-balance scale a raw is edited on, decided from the file alone, the way the catalog decides it from

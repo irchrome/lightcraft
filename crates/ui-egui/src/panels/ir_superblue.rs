@@ -15,7 +15,9 @@ use lightcraft_pipeline::ir_swap::catalog::{HUB_IR_MIXES, HubIrMixSpec};
 use serde_json::json;
 
 use super::edit::{control, sub_title};
-use super::ir_edit::{IrWbContext, is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, wb_controls};
+use super::ir_edit::{
+    IrWbContext, is_chrome_profile, legacy_dcp_profile_block, picker_bar_with_wb_tip, pure_mono_guard_banner, raw_channel_clip_banner, wb_controls,
+};
 use super::ir_mix::{render_group, run};
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -90,6 +92,51 @@ fn base_row(
 
 /// Body of the `IR-SUPERBLUE` section in `Edit`.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
+    let t = Tokens::get(ui.ctx());
+    pure_mono_guard_banner(app, ui, id, d);
+    raw_channel_clip_banner(app, ui, id, "irSb");
+
+    let tag_status = lightcraft_engine::cmd::ir::verify_superblue_tagging(&app.session, id);
+    if tag_status["confirmed"] != serde_json::Value::Bool(true) {
+        let why = tag_status["reason"].as_str().unwrap_or("Unconfirmed SuperBlue camera/filter tagging.");
+        egui::Frame::NONE
+            .fill(t.inset)
+            .stroke(Stroke::new(1.0, t.button_border))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .outer_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 })
+            .show(ui, |ui| {
+                let r = ui.add(egui::Label::new(egui::RichText::new(format!("▲ {why}")).size(11.0).color(t.text_label)).wrap());
+                register(ui, "notice:irSbTagStatus", r.rect);
+            });
+    }
+
+    if lightcraft_pipeline::ir_chrome::active_or_recorded_chrome_style(d).is_some() || d.ir_style.is_some() {
+        egui::Frame::NONE
+            .fill(t.inset)
+            .stroke(Stroke::new(1.0, t.accent))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .outer_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 })
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(crate::i18n::tr("▲ Active style/grain from another mode is still applied to this photo."))
+                            .size(11.0)
+                            .color(t.accent),
+                    )
+                    .wrap(),
+                );
+                register(ui, "notice:irSbForeignStyle", r.rect);
+                crate::widgets::announce_live(&r);
+                if text_button(ui, "irSbClearForeignStyle", "Clear Foreign Style", false).clicked()
+                    && let Err(e) = app.run("develop.irClearStyle", json!({"scope": "auto"}))
+                {
+                    app.toast_error(ui.ctx(), e);
+                }
+            });
+    }
+
     let ir_dcps: Vec<(String, String)> = if app.ui.legacy_dcp_selection {
         app.session
             .imported_profiles_for(Some(id))
@@ -284,6 +331,7 @@ mod tests {
             &h,
             panel,
             &[
+                "notice:irSbTagStatus",
                 "check:irSbLegacyDcp",
                 "icon:irSbWbPicker",
                 "icon:irSbMixerPicker",

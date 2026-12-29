@@ -149,7 +149,29 @@ fn analyze(s: &mut Session, p: &Value) -> Result<Value> {
             ops.push(Op::SetFlag { id: *id, flag: Flag::Pick });
             picked += 1;
         }
-        out.push(json!({"id": id.0, "sharpness": (sharp * 10.0).round() / 10.0, "clipped": clip, "group": g, "best": is_best, "byHand": kept[i].is_some()}));
+        let clip_diag = s.media.channel_clip(*id).or_else(|| s.source_info(*id).channel_clip);
+        let clip_json = clip_diag.as_ref().map(|cc| {
+            let channels =
+                if cc.is_mono { json!({"mono": cc.channels[0]}) } else { json!({"r": cc.channels[0], "g": cc.channels[1], "b": cc.channels[2]}) };
+            json!({
+                "measuredOn": cc.measured_on,
+                "measuredLabel": cc.measured_label(),
+                "isMono": cc.is_mono,
+                "channels": channels,
+                "clippedChannels": cc.clipped_channels(0.001),
+                "whiteLevels": cc.white_levels,
+                "summary": cc.summary(),
+            })
+        });
+        out.push(json!({
+            "id": id.0,
+            "sharpness": (sharp * 10.0).round() / 10.0,
+            "clipped": clip,
+            "channelClip": clip_json,
+            "group": g,
+            "best": is_best,
+            "byHand": kept[i].is_some(),
+        }));
     }
     let mut stacks = 0;
     if stack_groups {

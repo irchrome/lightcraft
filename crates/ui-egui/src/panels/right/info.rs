@@ -313,6 +313,29 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.add_space(space.gap.row);
             ui.label(egui::RichText::new(line).font(body.clone()).color(t.text_dim));
         }
+        // Pre-WB per-channel saturation diagnosis (IR-15)
+        ui.add_space(space.gap.row);
+        if let Some(cc) = app.session.media.channel_clip(id).or_else(|| app.session.source_info(id).channel_clip) {
+            let clipped = cc.clipped_channels(0.001);
+            let color = if clipped.is_empty() { t.text_dim } else { t.accent };
+            let r = ui.add(egui::Label::new(egui::RichText::new(cc.summary()).font(body.clone()).color(color)).wrap());
+            register(ui, "info:channelClip", r.rect);
+            if !clipped.is_empty() {
+                crate::widgets::announce_live(&r);
+            }
+        } else if text_button(ui, "infoInspectChannelClip", crate::i18n::tr("Check Channel Clipping"), false)
+            .on_hover_text(crate::i18n::tr("Measure pre-WB saturation per sensor channel (or rendered/preview source)"))
+            .clicked()
+        {
+            match app.run("photo.channelClip", json!({"id": id.0})) {
+                Ok(v) => {
+                    if let Some(summary) = v["summary"].as_str() {
+                        app.toast(ui.ctx(), summary.to_string());
+                    }
+                }
+                Err(e) => app.toast_error(ui.ctx(), e),
+            }
+        }
         // offline originals / smart previews
         // (cached answers, checked off the UI thread: unknown counts as online / no smart preview)
         if let lightcraft_catalog::Source::File { path } = &p.source {

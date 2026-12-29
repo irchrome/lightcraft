@@ -105,6 +105,13 @@ const FIELDS: &[(&str, usize)] = &[
     // IR fork: per-mask local IR channel mixes (`lightcraft_pipeline::ir_swap::MaskIrMixEntry`): on, offset in `aux`
     ("HAS_MASK_IR", 1),
     ("MASK_IR_OFF", 1),
+    // IR fork: global IR channel-mix strength / luminance preservation (`IR-17`)
+    ("HAS_GLOBAL_IR", 1),
+    ("GLOBAL_IR_STRENGTH", 1),
+    ("GLOBAL_IR_LUMA", 1),
+    ("GLOBAL_IR_COV", 1),
+    ("GLOBAL_IR_BASE_M", 9),
+    ("GLOBAL_IR_MIX_M", 9),
     // IR fork: native OkLab SuperBlue foliage recolouring (`lightcraft_pipeline::ir_superblue`):
     // on, target hue (rad), self-limiting sat boost, lightness offset
     ("IR_SB_FOL", 1),
@@ -327,11 +334,19 @@ fn ir_fields(p: &mut Block, aux: &mut Vec<f32>, fp: &FinishParams) {
     for entry in &fp.mask_ir {
         aux.extend_from_slice(&entry.words());
     }
-    if fp.ir_gamut || !fp.mask_ir.is_empty() {
+    if fp.ir_gamut || fp.global_ir.is_some() || !fp.mask_ir.is_empty() {
         p.f("IR_GAMUT_S", lightcraft_pipeline::ir_gamut::scale());
     }
     if fp.ir_gamut {
         p.b("IR_GAMUT", true);
+    }
+    if let Some(gir) = fp.global_ir {
+        p.b("HAS_GLOBAL_IR", true);
+        p.f("GLOBAL_IR_STRENGTH", gir.strength);
+        p.b("GLOBAL_IR_LUMA", gir.preserve_luma);
+        p.f("GLOBAL_IR_COV", gir.gamut_cov);
+        p.fs("GLOBAL_IR_BASE_M", gir.base_matrix.as_flattened());
+        p.fs("GLOBAL_IR_MIX_M", gir.mix_matrix.as_flattened());
     }
     if !fp.mask_ir.is_empty() {
         p.b("HAS_MASK_IR", true);
