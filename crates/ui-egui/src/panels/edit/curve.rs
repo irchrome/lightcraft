@@ -232,10 +232,15 @@ fn show_curve_input_histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Ph
 
 pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
+    let hide_rgb = super::is_pure_mono_photo(app, id, d) && d.curve.red.is_empty() && d.curve.green.is_empty() && d.curve.blue.is_empty();
+    if hide_rgb && matches!(app.ui.curve_channel.as_str(), "red" | "green" | "blue") {
+        app.ui.curve_channel = "master".into();
+    }
+    let channels: &[&str] = if hide_rgb { &["parametric", "master"] } else { &["parametric", "master", "red", "green", "blue"] };
     // channel selector
     egui::Frame::NONE.inner_margin(crate::widgets::panel_row(ui)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            for ch in ["parametric", "master", "red", "green", "blue"] {
+            for &ch in channels {
                 let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                 let sel = app.ui.curve_channel == ch;
                 let name = match ch {

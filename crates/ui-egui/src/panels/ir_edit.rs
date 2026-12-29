@@ -150,12 +150,31 @@ impl IrWbContext {
     }
 
     fn default_preset(self, d: &DevelopSettings) -> lightcraft_develop::ir_wb::IrWbScalePreset {
-        use lightcraft_develop::ir_wb::IrWbScalePreset as P;
+        use lightcraft_develop::ir_wb::{IrWbAxis, IrWbScalePreset as P, fine_offset_from_slider};
+        use lightcraft_pipeline::local::{active_channel_permutation, ir_wb_to_display};
+        let perm = active_channel_permutation(d);
+        let anchor = d.wb.ir_anchor.unwrap_or([d.wb.ir_temp, d.wb.ir_tint]);
+        let (anc_t, anc_ti) = ir_wb_to_display(anchor[0], anchor[1], perm);
+        let (disp_t, disp_ti) = ir_wb_to_display(d.wb.ir_temp, d.wb.ir_tint, perm);
+        let off_t = fine_offset_from_slider(anc_t, disp_t, IrWbAxis::Temp).abs();
+        let off_ti = fine_offset_from_slider(anc_ti, disp_ti, IrWbAxis::Tint).abs();
         match self {
-            Self::Aerochrome => P::AerochromeFine,
-            Self::SuperBlue => P::SuperBlueFine,
+            Self::Aerochrome => {
+                if off_t <= 10.0 + 1e-6 && off_ti <= 5.0 + 1e-6 {
+                    P::AerochromeFine
+                } else {
+                    P::Full
+                }
+            }
+            Self::SuperBlue => {
+                if off_t <= 20.0 + 1e-6 && off_ti <= 10.0 + 1e-6 {
+                    P::SuperBlueFine
+                } else {
+                    P::Full
+                }
+            }
             Self::FalseColor | Self::GeneralColor => {
-                if d.wb.ir_anchor.is_some() {
+                if d.wb.ir_anchor.is_some() && off_t <= 40.0 + 1e-6 && off_ti <= 20.0 + 1e-6 {
                     P::FalseColorFine
                 } else {
                     P::Full
@@ -262,10 +281,25 @@ pub(crate) fn ir_wb_sliders_for(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &
             decimals: 1,
             track: Track::Tint,
         };
-        let out_t = crate::widgets::slider(ui, &fine_temp_spec, off_t.clamp(-win_t, win_t), true, None);
+        let out_of_window = off_t.abs() > win_t + 1e-3 || off_ti.abs() > win_ti + 1e-3;
+        let out_t = crate::widgets::slider(ui, &fine_temp_spec, off_t.clamp(-win_t, win_t), !out_of_window, None);
         apply_slider_out(app, &fine_temp_spec, out_t, |app, v| app.run("develop.irWbTrim", json!({"tempOffset": v, "windowTemp": win_t})));
-        let out_ti = crate::widgets::slider(ui, &fine_tint_spec, off_ti.clamp(-win_ti, win_ti), true, None);
+        let out_ti = crate::widgets::slider(ui, &fine_tint_spec, off_ti.clamp(-win_ti, win_ti), !out_of_window, None);
         apply_slider_out(app, &fine_tint_spec, out_ti, |app, v| app.run("develop.irWbTrim", json!({"tintOffset": v, "windowTint": win_ti})));
+
+        if out_of_window {
+            let msg = crate::i18n::tr_format!(
+                "Current offset ({ot:+.1} / {oti:+.1}) exceeds {label} — switch scale or Set Current as Base",
+                ot = off_t,
+                oti = off_ti,
+                label = selected.label()
+            );
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 2 }).show(ui, |ui| {
+                let r = ui.label(egui::RichText::new(msg).size(11.0).color(t.accent));
+                register(ui, "notice:irWbOutOfWindow", r.rect);
+                crate::widgets::announce_live(&r);
+            });
+        }
 
         let temp_limited = lo_t > -win_t + 1e-3 || hi_t < win_t - 1e-3;
         let tint_limited = lo_ti > -win_ti + 1e-3 || hi_ti < win_ti - 1e-3;
@@ -292,9 +326,20 @@ pub(crate) fn ir_wb_sliders_for(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &
     }
 
     let has_offset = d.wb.ir_anchor.is_some() && (off_t.abs() > 0.01 || off_ti.abs() > 0.01);
+    let can_set_anchor =
+        (d.wb.ir_temp.abs() > 1e-6 || d.wb.ir_tint.abs() > 1e-6) && (d.wb.ir_anchor.is_none() || off_t.abs() > 0.01 || off_ti.abs() > 0.01);
     let has_base =
         d.wb.mode != lightcraft_develop::WbMode::AsShot || d.wb.ir_temp.abs() > 1e-6 || d.wb.ir_tint.abs() > 1e-6 || d.wb.ir_anchor.is_some();
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_enabled_ui(can_set_anchor, |ui| {
+            if text_button(ui, "irWbSetAnchor", "Set Current as Base", false)
+                .on_hover_text(crate::i18n::tr("Save the current wide IR WB values as the fine-trim base anchor"))
+                .clicked()
+            {
+                run(app, ui, "develop.irWbTrim", json!({"setAnchor": true}));
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_enabled_ui(has_offset, |ui| {
@@ -1267,6 +1312,35 @@ mod tests {
         h.settle(SETTLE);
         assert!(h.app.session.develop_of(pid).unwrap().ir_style.is_none());
         assert!(h.app.session.develop_of(pid).unwrap().ir_mix.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aerochrome_fine_wb_reentry_and_reanchor_prevent_clamping() {
+        let (mut h, _, _, _, dir) = app_with_nikon_raw_and_dcps("aero-reentry");
+        let pid = h.app.session.active().unwrap();
+        h.app.run("develop.irWbTrim", json!({"setAnchor": true})).unwrap();
+        h.app.run("develop.irWbTrim", json!({"tempOffset": 14.0, "tintOffset": 0.0})).unwrap();
+        h.app.run("section.irAerochrome", json!({"solo": true})).unwrap();
+        h.settle(SETTLE);
+
+        // Out-of-window offset on re-entry must open in Full ±200 instead of clamping.
+        assert!(widget(&h, "slider:wb.irTemp").is_some(), "offset +14 must open Aerochrome WB in Full ±200");
+        assert!(widget(&h, "button:irWbSetAnchor").is_some());
+
+        // Clicking a narrower scale warns without clamping or modifying the photo.
+        let before_t = h.app.session.develop_of(pid).unwrap().wb.ir_temp;
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irWbScale:aerochrome:Fine ±5/±2.5"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "notice:irWbOutOfWindow").is_some(), "narrower scale must warn when offset exceeds window");
+        assert_eq!(h.app.session.develop_of(pid).unwrap().wb.ir_temp.to_bits(), before_t.to_bits());
+
+        // Clicking Set Current as Base re-anchors to the current WB and clears the warning.
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:irWbSetAnchor"}), T)["ok"], true);
+        h.settle(SETTLE);
+        assert!(widget(&h, "notice:irWbOutOfWindow").is_none(), "re-anchoring must clear out-of-window warning");
+        let anc = h.app.session.develop_of(pid).unwrap().wb.ir_anchor.expect("anchor saved");
+        assert!((anc[0] - before_t).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

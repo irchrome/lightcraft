@@ -103,15 +103,27 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 8 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         let sensor_kind = if let Some(diag) = &facts.mono_diagnostics {
-            if diag.native_mono { crate::i18n::tr("Native Monochrome Sensor") } else { crate::i18n::tr("Stripped CFA / Single-Channel") }
+            if diag.native_mono {
+                crate::i18n::tr("Native 1-Channel Monochrome Sensor")
+            } else {
+                crate::i18n::tr("Converted Monochrome Sensor (CFA Header)")
+            }
         } else if facts.raw {
-            crate::i18n::tr("CFA Color Sensor (Standard)")
+            crate::i18n::tr("Color CFA Sensor — use BWIR for colour-channel B&W")
         } else {
             crate::i18n::tr("Rendered Image (No Bayer Mosaic)")
         };
         ui.label(RichText::new(sensor_kind).font(t.semibold(12.0)).color(t.text_label));
 
         if let Some(diag) = &facts.mono_diagnostics {
+            if diag.already_equalized {
+                let r = ui.label(
+                    RichText::new(crate::i18n::tr("Already equalized / single-channel — 2×2 phase correction skipped"))
+                        .font(t.font(11.0))
+                        .color(t.accent),
+                );
+                register(ui, "notice:debayerAlreadyEqualized", r.rect);
+            }
             let [r00, r01, r10, r11] = diag.raw_phase_ratios;
             ui.label(RichText::new(format!("2×2 Raw Phases:  {r00:.3}  {r01:.3} / {r10:.3}  {r11:.3}")).font(t.font(11.5)).color(t.text_dim));
             ui.label(
@@ -178,35 +190,51 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
     // Debayer Mode
     sub_title(ui, "Debayer Mode");
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 8 }).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if text_button(ui, "debayerClipping", "Clipping Warnings (J)", app.ui.show_clipping)
+                .on_hover_text(crate::i18n::tr("Toggle shadow and highlight clipping overlay (J)"))
+                .clicked()
+            {
+                let _ = app.run("view.clipping", json!({}));
+            }
+        });
+        ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 3.0;
+        let is_native_mono = facts.mono_diagnostics.as_ref().is_some_and(|diag| diag.native_mono);
         ui.horizontal_wrapped(|ui| {
             for mode in DebayerMode::ALL {
+                let is_cfa_channel = matches!(mode, DebayerMode::MonoChannelR | DebayerMode::MonoChannelG | DebayerMode::MonoChannelB);
                 let label = if mode == DebayerMode::Auto && rule.is_some() { "Auto (Rule)" } else { mode.label() };
-                if text_button(ui, &format!("debayerMode:{}", mode.as_str()), label, d.debayer.mode == mode)
-                    .on_hover_text(crate::i18n::tr(debayer_mode_tip(mode)))
-                    .clicked()
-                {
-                    set_debayer(app, ui, json!({"mode": mode.as_str()}));
-                }
+                ui.add_enabled_ui(!(is_native_mono && is_cfa_channel), |ui| {
+                    if text_button(ui, &format!("debayerMode:{}", mode.as_str()), label, d.debayer.mode == mode)
+                        .on_hover_text(crate::i18n::tr(debayer_mode_tip(mode)))
+                        .clicked()
+                    {
+                        set_debayer(app, ui, json!({"mode": mode.as_str()}));
+                    }
+                });
             }
         });
     });
 
     // 2x2 Phase Equalization & Sensor Repair
+    let is_native_mono = facts.mono_diagnostics.as_ref().is_some_and(|diag| diag.native_mono);
     sub_title(ui, "2×2 Phase Equalization");
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for eq in EqualizeMethod::ALL {
-                if text_button(ui, &format!("debayerEq:{}", eq.as_str()), eq.label(), eff.equalize == eq)
-                    .on_hover_text(crate::i18n::tr(equalize_method_tip(eq)))
-                    .clicked()
-                {
-                    set_debayer(app, ui, json!({"equalize": eq.as_str()}));
+        ui.add_enabled_ui(!is_native_mono, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for eq in EqualizeMethod::ALL {
+                    if text_button(ui, &format!("debayerEq:{}", eq.as_str()), eq.label(), eff.equalize == eq)
+                        .on_hover_text(crate::i18n::tr(equalize_method_tip(eq)))
+                        .clicked()
+                    {
+                        set_debayer(app, ui, json!({"equalize": eq.as_str()}));
+                    }
                 }
-            }
+            });
         });
     });
-    control(app, ui, &d, "debayer.equalizeStrength", true);
+    control(app, ui, &d, "debayer.equalizeStrength", !is_native_mono);
 
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 6 }).show(ui, |ui| {
         let mut hot = d.debayer.mono_hot_pixels;
@@ -279,6 +307,7 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mono_id_prefix:
         }
         ui.add_space(10.0);
     } else {
+        control(app, ui, &d, "grain.amount", true);
         ui.add_space(6.0);
     }
 }
@@ -382,5 +411,66 @@ mod tests {
         assert_eq!(h.request("ui.clickWidget", json!({"id": "button:debayerMode:monoEqualized"}), T)["ok"], true);
         h.settle(SETTLE);
         assert_eq!(h.app.session.develop_of(pid).unwrap().debayer.mode, DebayerMode::MonoEqualized);
+    }
+
+    #[test]
+    fn pure_mono_hides_colour_controls_and_keeps_tone_grain_and_clipping() {
+        use lightcraft_catalog::{MediaKind, Op, Photo, Source};
+        let dir = std::env::temp_dir().join(format!("lc-pure-mono-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        let pid = s.catalog.alloc_photo_id();
+        let mut ph = Photo::new(
+            pid,
+            Source::File { path: dir.join("MONO_0001.DNG").to_string_lossy().into() },
+            "MONO_0001.DNG",
+            "DNG",
+            600,
+            400,
+            "2026-12-29",
+        );
+        ph.kind = MediaKind::Raw;
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(ph) }).unwrap();
+        s.execute("library.select", &json!({"ids": [pid.0]})).unwrap();
+        s.execute("debayer.set", &json!({"mode": "monoEqualized"})).unwrap();
+
+        let mut app = LightcraftApp::new(s, Services { png: None, ..Default::default() });
+        app.ui.view = ViewMode::Detail;
+        app.ui.right = RightPanel::Edit;
+        app.ui.histogram = false;
+        app.ui.open_sections.clear();
+        for sec in ["monoDebayer", "light", "effects", "detail", "optics"] {
+            app.ui.open_sections.push(sec.into());
+        }
+        if !app.ui.flyout_open("curve") {
+            app.ui.toggle_flyout("curve");
+        }
+        let mut h = Headless::new(app, [1200.0, 3200.0], 1.0);
+        h.settle(SETTLE);
+
+        // Colour-specific controls must stay hidden in pure monochrome sensor mode.
+        assert!(widget(&h, "section:color").is_none());
+        assert!(widget(&h, "section:calibration").is_none());
+        assert!(widget(&h, "slider:detail.nrColor").is_none());
+        assert!(widget(&h, "check:optics.removeCA").is_none());
+        assert!(widget(&h, "flyout:defringe").is_none());
+        assert!(widget(&h, "curveChannel:red").is_none());
+        assert!(widget(&h, "button:bw").is_none());
+        assert!(widget(&h, "button:fix").is_none());
+
+        // Essential monochrome tone, detail, grain, and clipping controls remain reachable.
+        assert!(widget(&h, "edit:monoSensorBadge").is_some());
+        assert!(widget(&h, "button:monoClipping").is_some());
+        assert!(widget(&h, "button:debayerClipping").is_some());
+        assert!(widget(&h, "curveChannel:master").is_some());
+        assert!(widget(&h, "slider:light.exposure").is_some());
+        assert!(widget(&h, "slider:effects.clarity").is_some());
+        assert!(widget(&h, "slider:detail.nrLuminance").is_some());
+        assert!(widget(&h, "slider:grain.amount").is_some());
+
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:monoClipping"}), T)["ok"], true);
+        assert!(h.app.ui.show_clipping);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

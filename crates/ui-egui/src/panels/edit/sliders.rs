@@ -618,12 +618,16 @@ pub(super) struct HeaderClicks {
 /// The Edit header's buttons: Auto, B&W and HDR on the left, Reset on the right. A button that doesn't fit on the
 /// row starts the next one (long translations in a narrow panel, such as German *Zurücksetzen* beside HDR), so none
 /// covers another; Reset stays right-aligned on whichever row it lands.
-pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: &str) -> HeaderClicks {
+pub(super) fn header_buttons_for(ui: &mut egui::Ui, bw: bool, hdr: bool, show_bw: bool, reset_tip: &str) -> HeaderClicks {
     let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
     let between = gap.item;
     let mut clicks = HeaderClicks::default();
     let avail = ui.available_width();
-    let left = [("auto", "Auto", false), ("bw", "B&W", bw), ("hdr", "HDR", hdr)];
+    let mut left: Vec<(&str, &str, bool)> = vec![("auto", "Auto", false)];
+    if show_bw {
+        left.push(("bw", "B&W", bw));
+    }
+    left.push(("hdr", "HDR", hdr));
     // rows of `left` indices, filled greedily; `used` is the width taken on the current (last) row
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut row: Vec<usize> = Vec::new();
@@ -712,7 +716,7 @@ mod tests {
                     let raw = crate::headless::HeadlessView::raw_input(vec2(width, 200.0), 1.0, frame as f64 / 60.0, vec![]);
                     let mut out = ctx.run_ui(raw, |ui| {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                            header_buttons(ui, false, false, "");
+                            header_buttons_for(ui, false, false, true, "");
                         });
                     });
                     out.textures_delta.clear();

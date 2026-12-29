@@ -68,8 +68,20 @@ pub fn adjust_smart_wb(
             0.1
         } else {
             match mode {
-                lightcraft_ir_controller::ProcessingMode::IrChrome => 0.5,
-                lightcraft_ir_controller::ProcessingMode::IrSuperBlue => 1.0,
+                lightcraft_ir_controller::ProcessingMode::IrChrome => {
+                    if is_temp {
+                        0.5
+                    } else {
+                        0.25
+                    }
+                }
+                lightcraft_ir_controller::ProcessingMode::IrSuperBlue => {
+                    if is_temp {
+                        1.0
+                    } else {
+                        0.5
+                    }
+                }
                 _ => 2.0,
             }
         };

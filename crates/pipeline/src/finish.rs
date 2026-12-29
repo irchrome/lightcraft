@@ -418,6 +418,10 @@ pub struct FinishParams {
     pub peak: f32,
     /// Monochrome film-look processing (H&D curve, halation, mono NR, base gamma, toner).
     pub mono: Option<crate::mono_look::MonoFinish>,
+    /// True when the decoded source is a pure monochrome readout (`info.is_mono_source`):
+    /// collapses RGB output strictly to luminance so no colour transform or 1-LSB float
+    /// rounding can tint monochrome exports unless an explicit `MonoToner` is enabled.
+    pub mono_source: bool,
 }
 
 pub struct FinishParamsInput<'a> {
@@ -466,35 +470,47 @@ impl FinishParams {
         let lr_hs = lr.and_then(|_| crate::proraw::LrHs::new(l.highlights, l.shadows));
         let proraw = lr.map(|t| crate::proraw::ProRawMap::new(t, l.exposure, l.contrast, l.whites, l.blacks, lr_hs.is_some(), peak));
         let tone = base_tone(s, info, peak);
+        let mono_source = info.is_mono_source;
+        let mono_curves;
+        let curve_src = if mono_source {
+            let mut c = s.clone();
+            c.curve.red.clear();
+            c.curve.green.clear();
+            c.curve.blue.clear();
+            mono_curves = c;
+            &mono_curves
+        } else {
+            s
+        };
+        let to_out = if mono_source { [space.luma(); 3] } else { space.from_working() };
         // (from the job's snapshot of the imported profiles, never a later lookup)
-        let cube = info.profiles.lut(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32));
-        let table = if cube.is_some() { None } else { table_at(s, info) };
-        let to_out = space.from_working();
+        let cube = if mono_source { None } else { info.profiles.lut(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32)) };
+        let table = if mono_source || cube.is_some() { None } else { table_at(s, info) };
         // from V23; `base_tone` takes the camera curve exactly when the source is a raw with one
         let profile_rgb = s.process.process() >= Process::V23 && info.raw && info.camera_tone.is_some() && info.camera_tone_rgb;
         let rgb_tone = profile_rgb || crate::default_tone::for_source(s, info).is_some();
-        let mask_ir = crate::ir_swap::prepare_mask_ir_mixes(s, crate::masks::evaluated(&s.masks, frame, w, h));
+        let mask_ir = if mono_source { Vec::new() } else { crate::ir_swap::prepare_mask_ir_mixes(s, crate::masks::evaluated(&s.masks, frame, w, h)) };
         FinishParams {
-            ir_gamut: crate::ir_gamut::active(s),                         // IR fork
-            mask_ir,                                                      // IR fork
-            ir_sb_foliage: crate::ir_superblue::active_foliage_params(s), // IR fork
+            ir_gamut: if mono_source { false } else { crate::ir_gamut::active(s) }, // IR fork
+            mask_ir,                                                                // IR fork
+            ir_sb_foliage: if mono_source { None } else { crate::ir_superblue::active_foliage_params(s) }, // IR fork
             peak,
             chroma_bound: (s.process.process() >= Process::V28 && !rgb_tone && tone.chroma_lut().iter().any(|&k| k != 1.0))
                 .then(|| ChromaBound::new(&tone)),
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
-            calib: crate::colorops::scene_colour_matrix(s),
-            shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
+            calib: if mono_source { None } else { crate::colorops::scene_colour_matrix(s) },
+            shadow_tint: if mono_source || !calibration { 0.0 } else { (s.calibration.shadows_tint / 100.0) as f32 },
             tone,
             rgb_tone,
             light: crate::light_v3::LightOps::new(s, info),
             cube,
             table,
             baked: std::sync::OnceLock::new(),
-            ops: ColorOps::new(s),
-            curves: if s.process.process() < Process::V18 { curve_luts(&s.curve) } else { None },
-            mixer_stage: crate::mixer_stage::MixerStage::new(s),
+            ops: if mono_source { ColorOps::new(&DevelopSettings::default()) } else { ColorOps::new(s) },
+            curves: if s.process.process() < Process::V18 { curve_luts(&curve_src.curve) } else { None },
+            mixer_stage: if mono_source { None } else { crate::mixer_stage::MixerStage::new(s) },
             sample_at_curve_stage: false,
-            curve_stage: curve_stage_for(s, proraw.is_some()),
+            curve_stage: curve_stage_for(curve_src, proraw.is_some()),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
             vig: if effects {
                 // (a profile made for SDR only shapes the range up to SDR white: its photo's vignette leaves the HDR
@@ -542,13 +558,14 @@ impl FinishParams {
             px_per_long,
             view: frame.view.map_or([0.0, 0.0, w as f32, h as f32], |v| [v.x as f32, v.y as f32, v.full_w as f32, v.full_h as f32]),
             mono: if s.section_enabled("monoFilm") { crate::mono_look::MonoFinish::new(&s.mono) } else { None },
+            mono_source,
         }
     }
 
     /// Render into a display's primaries (sRGB curve) instead of the output space, soft proof
     /// included (see [`crate::DisplaySpace`]).
     pub fn for_display(&mut self, d: &crate::DisplaySpace, proof: Option<crate::Proof>) {
-        self.to_out = d.from_working;
+        self.to_out = if self.mono_source { [d.luma; 3] } else { d.from_working };
         self.out_luma = d.luma;
         self.out_trc = OutputTrc::Srgb;
         self.proof = proof.map(|pr| pr.params_display(d));
@@ -2634,5 +2651,32 @@ mod tests {
         assert_eq!(count_254, 32);
         assert_eq!(count_255, 32);
         assert_eq!(sum_hl, 32 * 254 + 32 * 255);
+    }
+
+    #[test]
+    fn mono_source_renders_exact_grey_without_toner_and_allows_explicit_toner() {
+        let mut img = lightcraft_raster::Rgb32f::new(16, 16);
+        for (i, px) in img.data.iter_mut().enumerate() {
+            let v = (i as f32) / 255.0;
+            *px = [v * 1.1, v, v * 0.85];
+        }
+        let info = SourceInfo { raw: true, is_mono_source: true, ..Default::default() };
+        let mut s = DevelopSettings::default();
+        s.profile.id = "lc.color".into();
+        s.color.saturation = 45.0;
+        s.color.vibrance = 30.0;
+        s.curve.red = vec![Point::new(0.0, 0.0), Point::new(0.5, 0.7), Point::new(1.0, 1.0)];
+        s.mono.toner = lightcraft_develop::MonoToner::None;
+
+        let req = crate::RenderRequest::fit(16, 16);
+        let out = crate::render(&img, &info, &s, &req);
+        let non_grey = out.image.data.iter().filter(|p| p[0] != p[1] || p[1] != p[2]).count();
+        assert_eq!(non_grey, 0, "pure monochrome source with MonoToner::None must output exact R == G == B");
+
+        s.mono.toner = lightcraft_develop::MonoToner::Sepia;
+        s.mono.toner_amount = 100.0;
+        let toned = crate::render(&img, &info, &s, &req);
+        let tinted = toned.image.data.iter().filter(|p| p[0] > p[2]).count();
+        assert!(tinted > 0, "explicit sepia toner must still apply on pure monochrome sources");
     }
 }

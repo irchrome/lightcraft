@@ -71,6 +71,8 @@ impl Default for MonoDecodeOptions {
 #[serde(rename_all = "camelCase")]
 pub struct MonoDiagnostics {
     pub native_mono: bool,
+    #[serde(default)]
+    pub already_equalized: bool,
     pub cfa_name: String,
     pub raw_phase_ratios: [f32; 4],
     pub applied_phase_gains: [f32; 4],
@@ -746,6 +748,7 @@ pub fn develop_mono(raw: &RawImage, opts: &MonoDecodeOptions) -> Result<(Rgb32f,
     let raw_phase_ratios = measure_phase_ratios(&plane, w, h, min_floor);
     let maze_before_pct = maze_percent(raw_phase_ratios);
     let corner_maze_before_pct = measure_worst_tile_maze(&plane, w, h, min_floor, maze_before_pct);
+    let already_equalized = native_mono || raw.cpp > 1 || (maze_before_pct < 0.12 && corner_maze_before_pct < 0.25);
 
     let manual = opts.phase_gains.map(|g| if g.is_finite() { g.clamp(0.5, 1.5) } else { 1.0 });
     let has_manual = manual.iter().any(|&g| (g - 1.0).abs() > 1e-4);
@@ -753,15 +756,21 @@ pub fn develop_mono(raw: &RawImage, opts: &MonoDecodeOptions) -> Result<(Rgb32f,
 
     match opts.mode {
         MonoDebayerMode::MonoEqualized => {
-            let global_eq =
-                if opts.equalize == MonoEqualizeMethod::Off { [1.0; 4] } else { gains_from_ratios(raw_phase_ratios, opts.equalize_strength) };
-            applied_phase_gains = [global_eq[0] * manual[0], global_eq[1] * manual[1], global_eq[2] * manual[2], global_eq[3] * manual[3]];
-            match opts.equalize {
-                MonoEqualizeMethod::Adaptive if w >= 32 && h >= 24 => {
-                    apply_adaptive_equalize(&mut plane, w, h, raw_phase_ratios, min_floor, opts.equalize_strength, manual);
+            if already_equalized {
+                if has_manual {
+                    apply_global_gains(&mut plane, w, manual);
                 }
-                _ => {
-                    apply_global_gains(&mut plane, w, applied_phase_gains);
+            } else {
+                let global_eq =
+                    if opts.equalize == MonoEqualizeMethod::Off { [1.0; 4] } else { gains_from_ratios(raw_phase_ratios, opts.equalize_strength) };
+                applied_phase_gains = [global_eq[0] * manual[0], global_eq[1] * manual[1], global_eq[2] * manual[2], global_eq[3] * manual[3]];
+                match opts.equalize {
+                    MonoEqualizeMethod::Adaptive if w >= 32 && h >= 24 => {
+                        apply_adaptive_equalize(&mut plane, w, h, raw_phase_ratios, min_floor, opts.equalize_strength, manual);
+                    }
+                    _ => {
+                        apply_global_gains(&mut plane, w, applied_phase_gains);
+                    }
                 }
             }
         }
@@ -774,16 +783,17 @@ pub fn develop_mono(raw: &RawImage, opts: &MonoDecodeOptions) -> Result<(Rgb32f,
     // Defect cleanup runs AFTER 2x2 phase equalization so darker edge/corner photosites are not misclassified as dead pixels.
     let (hot_pixels_fixed, dead_pixels_fixed) = suppress_mono_defects(&mut plane, w, h, opts.hot_pixels, opts.dead_pixels);
 
-    let (residual_phase_ratios, maze_after_pct, corner_maze_after_pct) = if opts.mode == MonoDebayerMode::MonoEqualized || has_manual {
-        let r = measure_phase_ratios(&plane, w, h, min_floor);
-        let m = maze_percent(r);
-        let cm = measure_worst_tile_maze(&plane, w, h, min_floor, m);
-        (r, m, cm)
-    } else if opts.mode == MonoDebayerMode::MonoSuperpixel {
-        ([1.0; 4], 0.0, 0.0)
-    } else {
-        (raw_phase_ratios, maze_before_pct, corner_maze_before_pct)
-    };
+    let (residual_phase_ratios, maze_after_pct, corner_maze_after_pct) =
+        if (opts.mode == MonoDebayerMode::MonoEqualized && !already_equalized) || has_manual {
+            let r = measure_phase_ratios(&plane, w, h, min_floor);
+            let m = maze_percent(r);
+            let cm = measure_worst_tile_maze(&plane, w, h, min_floor, m);
+            (r, m, cm)
+        } else if opts.mode == MonoDebayerMode::MonoSuperpixel {
+            ([1.0; 4], 0.0, 0.0)
+        } else {
+            (raw_phase_ratios, maze_before_pct, corner_maze_before_pct)
+        };
 
     let channel_plane = match opts.mode {
         MonoDebayerMode::MonoChannelR | MonoDebayerMode::MonoChannelG | MonoDebayerMode::MonoChannelB => {
@@ -820,6 +830,7 @@ pub fn develop_mono(raw: &RawImage, opts: &MonoDecodeOptions) -> Result<(Rgb32f,
         rgb,
         MonoDiagnostics {
             native_mono,
+            already_equalized,
             cfa_name,
             raw_phase_ratios,
             applied_phase_gains,
@@ -979,5 +990,33 @@ mod tests {
         assert!((r_img.get(10, 10)[0] - 0.8).abs() < 1e-3);
         assert!((r_img.get(11, 11)[0] - 0.8).abs() < 1e-3);
         assert!((b_img.get(10, 10)[0] - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn native_mono_and_already_flat_planes_skip_double_equalization() {
+        let (w, h) = (96, 96);
+        let data = vec![4200u16; w * h];
+        // Native 1-channel monochrome (cfa: None)
+        let native_raw = make_raw(w, h, None, data.clone());
+        let (_, nd) = develop_mono(
+            &native_raw,
+            &MonoDecodeOptions { mode: MonoDebayerMode::MonoEqualized, equalize: MonoEqualizeMethod::Adaptive, ..Default::default() },
+        )
+        .unwrap();
+        assert!(nd.native_mono);
+        assert!(nd.already_equalized);
+        assert_eq!(nd.applied_phase_gains, [1.0; 4]);
+        assert_eq!(nd.maze_after_pct, nd.maze_before_pct);
+
+        // Converted CFA sensor that is already equalized / flat
+        let flat_cfa = make_raw(w, h, Some(Cfa::bayer("RGGB").unwrap()), data);
+        let (_, fd) = develop_mono(
+            &flat_cfa,
+            &MonoDecodeOptions { mode: MonoDebayerMode::MonoEqualized, equalize: MonoEqualizeMethod::Adaptive, ..Default::default() },
+        )
+        .unwrap();
+        assert!(!fd.native_mono);
+        assert!(fd.already_equalized);
+        assert_eq!(fd.applied_phase_gains, [1.0; 4]);
     }
 }

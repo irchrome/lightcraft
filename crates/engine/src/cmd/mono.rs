@@ -133,7 +133,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     if serial_only && !photo.meta.serial_number.trim().is_empty() { Some(photo.meta.serial_number.trim().to_string()) } else { None };
                 let mut debayer = photo.develop.debayer;
                 if debayer.mode == DebayerMode::Auto {
-                    debayer.mode = DebayerMode::MonoEqualized;
+                    let native_mono = s.source_info(id).mono_diagnostics.as_ref().is_some_and(|d| d.native_mono);
+                    debayer.mode = if native_mono { DebayerMode::MonoRaw } else { DebayerMode::MonoEqualized };
                 }
                 let rule = CameraDebayerRule { make: String::new(), model: camera.clone(), serial: serial.clone(), debayer };
                 s.media.camera_debayer_rules.retain(|r| !(r.model.eq_ignore_ascii_case(&camera) && r.serial == serial));
@@ -168,24 +169,69 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
-            query "debayer.inspect",
+            read "debayer.inspect",
             "Inspect Sensor Debayer & Phases",
             [],
             None,
-            "{} → {effectiveDebayer, cameraRule, diagnostics}",
+            "{} → {camera, serial, sensorClass, bwirRecommended, effectiveDebayer, cameraRule, diagnostics}",
             has_active,
             |s, _| {
                 const C: &str = "debayer.inspect";
                 let id = active(s, C)?;
+                let (is_raw, camera, serial, file_path, effective, rule) = {
+                    let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "photo missing"))?;
+                    let file_path = match &photo.source {
+                        lightcraft_catalog::Source::File { path } => Some(path.clone()),
+                        _ => None,
+                    };
+                    (
+                        photo.develops_raw(),
+                        photo.meta.camera.clone(),
+                        photo.meta.serial_number.clone(),
+                        file_path,
+                        s.media.effective_debayer(photo),
+                        s.media.matching_debayer_rule(photo).cloned(),
+                    )
+                };
+                let is_mono_mode = matches!(
+                    effective.mode,
+                    DebayerMode::MonoRaw
+                        | DebayerMode::MonoEqualized
+                        | DebayerMode::MonoSuperpixel
+                        | DebayerMode::MonoChannelR
+                        | DebayerMode::MonoChannelG
+                        | DebayerMode::MonoChannelB
+                );
+                if is_raw && is_mono_mode && s.source_info(id).mono_diagnostics.is_none() {
+                    let _ = s.source_now(id, crate::SourceLevel::Thumb);
+                }
                 let photo = s.catalog.photo(id).ok_or_else(|| bad(C, "photo missing"))?;
-                let effective = s.media.effective_debayer(photo);
-                let rule = s.media.matching_debayer_rule(photo).cloned();
                 let profile = s.media.camera_profile_of(photo);
                 let lens = crate::media::chosen_lens(photo);
                 let facts = s.media.source_facts(photo, s.source_info(id), profile.as_ref().map(|(id, _)| id.as_str()), lens.as_deref());
+                let header_native_mono = if facts.mono_diagnostics.is_none() && is_raw {
+                    file_path
+                        .as_deref()
+                        .and_then(|path| std::fs::read(path).ok())
+                        .and_then(|bytes| lightcraft_raw::probe_info(&bytes).ok())
+                        .map(|ri| (ri.cpp == 1 && ri.cfa.is_none(), ri.cfa.is_some()))
+                } else {
+                    None
+                };
+                let (sensor_class, bwir_recommended) = if !is_raw {
+                    ("rendered", false)
+                } else if facts.mono_diagnostics.as_ref().is_some_and(|d| d.native_mono) || header_native_mono.is_some_and(|(native, _)| native) {
+                    ("nativeMono", false)
+                } else if is_mono_mode || facts.mono_diagnostics.is_some() {
+                    ("convertedCfaMono", false)
+                } else {
+                    ("colorCfa", true)
+                };
                 Ok(json!({
-                    "camera": photo.meta.camera,
-                    "serial": photo.meta.serial_number,
+                    "camera": camera,
+                    "serial": serial,
+                    "sensorClass": sensor_class,
+                    "bwirRecommended": bwir_recommended,
                     "effectiveDebayer": effective,
                     "cameraRule": rule,
                     "diagnostics": facts.mono_diagnostics,
