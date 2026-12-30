@@ -1,10 +1,11 @@
-# LightCraft Aerochrome / IRChrome (`aerochrome`) — Status and Backlog
+# LightCraft IRChrome (`aerochrome` branch / `irchrome` edition) — Status and Backlog
 
-Branch: `aerochrome` (branched from `ir` at `1ab9dc9e4`, local only).
+Branch: `aerochrome` (edition leaf branch atop `ir`; root `edition.toml` pinned to `edition = "irchrome"`).
 
 ## Edition Identity & Library Isolation
 
-- `LIGHTCRAFT_IR_FLAVOR=irchrome` (aliases `aerochrome`, `ir-chrome`, `chrome`).
+- Compile-time locked via root `edition.toml` (`edition = "irchrome"`): running `cargo build --release -p lightcraft` or `tools\package-windows-edition.ps1 -Edition auto` builds standalone `LightCraft-IRChrome.exe` with coral `CHR` icon/badge, PE `ProductName = LightCraft IRChrome`, `UPDATE_APP.id = lightcraft-irchrome`, and `art.irchrome.lightcraft-irchrome` Linux app ID — zero runtime env vars required (conflicting `LIGHTCRAFT_IR_FLAVOR` values are refused).
+- Aliases `aerochrome`, `ir-chrome`, `chrome` map to `irchrome`.
 - Library marker: `{"schema": 1, "edition": "irchrome"}`.
 - Settings & recent list: `editions/edition-irchrome/ui.json`.
 - Single-desktop lock: shared `~/.lightcraft-desktop.lock` (`exit 3` on concurrent launch).

@@ -1,3 +1,3 @@
-# Canonical edition compiled by default on this branch.
-# Allowed: "ir", "mono", "bwir-color", "irchrome", "super-blue", "uv"
-edition = "ir"
+# Compile-time edition pin for this branch. Do not merge this file back to ir.
+edition = "irchrome"
+spine_base = "c4467a814ecc7f2976a68884dc2c89fca3005f1e"
