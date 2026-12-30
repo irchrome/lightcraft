@@ -1,33 +1,26 @@
 #!/usr/bin/env bash
-# Build and package LightCraft IR (master or isolated feature test flavors) as a
-# standalone macOS .app bundle and optionally install it to /Applications or create a DMG.
+# Build and package a compile-time locked LightCraft spectral edition as a standalone
+# macOS .app bundle and optionally install it to /Applications or create a DMG.
 #
 # Usage:
-#   tools/install-macos-app.sh [--flavor <auto|alpha|ir|sam|super-blue|irchrome|mono|dev>]
+#   tools/install-macos-app.sh [--flavor <auto|alpha|ir|mono|bwir-color|irchrome|super-blue|uv|sam|dev>]
 #                              [--install] [--dmg PATH] [--nikon-he | --no-nikon-he]
 #                              [--skip-build] [--binary PATH]
 #
-# Flavors (auto-detected from git branch / FORK_VERSION so alpha & feature branches NEVER
-# overwrite master `/Applications/LightCraft IR.app` unless `--flavor ir` is passed):
-#   alpha       -> /Applications/LightCraft IR 0.24 Alpha.app (art.irchrome.lightcraft-ir-alpha)
-#   ir          -> /Applications/LightCraft IR.app            (art.irchrome.lightcraft-ir)
-#   sam         -> /Applications/LightCraft SAM.app           (art.irchrome.lightcraft-sam)
-#   super-blue  -> /Applications/LightCraft SuperBlue.app     (art.irchrome.lightcraft-superblue)
-#   irchrome    -> /Applications/LightCraft IRChrome.app      (art.irchrome.lightcraft-irchrome)
-#   mono        -> /Applications/LightCraft Mono.app          (art.irchrome.lightcraft-mono)
-#   dev         -> /Applications/LightCraft Dev.app           (art.irchrome.lightcraft-dev)
+# Auto-detection reads root `edition.toml` first so edition branches build their own standalone
+# locked app automatically, falling back to branch/worktree conventions for test flavors.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=11.0
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/ir-agent}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/editions-build}"
 
 INSTALL=0
 DMG_OUT=""
 NIKON_HE_MODE="auto"
 SKIP_BUILD=0
-FLAVOR_ARG="${LIGHTCRAFT_IR_FLAVOR:-auto}"
+FLAVOR_ARG="${LIGHTCRAFT_EDITION:-auto}"
 BINARY_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
@@ -39,7 +32,7 @@ while [[ $# -gt 0 ]]; do
     --no-nikon-he) NIKON_HE_MODE="off"; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --binary) BINARY_OVERRIDE="$2"; SKIP_BUILD=1; shift 2 ;;
-    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -53,20 +46,37 @@ if [[ "$NIKON_HE_MODE" = "on" && -n "$DMG_OUT" ]]; then
   exit 2
 fi
 
+normalize_flavor() {
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
+    ir | master | main) echo "ir" ;;
+    mono | monochrome | ir-mono) echo "mono" ;;
+    bwir-color | bwir | false-color) echo "bwir-color" ;;
+    irchrome | ir-chrome | aerochrome | chrome) echo "irchrome" ;;
+    super-blue | superblue | super_blue | super-blue-ir | ir-blue | sb) echo "super-blue" ;;
+    uv | ultraviolet) echo "uv" ;;
+    sam | sam2 | sam3 | masks) echo "sam" ;;
+    *) echo "dev" ;;
+  esac
+}
+
 detect_flavor() {
   local raw
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [[ "$raw" != "auto" && -n "$raw" ]]; then
-    case "$raw" in
-      alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
-      ir | master | main) echo "ir" ;;
-      sam | sam2 | sam3 | masks) echo "sam" ;;
-      super-blue | superblue | super_blue | super-blue-ir | sb) echo "super-blue" ;;
-      irchrome | ir-chrome | aerochrome | chrome) echo "irchrome" ;;
-      mono | monochrome | ir-mono) echo "mono" ;;
-      *) echo "dev" ;;
-    esac
+    normalize_flavor "$raw"
     return
+  fi
+
+  if [[ -f "$ROOT/edition.toml" ]]; then
+    local toml_ed
+    toml_ed="$(awk -F'=' '/^[[:space:]]*edition[[:space:]]*=/{v=$2; sub(/#.*/, "", v); gsub(/^[[:space:]]*"|"[[:space:]]*$/, "", v); print v; exit}' "$ROOT/edition.toml")"
+    if [[ -n "$toml_ed" ]]; then
+      normalize_flavor "$toml_ed"
+      return
+    fi
   fi
 
   local branch wt_name fork_ver
@@ -86,6 +96,8 @@ detect_flavor() {
     echo "super-blue"
   elif [[ "$combined" == *mono* ]]; then
     echo "mono"
+  elif [[ "$branch" == "uv" || "$combined" == */uv* || "$combined" == *uv-* ]]; then
+    echo "uv"
   elif [[ "$branch" == *irchrome || "$branch" == *aerochrome* || "$wt_name" == "irchrome" ]]; then
     echo "irchrome"
   else
@@ -94,6 +106,7 @@ detect_flavor() {
 }
 
 FLAVOR="$(detect_flavor "$FLAVOR_ARG")"
+COMPILED_EDITION="$FLAVOR"
 case "$FLAVOR" in
   alpha)
     APP_TITLE="LightCraft IR 0.24 Alpha"
@@ -105,31 +118,43 @@ case "$FLAVOR" in
     BUNDLE_ID="art.irchrome.lightcraft-ir"
     VER_SUFFIX="ir"
     ;;
-  sam)
-    APP_TITLE="LightCraft SAM"
-    BUNDLE_ID="art.irchrome.lightcraft-sam"
-    VER_SUFFIX="sam"
+  mono)
+    APP_TITLE="LightCraft Mono"
+    BUNDLE_ID="art.irchrome.lightcraft-mono"
+    VER_SUFFIX="mono"
     ;;
-  super-blue)
-    APP_TITLE="LightCraft SuperBlue"
-    BUNDLE_ID="art.irchrome.lightcraft-superblue"
-    VER_SUFFIX="superblue"
+  bwir-color)
+    APP_TITLE="LightCraft BWIR + False Color"
+    BUNDLE_ID="art.irchrome.lightcraft-bwir-color"
+    VER_SUFFIX="bwir-color"
     ;;
   irchrome)
     APP_TITLE="LightCraft IRChrome"
     BUNDLE_ID="art.irchrome.lightcraft-irchrome"
     VER_SUFFIX="irchrome"
     ;;
-  mono)
-    APP_TITLE="LightCraft Mono"
-    BUNDLE_ID="art.irchrome.lightcraft-mono"
-    VER_SUFFIX="mono"
+  super-blue)
+    APP_TITLE="LightCraft SuperBlue"
+    BUNDLE_ID="art.irchrome.lightcraft-superblue"
+    VER_SUFFIX="superblue"
+    ;;
+  uv)
+    APP_TITLE="LightCraft UV"
+    BUNDLE_ID="art.irchrome.lightcraft-uv"
+    VER_SUFFIX="uv"
+    ;;
+  sam)
+    APP_TITLE="LightCraft SAM"
+    BUNDLE_ID="art.irchrome.lightcraft-sam"
+    VER_SUFFIX="sam"
+    COMPILED_EDITION="ir"
     ;;
   *)
     FLAVOR="dev"
     APP_TITLE="LightCraft Dev"
     BUNDLE_ID="art.irchrome.lightcraft-dev"
     VER_SUFFIX="dev"
+    COMPILED_EDITION="ir"
     ;;
 esac
 
@@ -162,8 +187,15 @@ if [[ "$FLAVOR" == "alpha" && -n "$FORK_VER" ]]; then
 else
   FULL_VERSION="${LIGHTCRAFT_IR_VERSION:-${SHORT_VERSION}-${VER_SUFFIX}+${BUILD_SHA}}"
 fi
+
+unset LIGHTCRAFT_IR_FLAVOR
 export LIGHTCRAFT_IR_VERSION="$FULL_VERSION"
-export LIGHTCRAFT_IR_FLAVOR="$FLAVOR"
+export LIGHTCRAFT_EDITION="$COMPILED_EDITION"
+if [[ "$FLAVOR" != "sam" && "$FLAVOR" != "dev" ]]; then
+  export LIGHTCRAFT_LOCK_EDITION="1"
+else
+  unset LIGHTCRAFT_LOCK_EDITION
+fi
 
 verify_nikon_he_binary() {
   local bin="$1"
@@ -191,10 +223,10 @@ build_and_bundle() {
   local do_install="$2"
   local dmg_path="$3"
 
-  echo "==> ${APP_TITLE} (${FLAVOR}) ${FULL_VERSION} [commit ${BUILD_SHA}, bundle=${BUNDLE_ID}, nikon-he=${nikon_he}]"
+  echo "==> ${APP_TITLE} (flavor=${FLAVOR}, edition=${COMPILED_EDITION}) ${FULL_VERSION} [commit ${BUILD_SHA}, bundle=${BUNDLE_ID}, nikon-he=${nikon_he}]"
 
   if [[ "$SKIP_BUILD" = 0 ]]; then
-    local build_args=(build --release -p lightcraft -p lightcraft-cli)
+    local build_args=(build --release --locked -p lightcraft -p lightcraft-cli)
     if [[ "$nikon_he" = 1 ]]; then
       build_args+=(--features lightcraft/nikon-he,lightcraft-cli/nikon-he)
     fi

@@ -7,8 +7,12 @@ on:
         description: "Release tag to build from and attach to (empty: build current branch, artifacts only)"
         type: string
         default: ""
+      editions:
+        description: "Editions to build: 'all' (ir,mono,irchrome,super-blue,uv) or comma-separated list"
+        type: string
+        default: "all"
       upload_to_release:
-        description: "Upload Windows x64 portable zip to the GitHub release"
+        description: "Upload Windows x64 portable zips to the GitHub release"
         type: boolean
         default: true
 
@@ -22,7 +26,7 @@ concurrency:
 jobs:
   build-windows-x64:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout target ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,120 +43,38 @@ jobs:
         with:
           key: windows-x64-ir-release
 
-      - name: Build pure-Rust Windows x64 binaries
+      - name: Build, verify, and package pure-Rust Windows x64 editions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $Root = (Get-Location).Path
-          . (Join-Path $Root 'packaging\windows\fonts.ps1')
-          Initialize-CraftFonts $Root
-          "CRAFT_FONTS_DIR=$env:CRAFT_FONTS_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-          $env:LIGHTCRAFT_BUILD_CHANNEL = 'stable'
-          $env:LIGHTCRAFT_REQUIRE_WINRES = '1'
-          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
-          $env:LIGHTCRAFT_BUILD_SHA = (git rev-parse HEAD)
-
           $Tag = '${{ inputs.release_tag }}'.Trim()
+          $Editions = '${{ inputs.editions }}'.Trim()
+          if (-not $Editions) { $Editions = 'all' }
+
+          $argsList = @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $Root 'tools\package-windows-edition.ps1'),
+            '-Edition', $Editions,
+            '-NikonHe', 'off',
+            '-PublicRelease',
+            '-OutDir', 'dist\release'
+          )
           if ($Tag) {
-            $IrVersion = $Tag -replace '^v', ''
-          } else {
-            $forkLine = Select-String -Path (Join-Path $Root 'crates\ui-egui\src\ir_fork.rs') -Pattern 'pub const FORK_VERSION' | Select-Object -First 1
-            if ($forkLine -and $forkLine.Line -match '"([^"]+)"') {
-              $IrVersion = $Matches[1]
-            } else {
-              $IrVersion = '0.24.0-ir'
-            }
-          }
-          $env:LIGHTCRAFT_IR_VERSION = $IrVersion
-          $env:LIGHTCRAFT_IR_FLAVOR = if ($IrVersion -match '-alpha') { 'alpha' } else { 'ir' }
-
-          cargo build --release --locked -p lightcraft -p lightcraft-cli --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
-
-      - name: Verify PE headers and package portable zip
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $Root = (Get-Location).Path
-          $Bin = Join-Path $Root 'target\x86_64-pc-windows-msvc\release'
-
-          function Get-PeHeader([string] $Path) {
-            $bytes = [System.IO.File]::ReadAllBytes($Path)
-            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
-            return @{
-              Machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-              Subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
-            }
+            $argsList += @('-Version', ($Tag -replace '^v', ''))
           }
 
-          foreach ($check in @(@('lightcraft.exe', 2), @('lightcraft-cli.exe', 3))) {
-            $h = Get-PeHeader (Join-Path $Bin $check[0])
-            if ($h.Machine -ne 0x8664) { throw "$($check[0]) machine 0x$('{0:X}' -f $h.Machine) != 0x8664" }
-            if ($h.Subsystem -ne $check[1]) { throw "$($check[0]) subsystem $($h.Subsystem) != $($check[1])" }
-            Write-Output "ok $($check[0]): x64, PE subsystem $($h.Subsystem)"
-          }
-
-          & (Join-Path $Bin 'lightcraft-cli.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw "lightcraft-cli.exe --version failed" }
-
-          $Tag = '${{ inputs.release_tag }}'.Trim()
-          if ($Tag) {
-            $Version = $Tag -replace '^v', ''
-          } else {
-            $inPkg = $false
-            foreach ($line in Get-Content (Join-Path $Root 'Cargo.toml')) {
-              if ($line -match '^\s*\[') { $inPkg = ($line.Trim() -eq '[workspace.package]'); continue }
-              if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $Version = "$($Matches[1])-ir"; break }
-            }
-          }
-
-          $Dist = Join-Path $Root 'dist\release'
-          $StageName = "LightCraft-IR-$Version-windows-x64-portable"
-          $Stage = Join-Path $Root "target\windows-ir-package\$StageName"
-          Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path $Stage, $Dist | Out-Null
-
-          $ExeName = if ($Version -match '-alpha') { 'LightCraft-IR-Alpha.exe' } else { 'LightCraft-IR.exe' }
-          Copy-Item (Join-Path $Bin 'lightcraft.exe') (Join-Path $Stage $ExeName)
-          Copy-Item (Join-Path $Bin 'lightcraft-cli.exe') (Join-Path $Stage 'lightcraft-cli.exe')
-
-          foreach ($f in 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE') {
-            $p = Join-Path $Root $f
-            if (Test-Path $p) { Copy-Item $p $Stage }
-          }
-
-          $FontsDir = $env:CRAFT_FONTS_DIR
-          if (-not $FontsDir) {
-            $candidate = Join-Path $Root '..\craft-fonts'
-            if (Test-Path $candidate) { $FontsDir = (Resolve-Path $candidate).Path }
-          }
-          . (Join-Path $Root 'packaging\windows\font-licences.ps1')
-          Write-FontLicences (Join-Path $Stage 'FONT-LICENCES.txt') (Join-Path $Root 'assets\fonts\OFL-Inter.txt') $FontsDir
-          if ($FontsDir) {
-            Get-ChildItem -Path (Join-Path $FontsDir 'fonts\*\OFL.txt') -ErrorAction SilentlyContinue | ForEach-Object {
-              Copy-Item $_.FullName (Join-Path $Stage "OFL-$($_.Directory.Name).txt")
-            }
-          }
-
-          $ZipName = "$StageName.zip"
-          $ZipPath = Join-Path $Dist $ZipName
-          Remove-Item -Force $ZipPath -ErrorAction SilentlyContinue
-          Compress-Archive -Path $Stage -DestinationPath $ZipPath
-
-          $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
-          $ShaPath = "$ZipPath.sha256"
-          [IO.File]::WriteAllText($ShaPath, "$Hash  $ZipName`n")
-          Get-Item $ZipPath, $ShaPath | Format-Table Name, Length
-          Get-Content $ShaPath
+          & pwsh @argsList
+          if ($LASTEXITCODE -ne 0) { throw "package-windows-edition.ps1 failed with exit code $LASTEXITCODE" }
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lightcraft-ir-windows-x64-portable
+          name: lightcraft-editions-windows-x64-portable
           path: |
-            dist/release/LightCraft-IR-*-windows-x64-portable.zip
-            dist/release/LightCraft-IR-*-windows-x64-portable.zip.sha256
+            dist/release/lightcraft-*-windows-x64-portable.zip
+            dist/release/lightcraft-*-windows-x64-portable.zip.sha256
 
       - name: Attach assets to GitHub release
         if: inputs.upload_to_release && inputs.release_tag != ''
@@ -161,7 +83,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem -Path 'dist\release\LightCraft-IR-*-windows-x64-portable.zip*' | ForEach-Object { $_.FullName }
+          $files = Get-ChildItem -Path 'dist\release\lightcraft-*-windows-x64-portable.zip*' | ForEach-Object { $_.FullName }
           if (-not $files) { throw 'No Windows portable zip artifacts found to upload' }
           gh release upload "${{ inputs.release_tag }}" @files --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }

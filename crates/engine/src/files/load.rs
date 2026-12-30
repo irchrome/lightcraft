@@ -75,6 +75,31 @@ fn denoised_camera_rgb(raw: &lightcraft_raw::RawImage, spec: &DenoiseSpec, facto
     }
 }
 
+fn apply_uv_pre_demosaic(raw: &mut lightcraft_raw::RawImage, uv_pre: Option<&lightcraft_develop::UvPreDemosaic>) -> Result<(), String> {
+    let Some(uv_pre) = uv_pre.filter(|u| u.is_active()) else {
+        return Ok(());
+    };
+    let subtract_model = match uv_pre.subtract_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) if uv_pre.subtract_weight > 0.0 => Some(super::uv_cache::load_reference_frame(path)?),
+        _ => None,
+    };
+    let flat_field_model = match uv_pre.flat_field_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) if uv_pre.flat_field_strength > 0.0 => Some(super::uv_cache::load_flat_model(path)?),
+        _ => None,
+    };
+    let opts = lightcraft_raw::uv_predemosaic::UvPreDemosaicOptions {
+        subtract_frame: None,
+        subtract_model: subtract_model.as_deref(),
+        subtract_weight: uv_pre.subtract_weight as f32,
+        pdaf_strength: (uv_pre.pdaf_strength as f32 / 100.0).clamp(0.0, 1.0),
+        flat_field_frame: None,
+        flat_field_model: flat_field_model.as_deref(),
+        flat_field_strength: (uv_pre.flat_field_strength as f32 / 100.0).clamp(0.0, 1.0),
+        flat_color_only: uv_pre.flat_color_only,
+    };
+    lightcraft_raw::uv_predemosaic::apply_uv_predemosaic(raw, &opts).map(|_| ()).map_err(|e| format!("UV pre-demosaic: {e}"))
+}
+
 fn load_bytes_now(
     bytes: std::borrow::Cow<'_, [u8]>,
     max_edge: usize,
@@ -196,6 +221,10 @@ fn load_bytes_now(
                 eprintln!("[profile] raw outliers: {n} photosites replaced in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             }
         }
+        // Pre-demosaic Ultraviolet (UV) linear sensor calibration (v2):
+        // linear frame subtraction (dark/ambient/OOB-IR), PDAF horizontal line suppression,
+        // and diffused PTFE linear flat-fielding before demosaicing.
+        apply_uv_pre_demosaic(&mut raw, with.uv_pre)?;
         // the camera look is fitted with the profile the render applies: one chosen by hand over one looked up here, as a
         // looked-up one would be (the share its camera JPEG shows); a file's own correction is what that JPEG shows, so
         // it stays (issue #1049)

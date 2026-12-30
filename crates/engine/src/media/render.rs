@@ -302,6 +302,17 @@ impl RenderJob {
         self.view_settings(s, 1 << 4)
     }
 
+    /// Preview the photo in temporary luminance B&W (`view.uvTempBw`) without mutating its
+    /// saved colour settings or writing to its thumbnail or view caches.
+    pub fn with_temp_bw(self) -> Self {
+        if self.settings.treatment == lightcraft_develop::Treatment::Bw {
+            return self;
+        }
+        let mut s = (*self.settings).clone();
+        s.treatment = lightcraft_develop::Treatment::Bw;
+        self.view_settings(s, 1 << 5)
+    }
+
     /// A temporary view needs a distinct result key and must never populate the photo's caches.
     fn view_settings(mut self, s: DevelopSettings, bits: u64) -> Self {
         self.key ^= s.hash64() ^ self.settings.hash64() ^ bits.wrapping_mul(0xd6e8_feb8_6659_fd93);

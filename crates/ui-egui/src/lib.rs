@@ -6,13 +6,19 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-/// LightCraft IR as craft-update knows it: points to the IR fork repository (never upstream
-/// `storytold/lightcraft`) so a manual update check can never overwrite the fork with upstream.
+/// Active LightCraft spectral edition as craft-update knows it: points to the fork repository
+/// (never upstream `storytold/lightcraft`) with a per-edition asset id so lockstep multi-edition
+/// releases never cross-install one edition over another.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/lightcraft-ir-256.png")),
     accent: Some([0xf2, 0xa5, 0x16]),
-    ..craft_update::app::App::new("lightcraft-ir", "LightCraft IR", "Infrared photography fork of LightCraft", "irchrome/lightcraft")
+    ..craft_update::app::App::new(
+        env!("LIGHTCRAFT_EDITION_UPDATE_ID"),
+        env!("LIGHTCRAFT_EDITION_PRODUCT_NAME"),
+        "Spectral photography edition of LightCraft",
+        "irchrome/lightcraft",
+    )
 };
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -22,7 +22,11 @@ use std::{
     path::PathBuf,
 };
 
+#[path = "../../tools/edition_build.rs"]
+mod edition_build;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = edition_build::emit();
     println!("cargo:rerun-if-changed=build.rs");
     // The directory itself, so a catalog added or removed reruns this script.
     println!("cargo:rerun-if-changed=locales");

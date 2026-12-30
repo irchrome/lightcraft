@@ -45,6 +45,7 @@ pub mod spot_outline;
 pub mod strip;
 pub mod topbar;
 pub mod unnamed;
+pub mod uv_edit;
 
 use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;

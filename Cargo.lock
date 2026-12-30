@@ -5767,6 +5767,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "png 0.17.16",
  "pollster 1.0.3",
  "raw-window-handle",
  "rfd 0.18.0",

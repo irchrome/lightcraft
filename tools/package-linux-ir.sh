@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Build and package LightCraft IR for Linux as .deb and .rpm (pure-Rust build, side-by-side safe).
+# Build and package compile-time locked LightCraft spectral editions for Linux as .deb and .rpm
+# (pure-Rust build, side-by-side safe with unique binary names, app IDs, and tinted edition icons).
 #
 # Usage:
-#   tools/package-linux-ir.sh [--flavor <auto|alpha|ir>] [--formats "deb rpm"]
-#                             [--skip-build] [--binary-dir PATH]
-#
-# Flavors:
-#   alpha  -> package `lightcraft-ir-alpha`, bins `lightcraft-ir-alpha` / `lightcraft-ir-alpha-cli`,
-#             app id `art.irchrome.lightcraft-ir-alpha` (isolated `~/.local/share/lightcraft-ir-alpha`)
-#   ir     -> package `lightcraft-ir`, bins `lightcraft-ir` / `lightcraft-ir-cli`,
-#             app id `art.irchrome.lightcraft-ir`
+#   tools/package-linux-ir.sh [--flavor <auto|ir|mono|bwir-color|irchrome|super-blue|uv|alpha>]
+#                             [--formats "deb rpm"] [--skip-build] [--binary-dir PATH]
 #
 # Needs: cargo, strip (optional), nfpm (https://nfpm.goreleaser.com).
 # Build on Ubuntu 22.04 (glibc 2.35) or older-glibc host for wide distro compatibility.
@@ -17,11 +12,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/editions-build}"
 DIST="${DIST:-$ROOT/dist/release}"
 mkdir -p "$DIST"
 
-FLAVOR_ARG="${LIGHTCRAFT_IR_FLAVOR:-auto}"
+FLAVOR_ARG="${LIGHTCRAFT_EDITION:-auto}"
 FORMATS="deb rpm"
 SKIP_BUILD=0
 BINARY_DIR=""
@@ -32,21 +27,40 @@ while [[ $# -gt 0 ]]; do
     --formats) FORMATS="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --binary-dir) BINARY_DIR="$2"; SKIP_BUILD=1; shift 2 ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+normalize_flavor() {
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    ir | master | main) echo "ir" ;;
+    mono | monochrome | ir-mono) echo "mono" ;;
+    bwir-color | bwir | false-color) echo "bwir-color" ;;
+    irchrome | ir-chrome | aerochrome | chrome) echo "irchrome" ;;
+    super-blue | superblue | super_blue | ir-blue | sb) echo "super-blue" ;;
+    uv | ultraviolet) echo "uv" ;;
+    alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
+    *) echo "error: unsupported Linux package flavor '$1'" >&2; exit 2 ;;
+  esac
+}
 
 detect_flavor() {
   local raw
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [[ "$raw" != "auto" && -n "$raw" ]]; then
-    case "$raw" in
-      alpha | 0.24-alpha | 0.24.0-ir.1-alpha.1 | 0.23-alpha | 0.23.0-ir.1-alpha.1 | lightcraft-ir-alpha) echo "alpha" ;;
-      ir | master | main) echo "ir" ;;
-      *) echo "error: unsupported Linux package flavor '$1' (use alpha or ir)" >&2; exit 2 ;;
-    esac
+    normalize_flavor "$raw"
     return
+  fi
+  if [[ -f "$ROOT/edition.toml" ]]; then
+    local toml_ed
+    toml_ed="$(awk -F'=' '/^[[:space:]]*edition[[:space:]]*=/{v=$2; sub(/#.*/, "", v); gsub(/^[[:space:]]*"|"[[:space:]]*$/, "", v); print v; exit}' "$ROOT/edition.toml")"
+    if [[ -n "$toml_ed" ]]; then
+      normalize_flavor "$toml_ed"
+      return
+    fi
   fi
   local branch fork_ver
   branch="$(git -C "$ROOT" symbolic-ref --short HEAD 2>/dev/null || echo "")"
@@ -72,26 +86,57 @@ WORKSPACE_VER="$(awk '
   in_pkg && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }
 ' "$ROOT/Cargo.toml")"
 IR_VERSION="${LIGHTCRAFT_IR_VERSION:-${FORK_VER:-${WORKSPACE_VER}-ir}}"
+
+case "$FLAVOR" in
+  ir)
+    PKG_NAME="lightcraft-ir"
+    APP_TITLE="LightCraft IR"
+    ;;
+  mono)
+    PKG_NAME="lightcraft-mono"
+    APP_TITLE="LightCraft Mono"
+    ;;
+  bwir-color)
+    PKG_NAME="lightcraft-bwir-color"
+    APP_TITLE="LightCraft BWIR + False Color"
+    ;;
+  irchrome)
+    PKG_NAME="lightcraft-irchrome"
+    APP_TITLE="LightCraft IRChrome"
+    ;;
+  super-blue)
+    PKG_NAME="lightcraft-superblue"
+    APP_TITLE="LightCraft SuperBlue"
+    ;;
+  uv)
+    PKG_NAME="lightcraft-uv"
+    APP_TITLE="LightCraft UV"
+    ;;
+  alpha)
+    PKG_NAME="lightcraft-ir-alpha"
+    APP_TITLE="LightCraft IR 0.24 Alpha"
+    ;;
+esac
+
+BIN_NAME="$PKG_NAME"
+CLI_NAME="${PKG_NAME}-cli"
+APP_ID="art.irchrome.${PKG_NAME}"
+
+WORK="$CARGO_TARGET_DIR/linux-ir-package-${FLAVOR}"
+STAGE="$WORK/root"
+ICON_STAGE="$WORK/generated-icons"
+rm -rf "$WORK"
+mkdir -p "$ICON_STAGE"
+
+unset LIGHTCRAFT_IR_FLAVOR
 export LIGHTCRAFT_IR_VERSION="$IR_VERSION"
-export LIGHTCRAFT_IR_FLAVOR="$FLAVOR"
+export LIGHTCRAFT_EDITION="$FLAVOR"
+export LIGHTCRAFT_LOCK_EDITION="1"
+export LIGHTCRAFT_EDITION_ASSET_DIR="$ICON_STAGE"
 export LIGHTCRAFT_BUILD_SHA="${LIGHTCRAFT_BUILD_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)}"
 export LIGHTCRAFT_BUILD_DATE="${LIGHTCRAFT_BUILD_DATE:-$(date -u +%Y-%m-%d)}"
 
-if [[ "$FLAVOR" == "alpha" ]]; then
-  PKG_NAME="lightcraft-ir-alpha"
-  BIN_NAME="lightcraft-ir-alpha"
-  CLI_NAME="lightcraft-ir-alpha-cli"
-  APP_ID="art.irchrome.lightcraft-ir-alpha"
-  APP_TITLE="LightCraft IR 0.24 Alpha"
-else
-  PKG_NAME="lightcraft-ir"
-  BIN_NAME="lightcraft-ir"
-  CLI_NAME="lightcraft-ir-cli"
-  APP_ID="art.irchrome.lightcraft-ir"
-  APP_TITLE="LightCraft IR"
-fi
-
-echo "==> Packaging ${APP_TITLE} (${PKG_NAME} ${IR_VERSION}) for Linux ${ARCH} [${FORMATS}]"
+echo "==> Packaging ${APP_TITLE} (${PKG_NAME} ${IR_VERSION}, edition=${FLAVOR}) for Linux ${ARCH} [${FORMATS}]"
 
 if [[ "$SKIP_BUILD" = 0 ]]; then
   if [[ -f "$ROOT/packaging/fonts.sh" ]]; then
@@ -112,17 +157,21 @@ for req in lightcraft lightcraft-cli; do
   fi
 done
 
-WORK="$CARGO_TARGET_DIR/linux-ir-package-${FLAVOR}"
-STAGE="$WORK/root"
-rm -rf "$WORK"
-
 install -Dm755 "$BIN/lightcraft" "$STAGE/usr/bin/$BIN_NAME"
 install -Dm755 "$BIN/lightcraft-cli" "$STAGE/usr/bin/$CLI_NAME"
 "${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/$BIN_NAME" "$STAGE/usr/bin/$CLI_NAME" 2>/dev/null || true
 
-install -Dm644 "$ROOT/assets/app-icon/lightcraft-ir-256.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/$APP_ID.png"
-if [[ -f "$ROOT/assets/app-icon/lightcraft-ir-1024.png" ]]; then
-  install -Dm644 "$ROOT/assets/app-icon/lightcraft-ir-1024.png" "$STAGE/usr/share/icons/hicolor/1024x1024/apps/$APP_ID.png"
+if [[ -f "$ICON_STAGE/icon-256.png" ]]; then
+  for sz in 16 32 48 64 128 256; do
+    if [[ -f "$ICON_STAGE/icon-${sz}.png" ]]; then
+      install -Dm644 "$ICON_STAGE/icon-${sz}.png" "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/$APP_ID.png"
+    fi
+  done
+else
+  install -Dm644 "$ROOT/assets/app-icon/lightcraft-ir-256.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/$APP_ID.png"
+  if [[ -f "$ROOT/assets/app-icon/lightcraft-ir-1024.png" ]]; then
+    install -Dm644 "$ROOT/assets/app-icon/lightcraft-ir-1024.png" "$STAGE/usr/share/icons/hicolor/1024x1024/apps/$APP_ID.png"
+  fi
 fi
 
 mkdir -p "$STAGE/usr/share/applications"
@@ -134,7 +183,6 @@ sed \
   "$ROOT/packaging/linux/ai.storyteller.lightcraft.desktop" >"$STAGE/usr/share/applications/$APP_ID.desktop"
 
 if [[ "$FLAVOR" == "alpha" ]]; then
-  # Keep stable/0.22 MIME associations untouched in alpha packages.
   sed -i.bak '/^MimeType=/d' "$STAGE/usr/share/applications/$APP_ID.desktop"
   rm -f "$STAGE/usr/share/applications/$APP_ID.desktop.bak"
 else

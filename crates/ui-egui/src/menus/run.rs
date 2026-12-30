@@ -1704,6 +1704,19 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.legacy_dcp_selection = on.unwrap_or(!app.ui.legacy_dcp_selection);
             json!({"legacyDcpSelection": app.ui.legacy_dcp_selection})
         }),
+        "view.uvTempBw" => {
+            let edition = lightcraft_engine::ir_edition::IrEdition::current();
+            if !edition.allows_uv() {
+                Err(format!("UV B&W Tone Check is not available in edition `{}`.", edition.slug()))
+            } else {
+                bool_param(id, p, "on").map(|on| {
+                    let next = on.unwrap_or(!app.ui.uv_temp_bw);
+                    app.ui.uv_temp_bw = next;
+                    app.ui.uv_temp_bw_photo = if next { app.session.active().map(|p| (app.session.library_generation(), p)) } else { None };
+                    json!({"uvTempBw": app.ui.uv_temp_bw})
+                })
+            }
+        }
         "view.irKeywordSections" => (|| {
             let on = bool_param(id, p, "on")?;
             let settings = &mut app.ui.settings;
@@ -1895,11 +1908,15 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                 return Err(format!("{s}: no such Edit section"));
             }
             let sec = &s["section.".len()..];
-            if let Some(ws) = lightcraft_engine::ir_edition::IrWorkspace::from_section_id(sec) {
-                let edition = lightcraft_engine::ir_edition::IrEdition::current();
-                if !edition.allows(ws) {
-                    return Err(format!("{} is not available in edition `{}`.", ws.label(), edition.slug()));
+            let edition = lightcraft_engine::ir_edition::IrEdition::current();
+            if lightcraft_engine::ir_edition::is_uv_section_id(sec) {
+                if !edition.allows_uv() {
+                    return Err(format!("LightCraft UV section `{sec}` is not available in edition `{}`.", edition.slug()));
                 }
+            } else if let Some(ws) = lightcraft_engine::ir_edition::IrWorkspace::from_section_id(sec)
+                && !edition.allows(ws)
+            {
+                return Err(format!("{} is not available in edition `{}`.", ws.label(), edition.slug()));
             }
             crate::panels::negative::put_selector_away(app);
             if app.ui.right != RightPanel::Edit {
@@ -2764,6 +2781,9 @@ fn view_back_command(app: &mut LightcraftApp, ctx: &egui::Context) -> Result<Val
         crate::panels::slideshow::end(app);
     } else if !app.ui.tool.is_empty() {
         app.ui.tool.clear();
+    } else if app.ui.uv_temp_bw {
+        app.ui.uv_temp_bw = false;
+        app.ui.uv_temp_bw_photo = None;
     } else if app.ui.right == RightPanel::Crop && app.ui.view == ViewMode::Detail {
         // Esc leaves the crop tool (the crop stays), as C does; the next Esc goes back
         panel(app, ctx, RightPanel::Crop, "Crop, Rotate, Geometry")?;

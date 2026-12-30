@@ -317,6 +317,7 @@ fn decoder_info_survives_render_jobs_cache_and_eviction() {
         infrared: false,
         lens: None,
         debayer: Default::default(),
+        uv_pre: Default::default(),
         reduced: None,
     };
     job.info = SourceInfo::default(); // Header facts cannot override decoder facts.
@@ -417,6 +418,7 @@ fn old_relative_white_balance_on_a_kelvin_camera_keeps_its_look_and_learns_the_a
         infrared: false,
         lens: None,
         debayer: Default::default(),
+        uv_pre: Default::default(),
         reduced: None,
     };
     let undo_before = s.undo.len();
@@ -471,13 +473,14 @@ fn fallback_job(dir: &std::path::Path) -> RenderJob {
         path: dir.join("offline.raw").to_string_lossy().into(),
         max_edge: 64,
         loader: None,
-        fallback: Some(path),
+        fallback: Some(Box::new(path)),
         denoise: None,
         camera_profile: None,
         outliers: false,
         infrared: false,
         lens: None,
         debayer: Default::default(),
+        uv_pre: Default::default(),
         reduced: None,
     };
     job

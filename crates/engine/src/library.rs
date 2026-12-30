@@ -564,6 +564,9 @@ struct PrefsFile {
     hold_view: bool,
     /// Per-camera monochrome/custom debayer rules (`debayer.setCameraDefault`).
     camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
+    /// Remembered UV flat-field RAWs keyed by camera × lens × aperture (`develop.uvPreDemosaic`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uv_flat_rules: Vec<crate::cmd::uv::UvFlatRule>,
     /// Saved map locations of older builds (`{id, name, lat, lon, radius, isPrivate}`): read once
     /// into `locations.json`, and written back here only until that file is confirmed. Read
     /// leniently (one bad entry costs only itself).
@@ -1282,6 +1285,7 @@ impl Session {
         self.dcp_profiles = prefs.dcp_profiles;
         crate::cmd::dcp_profiles::register_all(self, profiles.as_deref());
         self.media.camera_debayer_rules = prefs.camera_debayer_rules;
+        self.media.uv_flat_rules = prefs.uv_flat_rules;
         self.keyword_sets = prefs.keyword_sets;
         self.keyword_set = prefs.keyword_set;
         self.recent_keywords = prefs.recent_keywords;
@@ -1986,6 +1990,7 @@ impl Session {
             slide_titles: self.slide_titles.clone(),
             hold_view: self.hold_view,
             camera_debayer_rules: self.media.camera_debayer_rules.clone(),
+            uv_flat_rules: self.media.uv_flat_rules.clone(),
             saved_locations: self.legacy_locations.clone(),
             map_source: Some(self.map.source().clone()),
             gps_owned: {

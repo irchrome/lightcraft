@@ -4,18 +4,18 @@ Repository: `irchrome/lightcraft` (fork of `storytold/lightcraft`). **In git; co
 
 Detailed inventory of the fork features and touched upstream files: read [`docs/IR-FORK-INVENTORY.md`](docs/IR-FORK-INVENTORY.md) before rebasing or touching fork modules.
 
-## Branch & Test-App Architecture
+## Branch & Standalone Multi-Edition Architecture
 
 - **`main` (protected upstream mirror):** fast-forward only (`git merge --ff-only upstream/main`). Never commit fork code to `main`.
-- **`ir` (protected product default branch):** carries the clean IR patch stack on top of the current upstream release epoch (e.g. `v0.24.0`). Within an upstream release epoch, feature tracks land into `ir` via linear Pull Requests (squash or rebase merge) gated by `IR Fork CI`; `ir` is force-pushed (`--force-with-lease`) only during planned upstream release migrations (with `ir-pre-sync-<date>` backup tags).
-- **Feature tracks (`feat/*` on GitHub, `irchrome/*` local Orca worktrees):** short-lived or parallel feature branches (`feat/sam`, `feat/super-blue`, `feat/irchrome`, `feat/mono`) branched from `ir` and automatically deleted on GitHub after PR merge.
-- **Side-by-side visually distinct macOS test builds (`tools/install-macos-app.sh`) & Alpha isolation:** running `tools/install-macos-app.sh` auto-detects the branch/`FORK_VERSION`/worktree flavor and **never overwrites `/Applications/LightCraft IR.app`** unless on `ir` with a non-alpha `FORK_VERSION` (or `--flavor ir` is passed explicitly). `0.24.0-ir.1-alpha.1` (`alpha` flavor) installs to `/Applications/LightCraft IR 0.24 Alpha.app` (`art.irchrome.lightcraft-ir-alpha`) with an amber badge and isolates `Settings/` and `Library/` under `~/Library/Application Support/LightCraft IR 0.24 Alpha/` (`%APPDATA%\LightCraft IR 0.24 Alpha` on Windows, `~/.local/share/lightcraft-ir-alpha` on Linux) so existing stable catalogs are untouched:
-  - `alpha`: `/Applications/LightCraft IR 0.24 Alpha.app` · `art.irchrome.lightcraft-ir-alpha` (Amber `0.24α`)
-  - `ir` (master): `/Applications/LightCraft IR.app` · `art.irchrome.lightcraft-ir` · port `18720`
-  - `sam`: `/Applications/LightCraft SAM.app` · `art.irchrome.lightcraft-sam` (Emerald `SAM`) · port `18721`
-  - `super-blue`: `/Applications/LightCraft SuperBlue.app` · `art.irchrome.lightcraft-superblue` (Cobalt `SB`) · port `18722`
-  - `irchrome`: `/Applications/LightCraft IRChrome.app` · `art.irchrome.lightcraft-irchrome` (Coral `CHR`) · port `18723`
-  - `mono`: `/Applications/LightCraft Mono.app` · `art.irchrome.lightcraft-mono` (Silver `MONO`) · port `18724`
+- **`ir` (generic product spine):** carries shared generic functionality, upstream syncs, and stabilized schema/modules for all editions guarded strictly by `IrEdition`. Keeps root `edition.toml` pinned to `edition = "ir"` (enforced by `tools/check-ir-fork.sh`). Within an upstream release epoch, generic changes and stabilized edition modules land on `ir`; `ir` is force-pushed (`--force-with-lease`) only during planned upstream release migrations (with `ir-pre-sync-<date>` backup tags).
+- **Edition branches (`mono`, `aerochrome`, `superblue`, `uv`):** sit directly atop `ir` with a pinned root `edition.toml` (`edition = "<slug>"` + `spine_base = "<ir-sha>"`). Edition-specific development happens on the edition branch, and plain `cargo build --release -p lightcraft` inside any edition worktree automatically produces a compile-time locked standalone binary with its own icon, PE metadata, app ID, `UPDATE_APP` asset stem, and isolated UI/commands — with zero runtime environment variables required. Propagate new generic commits from `ir` onto all edition branches with `tools/sync-editions.ps1` (Windows) or `tools/sync-editions.sh` (macOS/Linux).
+- **Lockstep multi-edition releases:** every edition ships under one shared GitHub Release tag with distinct asset stems (`lightcraft-ir-*`, `lightcraft-mono-*`, `lightcraft-irchrome-*`, `lightcraft-superblue-*`, `lightcraft-uv-*`) so each edition's built-in updater (`craft-update`) tracks its own asset cleanly:
+  - `ir` (master): `LightCraft IR` (`LightCraft-IR.exe`) · `art.irchrome.lightcraft-ir` · port `18720`
+  - `mono`: `LightCraft Mono` (`LightCraft-Mono.exe`) · `art.irchrome.lightcraft-mono` (Silver `MONO`) · port `18724`
+  - `irchrome` (branch `aerochrome`): `LightCraft IRChrome` (`LightCraft-IRChrome.exe`) · `art.irchrome.lightcraft-irchrome` (Coral `CHR`) · port `18723`
+  - `super-blue` (branch `superblue`): `LightCraft SuperBlue` (`LightCraft-SuperBlue.exe`) · `art.irchrome.lightcraft-superblue` (Cobalt `SB`) · port `18722`
+  - `uv` (branch `uv`): `LightCraft UV` (`LightCraft-UV.exe`) · `art.irchrome.lightcraft-uv` (Ultraviolet `UV`) · port `18725`
+  - `alpha` / `sam`: side-by-side test builds (`LightCraft IR 0.24 Alpha`, `LightCraft SAM` · port `18721`)
 
 ## Standing Rules on Top of Upstream
 
@@ -29,8 +29,10 @@ Detailed inventory of the fork features and touched upstream files: read [`docs/
 - **Build & run:**
   - `CARGO_TARGET_DIR=target/ir-agent cargo build --release -p lightcraft -p lightcraft-cli --features lightcraft/nikon-he,lightcraft-cli/nikon-he` (omit `--features` on machines without LibRaw).
   - **Personal owner builds (macOS & Windows) MUST include `--features lightcraft/nikon-he,lightcraft-cli/nikon-he`** against local `~/Documents/_vendor/LibRaw` (`%USERPROFILE%\Documents\_vendor\LibRaw`, built on Windows with `nmake -f Makefile.msvc` producing `lib\libraw_static.lib` with matching `/MD` CRT; omit `-C target-feature=+crt-static` unless LibRaw is also built with `/MT`). **Public releases** (GitHub Releases DMG / Windows portable zip) MUST stay pure-Rust without `nikon-he` (never distribute LGPL LibRaw).
-  - macOS app / flavor test bundle / public DMG: `tools/install-macos-app.sh [--flavor auto|alpha|ir|sam|super-blue|irchrome|mono]`.
-  - Linux `.deb` & `.rpm` packages (`nfpm`): `tools/package-linux-ir.sh [--flavor auto|alpha|ir] [--formats "deb rpm"]`.
+  - Windows multi-edition local or public builds: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-windows-edition.ps1 -Edition <auto|all|ir|mono|bwir-color|irchrome|super-blue|uv> [-PublicRelease]`.
+  - macOS app / edition bundle / public DMG: `tools/install-macos-app.sh [--flavor auto|alpha|ir|mono|bwir-color|irchrome|super-blue|uv|sam]`.
+  - Linux `.deb` & `.rpm` packages (`nfpm`): `tools/package-linux-ir.sh [--flavor auto|ir|mono|bwir-color|irchrome|super-blue|uv|alpha] [--formats "deb rpm"]`.
+  - Sync generic `ir` commits onto edition branches: `tools/sync-editions.ps1` / `tools/sync-editions.sh`.
   - Keep `SDKROOT` pointing to macOS 26.5 SDK in `~/.cargo/config.toml` (27.0 SDK breaks linker on macOS 26.6).
   - Desktop control port: `18720..18724` per flavor (never default `7980`).
   - Desktop pilot: install editions side by side and run one editor per user at a time. Use the same launch guard for every flavor and the Stable `--launch-original` shortcut for upstream. Keep library locks. Serialize desktop smoke runs on a shared account. Isolated CLI tests can run in parallel.

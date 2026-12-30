@@ -1,15 +1,24 @@
-# LightCraft IR & BWIR + False Color (`ir`, `bwir-color`) — Status and Backlog
+# LightCraft IR & Multi-Edition Spine (`ir`, `bwir-color`) — Status and Backlog
 
-Branch: `ir` (base commit `1ab9dc9e4`, local only).
+Branch: `ir` (generic shared spine; edition leaf branches `mono`, `aerochrome`, `superblue`, `uv` sit atop `ir` with pinned `edition.toml` manifests).
 
-## Edition Identity & Library Isolation
+## Edition Identity, Compile-Time Pinning & Library Isolation
 
-| Edition | `LIGHTCRAFT_IR_FLAVOR` | Library marker (`lightcraft-library.json`) | Fine WB window |
-|---|---|---|---|
-| Master `LightCraft IR` | `ir` | `{"schema": 1, "edition": "ir"}` | Per workspace |
-| `BWIR + False Color` | `bwir-color` (aliases `bwir`, `false-color`) | `{"schema": 1, "edition": "bwir-color"}` | `±40 / ±20` (False Color) |
+Every binary resolves its edition at compile time via root `edition.toml` (or compile-time override `LIGHTCRAFT_EDITION=<slug>`) through `tools/edition_build.rs`. Dedicated editions (`slug != "ir"`) are always compile-time locked and refuse conflicting runtime `LIGHTCRAFT_IR_FLAVOR`; packaged `ir` releases lock via `LIGHTCRAFT_LOCK_EDITION=1`.
 
-Each edition stores UI settings and recent library history separately under `editions/edition-<edition>/ui.json` and enforces one open desktop editor per user (`~/.lightcraft-desktop.lock`, exit code `3`).
+| Edition | Branch | `edition.toml` slug | Windows binary | Library marker (`lightcraft-library.json`) |
+|---|---|---|---|---|
+| Master `LightCraft IR` | `ir` | `ir` | `LightCraft-IR.exe` | `{"schema": 1, "edition": "ir"}` |
+| `LightCraft Mono` | `mono` | `mono` | `LightCraft-Mono.exe` | `{"schema": 1, "edition": "mono"}` |
+| `BWIR + False Color` | `ir` | `bwir-color` | `LightCraft-BWIR-FalseColor.exe` | `{"schema": 1, "edition": "bwir-color"}` |
+| `LightCraft IRChrome` | `aerochrome` | `irchrome` | `LightCraft-IRChrome.exe` | `{"schema": 1, "edition": "irchrome"}` |
+| `LightCraft SuperBlue` | `superblue` | `super-blue` | `LightCraft-SuperBlue.exe` | `{"schema": 1, "edition": "super-blue"}` |
+| `LightCraft UV` | `uv` | `uv` | `LightCraft-UV.exe` | `{"schema": 1, "edition": "uv"}` |
+
+Each edition builds its own tinted window/app icon, Windows PE `VERSIONINFO`, Linux reverse-DNS app ID, and per-edition `UPDATE_APP` asset stem (`lightcraft-<id>-*`), stores UI settings separately under `editions/edition-<edition>/ui.json`, and enforces one open desktop editor per user (`~/.lightcraft-desktop.lock`, exit code `3`).
+
+- Build & verify all 5 Windows standalone apps locally: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-windows-edition.ps1 -Edition all`
+- Propagate new generic commits from `ir` onto edition branches: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\sync-editions.ps1` (or `tools/sync-editions.sh`)
 
 ## Current Status (Stages A–E Completed)
 

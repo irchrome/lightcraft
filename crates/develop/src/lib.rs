@@ -13,6 +13,7 @@ pub mod mono;
 pub mod presets;
 pub mod segmask;
 pub mod settings;
+pub mod uv_pre;
 
 pub use controls::{CONTROLS, ControlSpec, KelvinScale, Section, Track};
 pub use ir_mix::{IrFilterMeta, IrMixState, IrStyleKind, IrStyleState};
@@ -20,6 +21,7 @@ pub use mono::{DebayerMode, DebayerSettings, EqualizeMethod, MonoFilm, MonoGamma
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups, preset_settings};
 pub use segmask::{SegMask, with_grid_interner};
 pub use settings::*;
+pub use uv_pre::UvPreDemosaic;
 
 use serde_json::Value;
 
@@ -71,6 +73,9 @@ impl DevelopSettings {
             wb.insert("ir_temp".into(), Value::from(self.wb.ir_temp));
             wb.insert("ir_tint".into(), Value::from(self.wb.ir_tint));
             wb.insert("ir_anchor".into(), serde_json::to_value(self.wb.ir_anchor).unwrap_or(Value::Null));
+            wb.insert("uv_trim_temp".into(), Value::from(self.wb.uv_trim_temp));
+            wb.insert("uv_trim_tint".into(), Value::from(self.wb.uv_trim_tint));
+            wb.insert("uv_safe_highlights".into(), Value::Bool(self.wb.uv_safe_highlights));
         }
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
@@ -111,6 +116,9 @@ impl DevelopSettings {
         }
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.mono)) {
             o.entry("mono").or_insert(m);
+        }
+        if let (Some(o), Ok(u)) = (v.as_object_mut(), serde_json::to_value(&self.uv_pre)) {
+            o.entry("uv_pre").or_insert(u);
         }
         // (Convert Negative is omitted while it is off at its defaults, and its picks and
         // measurement while unset: state them, so a copy from a photo that isn't a negative switches
@@ -250,7 +258,13 @@ impl DevelopSettings {
     /// True if nothing differs from a fresh default, ignoring as-shot white balance, the
     /// rendering process and a denoiser choice on its own.
     pub fn is_unedited(&self) -> bool {
-        if self.wb.ir_temp != 0.0 || self.wb.ir_tint != 0.0 {
+        if self.wb.ir_temp != 0.0
+            || self.wb.ir_tint != 0.0
+            || self.wb.uv_trim_temp != 0.0
+            || self.wb.uv_trim_tint != 0.0
+            || self.wb.uv_safe_highlights
+            || self.uv_pre.is_active()
+        {
             return false;
         }
         let mut a = self.clone();
@@ -339,6 +353,7 @@ impl DevelopSettings {
             Section::Color => {
                 self.wb.mode = WbMode::AsShot;
                 self.wb.ir_anchor = None;
+                self.wb.uv_safe_highlights = false;
             }
             Section::Optics => self.optics.ai_defringe_on = None,
             Section::Detail => {
@@ -356,7 +371,10 @@ impl DevelopSettings {
             // conversion goes back to off
             Section::Negative => self.negative = Negative::default(),
             Section::ChannelMixer => self.ir_mix = None,
-            Section::Debayer => self.debayer = DebayerSettings::default(),
+            Section::Debayer => {
+                self.debayer = DebayerSettings::default();
+                self.uv_pre = UvPreDemosaic::default();
+            }
             Section::MonoFilm => self.mono = MonoFilm::default(),
             _ => {}
         }

@@ -1616,6 +1616,7 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
             outliers: false,
             infrared: false,
             debayer: Default::default(),
+            uv_pre: Default::default(),
             lens: None,
             reduced: None,
         };

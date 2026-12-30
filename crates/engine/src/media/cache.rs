@@ -80,6 +80,7 @@ impl Default for MediaCache {
             imported_profiles: Default::default(),
             camera_debayer_rules: Vec::new(),
             channel_clips: HashMap::new(),
+            uv_flat_rules: Vec::new(),
         }
     }
 }
@@ -282,7 +283,13 @@ impl MediaCache {
                 .into_iter()
                 .chain(self.previews.iter().filter(|e| e.0 == id).map(|e| &e.1))
                 .chain(self.full.iter().filter(|e| e.0 == id).map(|e| &e.1))
-                .filter(|s| s.infrared == infrared && s.camera_profile.as_deref() == profile && s.fits_lens(lens) && s.fits_debayer(&debayer))
+                .filter(|s| {
+                    s.infrared == infrared
+                        && s.camera_profile.as_deref() == profile
+                        && s.fits_lens(lens)
+                        && s.fits_debayer(&debayer)
+                        && s.fits_uv_pre(&p.develop.uv_pre)
+                })
         };
         match cached().find(|s| s.info.is_some()).or_else(|| cached().next()) {
             Some(s) => s.info_or(header),
@@ -311,12 +318,16 @@ impl MediaCache {
 
     pub fn debayer_salt(&self, p: &Photo, s: &DevelopSettings) -> u64 {
         let eff = self.effective_debayer_for(p, s);
-        if eff.is_default() {
-            0
-        } else {
+        let mut h = 0u64;
+        if !eff.is_default() {
             let json = serde_json::to_string(&eff).unwrap_or_default();
-            Hasher128::new().str(&json).finish().0 as u64 | 1
+            h ^= Hasher128::new().str(&json).finish().0 as u64 | 1;
         }
+        if s.uv_pre.is_active() {
+            let json = serde_json::to_string(&s.uv_pre).unwrap_or_default();
+            h ^= (Hasher128::new().str("uv_pre").str(&json).finish().0 as u64 | 1).rotate_left(13);
+        }
+        h
     }
 
     pub fn insert(&mut self, id: PhotoId, level: SourceLevel, img: Arc<Rgb32f>) {
@@ -500,6 +511,7 @@ impl MediaCache {
             a.fits_outliers(outliers)
                 && a.fits_lens(lens.as_deref())
                 && a.fits_debayer(&debayer)
+                && a.fits_uv_pre(&p.develop.uv_pre)
                 && self.cached_source_stands_in(a, p, wanted.as_ref())
         })
     }
@@ -568,6 +580,7 @@ impl MediaCache {
                 a.fits_outliers(outliers)
                     && a.fits_lens(lens.as_deref())
                     && a.fits_debayer(&debayer)
+                    && a.fits_uv_pre(&p.develop.uv_pre)
                     && self.cached_source_stands_in(a, p, wanted.as_ref())
             })
         {
@@ -583,6 +596,7 @@ impl MediaCache {
                     b.fits_outliers(outliers)
                         && b.fits_lens(lens.as_deref())
                         && b.fits_debayer(&debayer)
+                        && b.fits_uv_pre(&p.develop.uv_pre)
                         && self.cached_source_stands_in(b, p, wanted.as_ref())
                 })
             })
@@ -609,23 +623,25 @@ impl MediaCache {
                 }
             }
             let mut r = self.origin_ref(&p.source, max_edge);
-            if let SourceRef::File { fallback, camera_profile, outliers: o, infrared: ir, lens: l, debayer: d, .. } = &mut r {
-                *fallback = Some(sp);
+            if let SourceRef::File { fallback, camera_profile, outliers: o, infrared: ir, lens: l, debayer: d, uv_pre: u, .. } = &mut r {
+                *fallback = Some(Box::new(sp));
                 *camera_profile = wanted;
                 *o = outliers;
                 *ir = infrared;
                 *l = lens;
                 **d = debayer;
+                **u = p.develop.uv_pre.clone();
             }
             return r;
         }
         let mut r = self.origin_ref(&p.source, max_edge);
-        if let SourceRef::File { camera_profile, outliers: o, infrared: ir, lens: l, debayer: d, .. } = &mut r {
+        if let SourceRef::File { camera_profile, outliers: o, infrared: ir, lens: l, debayer: d, uv_pre: u, .. } = &mut r {
             *camera_profile = wanted;
             *o = outliers;
             *ir = infrared;
             *l = lens;
             **d = debayer;
+            **u = p.develop.uv_pre.clone();
         }
         r
     }
@@ -698,6 +714,7 @@ impl MediaCache {
             && a.camera_profile.as_deref() == wanted.as_ref().map(|(id, _)| id.as_str())
             && a.fits_lens(chosen_lens(p).as_deref())
             && a.fits_debayer(&debayer)
+            && a.fits_uv_pre(&settings.uv_pre)
     }
 
     /// A cached decoded source may stand in for photo `p` developed with camera profile `wanted`.
@@ -713,11 +730,12 @@ impl MediaCache {
     pub fn origin_ref_of(&mut self, p: &Photo, max_edge: usize) -> SourceRef {
         let debayer = self.effective_debayer(p);
         let mut r = self.origin_ref(&p.source, max_edge);
-        if let SourceRef::File { outliers: o, infrared, lens, debayer: d, .. } = &mut r {
+        if let SourceRef::File { outliers: o, infrared, lens, debayer: d, uv_pre: u, .. } = &mut r {
             *o = p.develop.removes_hot_pixels();
             *infrared = super::uses_infrared(p, &p.develop);
             *lens = chosen_lens(p);
             **d = debayer;
+            **u = p.develop.uv_pre.clone();
         }
         r
     }
@@ -743,6 +761,7 @@ impl MediaCache {
                         infrared: false,
                         lens: None,
                         debayer: Default::default(),
+                        uv_pre: Default::default(),
                         reduced: None,
                     },
                 }
@@ -758,6 +777,7 @@ impl MediaCache {
                 infrared: false,
                 lens: None,
                 debayer: Default::default(),
+                uv_pre: Default::default(),
                 reduced: None,
             },
         }

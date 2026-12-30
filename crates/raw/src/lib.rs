@@ -50,6 +50,7 @@ mod saturation;
 pub mod semantic;
 pub use craft_raw::sparse;
 pub mod spectral;
+pub mod uv_predemosaic;
 mod wb_estimate;
 
 pub use convert::{dng_lacks_analog_balance, is_supported_downsized_sony_arw};

@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::{EngineError, Result};
 
-/// The five spectral/monochrome Edit workspaces of LightCraft IR.
+/// The five infrared/monochrome Edit workspaces of LightCraft IR.
+/// Ultraviolet (`UV-*`) sections belong exclusively to [`IrEdition::Uv`] and are never part of [`Self::ALL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum IrWorkspace {
@@ -53,7 +54,12 @@ impl IrWorkspace {
     }
 }
 
-/// Normalized edition scope derived from the immutable library profile (`LIGHTCRAFT_IR_FLAVOR`).
+/// True when `id` names an Ultraviolet-only Edit section.
+pub fn is_uv_section_id(id: &str) -> bool {
+    matches!(id, "uvReflected" | "uvBgBee" | "uvFluorescence" | "uvCalibration")
+}
+
+/// Normalized edition scope derived from the compile-time edition pin and immutable library profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IrEdition {
     FullIr,
@@ -61,21 +67,54 @@ pub enum IrEdition {
     BwirColor,
     IrChrome,
     SuperBlue,
+    Uv,
+}
+
+#[cfg(any(test, feature = "test-edition"))]
+thread_local! {
+    static TEST_EDITION_OVERRIDE: std::cell::Cell<Option<IrEdition>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scoped edition override for unit tests so UI and engine guards always stay in sync.
+#[cfg(any(test, feature = "test-edition"))]
+pub fn with_test_edition<R>(edition: IrEdition, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<IrEdition>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_EDITION_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_EDITION_OVERRIDE.with(|c| c.replace(Some(edition)));
+    let _guard = Reset(prev);
+    f()
 }
 
 impl IrEdition {
-    pub fn from_slug(slug: Option<&str>) -> Self {
+    /// Fail-closed edition slug parser: unknown slugs return `None` instead of promoting to `FullIr`.
+    pub fn from_slug(slug: Option<&str>) -> Option<Self> {
         match slug {
-            Some("mono") => Self::Mono,
-            Some("bwir-color") => Self::BwirColor,
-            Some("irchrome") => Self::IrChrome,
-            Some("super-blue") => Self::SuperBlue,
-            _ => Self::FullIr,
+            Some("ir" | "alpha") => Some(Self::FullIr),
+            Some("mono") => Some(Self::Mono),
+            Some("bwir-color") => Some(Self::BwirColor),
+            Some("irchrome") => Some(Self::IrChrome),
+            Some("super-blue") => Some(Self::SuperBlue),
+            Some("uv") => Some(Self::Uv),
+            _ => None,
         }
     }
 
+    /// The edition baked into this binary at compile time (`edition.toml` / `LIGHTCRAFT_EDITION`).
+    pub fn compiled() -> Self {
+        Self::from_slug(Some(env!("LIGHTCRAFT_COMPILED_EDITION"))).unwrap_or(Self::FullIr)
+    }
+
+    /// Active edition for the running process.
     pub fn current() -> Self {
-        Self::from_slug(crate::library::profile::current())
+        #[cfg(any(test, feature = "test-edition"))]
+        if let Some(ov) = TEST_EDITION_OVERRIDE.with(std::cell::Cell::get) {
+            return ov;
+        }
+        Self::from_slug(crate::library::profile::current()).unwrap_or_else(Self::compiled)
     }
 
     pub const fn slug(self) -> &'static str {
@@ -85,6 +124,7 @@ impl IrEdition {
             Self::BwirColor => "bwir-color",
             Self::IrChrome => "irchrome",
             Self::SuperBlue => "super-blue",
+            Self::Uv => "uv",
         }
     }
 
@@ -95,6 +135,7 @@ impl IrEdition {
             Self::BwirColor => &[IrWorkspace::IrFalseColor, IrWorkspace::IrMono],
             Self::IrChrome => &[IrWorkspace::IrChrome],
             Self::SuperBlue => &[IrWorkspace::IrSuperBlue],
+            Self::Uv => &[],
         }
     }
 
@@ -104,6 +145,10 @@ impl IrEdition {
 
     pub fn allows_mono_film(self) -> bool {
         self.allows(IrWorkspace::MonoDebayer) || self.allows(IrWorkspace::IrMono)
+    }
+
+    pub const fn allows_uv(self) -> bool {
+        matches!(self, Self::Uv)
     }
 }
 
@@ -125,17 +170,27 @@ pub fn classify_mix_id(id: &str) -> Option<IrWorkspace> {
 }
 
 fn disabled(cmd: &str, edition: IrEdition, what: &str) -> EngineError {
-    EngineError::Disabled(cmd.into(), format!("{what} is not available in edition `{}`. Open a copy in LightCraft IR to use it.", edition.slug()))
+    let target = if what.contains("UV") { "LightCraft UV" } else { "LightCraft IR" };
+    EngineError::Disabled(cmd.into(), format!("{what} is not available in edition `{}`. Open a copy in {target} to use it.", edition.slug()))
 }
 
 /// Check whether `cmd` with `params` is permitted in `edition`.
 /// Inspection, undo/redo, and reset/clear commands are always permitted so hidden edits on
 /// opened photos can always be viewed or explicitly cleared.
 pub fn check_command_allowed(edition: IrEdition, cmd: &str, params: &Value) -> Result<()> {
-    if edition == IrEdition::FullIr {
-        return Ok(());
-    }
     match cmd {
+        "develop.uvWbPick" | "develop.uvSafeHighlights" | "develop.uvPalette" | "develop.uvFluorescencePreset" => {
+            if !edition.allows_uv() {
+                return Err(disabled(cmd, edition, "LightCraft UV tools"));
+            }
+        }
+        "develop.uvPreDemosaic" => {
+            let is_reset = params.get("reset").and_then(Value::as_bool) == Some(true);
+            if !edition.allows_uv() && !is_reset {
+                return Err(disabled(cmd, edition, "UV pre-demosaic calibration"));
+            }
+        }
+        "develop.uvResetTrim" | "develop.uvResetWbBase" => {}
         "debayer.set" | "debayer.setCameraDefault" | "debayer.clearCameraDefault" => {
             if !edition.allows(IrWorkspace::MonoDebayer) {
                 return Err(disabled(cmd, edition, "MONO / DEBAYER"));
@@ -151,7 +206,7 @@ pub fn check_command_allowed(edition: IrEdition, cmd: &str, params: &Value) -> R
                 return Err(disabled(cmd, edition, "AEROCHROME tools"));
             }
         }
-        "develop.superBlueLook" => {
+        "develop.superBlueLook" | "develop.superBlueAuto" => {
             if !edition.allows(IrWorkspace::IrSuperBlue) {
                 return Err(disabled(cmd, edition, "IR-SUPERBLUE tools"));
             }
@@ -184,8 +239,16 @@ pub fn check_command_allowed(edition: IrEdition, cmd: &str, params: &Value) -> R
 /// `develop.adjust`, `develop.merge`, `develop.paste`, `develop.sync`, `preset.apply`).
 /// Leaving an existing hidden edit unchanged or clearing it back to default is always permitted.
 pub fn check_settings_transition(edition: IrEdition, before: &DevelopSettings, after: &DevelopSettings, cmd: &str) -> Result<()> {
-    if edition == IrEdition::FullIr {
-        return Ok(());
+    if !edition.allows_uv() {
+        if after.uv_pre != before.uv_pre && after.uv_pre.is_active() {
+            return Err(disabled(cmd, edition, "UV pre-demosaic calibration"));
+        }
+        if (after.wb.uv_trim_temp != before.wb.uv_trim_temp && after.wb.uv_trim_temp != 0.0)
+            || (after.wb.uv_trim_tint != before.wb.uv_trim_tint && after.wb.uv_trim_tint != 0.0)
+            || (after.wb.uv_safe_highlights && !before.wb.uv_safe_highlights)
+        {
+            return Err(disabled(cmd, edition, "UV white-balance controls"));
+        }
     }
     if !edition.allows(IrWorkspace::MonoDebayer) && after.debayer != before.debayer && !after.debayer.is_default() {
         return Err(disabled(cmd, edition, "MONO / DEBAYER settings"));
@@ -238,6 +301,28 @@ pub fn detect_hidden_adjustments(edition: IrEdition, d: &DevelopSettings) -> Vec
     let mut out = Vec::new();
     let active_mix_ws = d.ir_mix.as_ref().and_then(|st| classify_mix_id(&st.mix));
     let color_mix_active = matches!(active_mix_ws, Some(IrWorkspace::IrChrome | IrWorkspace::IrSuperBlue | IrWorkspace::IrFalseColor));
+
+    if !edition.allows_uv() && d.uv_pre.is_active() {
+        out.push(HiddenAdjustment {
+            kind: "uvPreDemosaic",
+            label: "UV pre-demosaic calibration".into(),
+            detail: "Active flat-field, PDAF suppression, or frame subtraction".into(),
+            action_command: "develop.uvPreDemosaic",
+            action_label: "Reset UV Calibration",
+            action_scope: Some("uvPreReset"),
+        });
+    }
+
+    if !edition.allows_uv() && (d.wb.uv_trim_temp != 0.0 || d.wb.uv_trim_tint != 0.0 || d.wb.uv_safe_highlights) {
+        out.push(HiddenAdjustment {
+            kind: "uvWb",
+            label: "UV white balance".into(),
+            detail: "Active UV fine trim or exposure-safe UV highlight normalization".into(),
+            action_command: "develop.uvResetWbBase",
+            action_label: "Reset UV WB",
+            action_scope: None,
+        });
+    }
 
     if !edition.allows(IrWorkspace::MonoDebayer) && !d.debayer.is_default() {
         out.push(HiddenAdjustment {
@@ -336,7 +421,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn edition_matrix_blocks_foreign_commands_and_allows_reset_and_inspect() {
+    fn from_slug_fails_closed_for_unknown_values() {
+        assert_eq!(IrEdition::from_slug(Some("ir")), Some(IrEdition::FullIr));
+        assert_eq!(IrEdition::from_slug(Some("uv")), Some(IrEdition::Uv));
+        assert_eq!(IrEdition::from_slug(Some("super-blue")), Some(IrEdition::SuperBlue));
+        assert_eq!(IrEdition::from_slug(Some("unknown-edition")), None);
+        assert_eq!(IrEdition::from_slug(None), None);
+    }
+
+    #[test]
+    fn edition_matrix_blocks_foreign_ir_commands() {
         assert!(check_command_allowed(IrEdition::Mono, "debayer.set", &json!({"mode": "monoRaw"})).is_ok());
         assert!(check_command_allowed(IrEdition::Mono, "mono.applyLook", &json!({"id": "mono-silver-halide"})).is_ok());
         assert!(check_command_allowed(IrEdition::Mono, "develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard"})).is_err());
@@ -355,12 +449,28 @@ mod tests {
         assert!(check_command_allowed(IrEdition::BwirColor, "mono.applyLook", &json!({"id": "mono-silver-halide"})).is_ok());
         assert!(check_command_allowed(IrEdition::BwirColor, "develop.superBlueLook", &json!({"base": "sb-snow-cobalt"})).is_err());
         assert!(check_command_allowed(IrEdition::BwirColor, "develop.irChromeStyle", &json!({"style": "true-crimson"})).is_err());
+    }
 
-        for ed in [IrEdition::Mono, IrEdition::BwirColor, IrEdition::IrChrome, IrEdition::SuperBlue] {
+    #[test]
+    fn edition_matrix_isolates_uv_and_allows_reset_and_inspect() {
+        // FullIr blocks UV tools, while Uv allows UV tools and blocks all 5 IR workspaces.
+        assert!(check_command_allowed(IrEdition::FullIr, "develop.uvPalette", &json!({"palette": "uvBGR"})).is_err());
+        assert!(check_command_allowed(IrEdition::FullIr, "develop.uvPreDemosaic", &json!({"pdafStrength": 50.0})).is_err());
+        assert!(check_command_allowed(IrEdition::FullIr, "develop.uvPreDemosaic", &json!({"reset": true})).is_ok());
+        assert!(check_command_allowed(IrEdition::Uv, "develop.uvPalette", &json!({"palette": "uvBGR"})).is_ok());
+        assert!(check_command_allowed(IrEdition::Uv, "develop.uvPreDemosaic", &json!({"pdafStrength": 50.0})).is_ok());
+        assert!(check_command_allowed(IrEdition::Uv, "develop.superBlueLook", &json!({"base": "sb-snow-cobalt"})).is_err());
+        assert!(check_command_allowed(IrEdition::Uv, "develop.irChromeLook", &json!({"base": "own-aerochrome-e6-standard"})).is_err());
+        assert!(check_command_allowed(IrEdition::Uv, "debayer.set", &json!({"mode": "monoRaw"})).is_err());
+        assert!(check_command_allowed(IrEdition::Uv, "develop.mixerSwapRBsRGB", &json!({})).is_err());
+
+        for ed in [IrEdition::FullIr, IrEdition::Mono, IrEdition::BwirColor, IrEdition::IrChrome, IrEdition::SuperBlue, IrEdition::Uv] {
             assert!(check_command_allowed(ed, "develop.irReset", &json!({})).is_ok());
             assert!(check_command_allowed(ed, "develop.irClearStyle", &json!({})).is_ok());
             assert!(check_command_allowed(ed, "develop.irWbClearOffset", &json!({})).is_ok());
             assert!(check_command_allowed(ed, "develop.irWbResetBase", &json!({})).is_ok());
+            assert!(check_command_allowed(ed, "develop.uvResetTrim", &json!({})).is_ok());
+            assert!(check_command_allowed(ed, "develop.uvResetWbBase", &json!({})).is_ok());
         }
     }
 
@@ -378,6 +488,17 @@ mod tests {
 
         // Clearing hidden debayer back to default is allowed.
         assert!(check_settings_transition(IrEdition::IrChrome, &with_debayer, &base, "develop.resetSection").is_ok());
+
+        // FullIr blocks activating UV calibration/WB, but surfaces and allows clearing them.
+        let mut with_uv = base.clone();
+        with_uv.uv_pre.pdaf_strength = 40.0;
+        with_uv.wb.uv_trim_temp = 10.0;
+        assert!(check_settings_transition(IrEdition::FullIr, &base, &with_uv, "develop.paste").is_err());
+        assert!(check_settings_transition(IrEdition::Uv, &base, &with_uv, "develop.paste").is_ok());
+        assert!(check_settings_transition(IrEdition::FullIr, &with_uv, &base, "develop.reset").is_ok());
+        let uv_hidden = detect_hidden_adjustments(IrEdition::FullIr, &with_uv);
+        assert!(uv_hidden.iter().any(|h| h.kind == "uvPreDemosaic"));
+        assert!(uv_hidden.iter().any(|h| h.kind == "uvWb"));
 
         // Hidden Chrome style and cross-mode B&W conflict are detected visibly.
         let mut cross = base.clone();

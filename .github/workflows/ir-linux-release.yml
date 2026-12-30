@@ -7,6 +7,10 @@ on:
         description: "Release tag to build from and attach to (empty: build current branch, artifacts only)"
         type: string
         default: ""
+      editions:
+        description: "Editions to build: 'all' (ir,mono,irchrome,super-blue,uv) or comma-separated list"
+        type: string
+        default: "all"
       upload_to_release:
         description: "Upload Linux .deb and .rpm packages to the GitHub release"
         type: boolean
@@ -22,7 +26,7 @@ concurrency:
 jobs:
   build-linux-x64:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout target ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,27 +53,35 @@ jobs:
         with:
           key: linux-x64-ir-release
 
-      - name: Build and package .deb and .rpm (pure-Rust)
+      - name: Build and package .deb and .rpm for selected editions (pure-Rust)
         env:
           CRAFT_FONTS_REQUIRED: "1"
         run: |
+          set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [[ -n "$TAG" ]]; then
-            IR_VER="${TAG#v}"
-            export LIGHTCRAFT_IR_VERSION="$IR_VER"
-            if [[ "$IR_VER" == *-alpha* ]]; then
-              export LIGHTCRAFT_IR_FLAVOR="alpha"
-            else
-              export LIGHTCRAFT_IR_FLAVOR="ir"
-            fi
+            export LIGHTCRAFT_IR_VERSION="${TAG#v}"
           fi
+          RAW_EDITIONS="${{ inputs.editions }}"
+          RAW_EDITIONS="${RAW_EDITIONS:-all}"
+          EDITIONS=()
+          for tok in ${RAW_EDITIONS//,/ }; do
+            if [[ "$tok" == "all" ]]; then
+              EDITIONS+=(ir mono irchrome super-blue uv)
+            elif [[ -n "$tok" ]]; then
+              EDITIONS+=("$tok")
+            fi
+          done
           chmod +x tools/package-linux-ir.sh tools/linux-postinst-ir.sh
-          tools/package-linux-ir.sh --formats "deb rpm"
+          for ed in "${EDITIONS[@]}"; do
+            echo "==> Building Linux packages for edition: $ed"
+            tools/package-linux-ir.sh --flavor "$ed" --formats "deb rpm"
+          done
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lightcraft-ir-linux-x86_64-deb-rpm
+          name: lightcraft-editions-linux-x86_64-deb-rpm
           path: |
             dist/release/*.deb
             dist/release/*.deb.sha256

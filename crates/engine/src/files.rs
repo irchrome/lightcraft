@@ -20,6 +20,7 @@ mod fs;
 mod load;
 mod preview;
 mod probe;
+pub(crate) mod uv_cache;
 
 pub use colour::bin_factor;
 pub(crate) use colour::clipped_white;

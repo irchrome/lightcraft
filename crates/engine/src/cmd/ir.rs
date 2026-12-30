@@ -683,6 +683,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     ir_tint: 0.0,
                     ir_anchor: None,
                     scale: d.wb.scale,
+                    ..Default::default()
                 };
                 lightcraft_pipeline::local::normalize_wb(&mut d, &info);
                 let changed = d != before;
@@ -876,6 +877,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     ir_tint: 0.0,
                     ir_anchor: None,
                     scale: d.wb.scale,
+                    ..Default::default()
                 };
                 lightcraft_pipeline::local::normalize_wb(&mut d, &info);
                 let changed = d != before;

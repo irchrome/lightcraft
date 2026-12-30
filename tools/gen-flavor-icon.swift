@@ -67,6 +67,15 @@ func specFor(_ flavor: String) -> FlavorSpec {
             borderRGB: (0.894, 0.894, 0.906),   // Silver #E4E4E7
             pillFillRGB: (0.094, 0.094, 0.106)  // Zinc #18181B
         )
+    case "uv", "ultraviolet":
+        return FlavorSpec(
+            badge: "UV",
+            rgbGain: (0.78, 0.44, 1.38),
+            contrast: 1.12,
+            monochrome: false,
+            borderRGB: (0.659, 0.333, 0.969),   // Ultraviolet #A855F7
+            pillFillRGB: (0.298, 0.114, 0.584)  // Deep Violet #4C1D95
+        )
     default:
         return FlavorSpec(
             badge: "DEV",

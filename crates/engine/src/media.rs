@@ -128,6 +128,8 @@ pub struct MediaCache {
     pub camera_debayer_rules: Vec<crate::cmd::mono::CameraDebayerRule>,
     /// Pre-WB, pre-swap per-channel saturation diagnoses retained even if decoded pixels are evicted (`IR-15`).
     pub channel_clips: HashMap<PhotoId, lightcraft_pipeline::ChannelClipDiagnosis>,
+    /// Remembered UV flat-field RAWs keyed by camera × lens × aperture (`develop.uvPreDemosaic`).
+    pub uv_flat_rules: Vec<crate::cmd::uv::UvFlatRule>,
 }
 
 /// An imported camera profile ready for the decoder, with a fingerprint of its file: decoded sources and cached renders

@@ -134,6 +134,8 @@ pub struct RawDecode<'a> {
     pub lens: Option<&'a lightcraft_develop::EmbeddedLens>,
     /// Monochrome / custom debayering parameters ([`DevelopSettings`] `debayer` or camera rule).
     pub debayer: lightcraft_develop::DebayerSettings,
+    /// Pre-demosaic UV calibration (flat-field, PDAF line suppression, linear frame subtraction).
+    pub uv_pre: Option<&'a lightcraft_develop::UvPreDemosaic>,
 }
 
 /// Decodes a file into a linear Rec.2020 image no larger than `max_edge` (set by the app), as the third argument says.
@@ -209,6 +211,8 @@ pub struct DecodedSource {
     pub lens: Option<lightcraft_develop::EmbeddedLens>,
     /// Monochrome / custom debayering settings used when decoding this source.
     pub debayer: lightcraft_develop::DebayerSettings,
+    /// Pre-demosaic UV calibration settings used when decoding this source.
+    pub uv_pre: lightcraft_develop::UvPreDemosaic,
     /// These pixels came from the photo's smart preview (an offline original), not from its file.
     /// A refresh must never rebuild a proxy from itself: that would stamp its older look as current.
     pub from_proxy: bool,
@@ -229,6 +233,7 @@ impl DecodedSource {
             infrared: false,
             lens: None,
             debayer: Default::default(),
+            uv_pre: Default::default(),
             from_proxy: false,
             reduced: false,
         }
@@ -251,6 +256,11 @@ impl DecodedSource {
     /// Whether this source can stand for one decoded with `debayer`.
     pub fn fits_debayer(&self, debayer: &lightcraft_develop::DebayerSettings) -> bool {
         self.debayer == *debayer || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
+    }
+
+    /// Whether this source can stand for one decoded with `uv_pre`.
+    pub fn fits_uv_pre(&self, uv_pre: &lightcraft_develop::UvPreDemosaic) -> bool {
+        self.uv_pre == *uv_pre || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
     }
 
     /// The picture to develop for a Denoise `amount` (0 to 1, see [`DevelopSettings::denoise_amount`]): the plain one,
@@ -357,7 +367,7 @@ pub enum SourceRef {
         loader: Option<FileLoader>,
         /// The photo's smart preview, used when the original can't be read (offline drive). The
         /// UI thread never checks whether the original is there; the render worker finds out.
-        fallback: Option<crate::smart::PreviewPath>,
+        fallback: Option<Box<crate::smart::PreviewPath>>,
         /// The photo has a cached denoised picture: load it with the plain one (see [`PairLoader`]).
         denoise: Option<(DenoiseSpec, PairLoader)>,
         /// The photo's imported camera profile (id and profile): its raw file is developed with it.
@@ -370,6 +380,8 @@ pub enum SourceRef {
         lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
         /// Monochrome / custom debayering settings for decoding this raw.
         debayer: Box<lightcraft_develop::DebayerSettings>,
+        /// Pre-demosaic UV calibration settings for decoding this raw.
+        uv_pre: Box<lightcraft_develop::UvPreDemosaic>,
         /// A thumbnail's loader, used instead of `loader` (see [`ReducedLoader`]); `None` for every other job.
         reduced: Option<ReducedLoader>,
     },
@@ -400,13 +412,14 @@ impl SourceRef {
                 return Ok(DecodedSource { image: Arc::new(image), denoised: None, ..(**from).clone() });
             }
             SourceRef::Demo { scene, max_edge } => crate::demo::scene_pixels(scene, *max_edge)?,
-            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, infrared, lens, debayer, reduced } => {
+            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, infrared, lens, debayer, uv_pre, reduced } => {
                 let with = RawDecode {
                     dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()),
                     outliers: *outliers,
                     infrared: *infrared,
                     lens: lens.as_deref(),
                     debayer: **debayer,
+                    uv_pre: uv_pre.is_active().then_some(uv_pre.as_ref()),
                 };
                 let made_lens = lens.as_deref().copied();
                 let made_with = camera_profile.as_ref().map(|(id, _)| id.clone());
@@ -418,6 +431,7 @@ impl SourceRef {
                         infrared: *infrared,
                         lens: made_lens,
                         debayer: **debayer,
+                        uv_pre: (**uv_pre).clone(),
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, Some(l)) => l(path, *max_edge, with).map(|(image, info)| DecodedSource {
@@ -426,6 +440,7 @@ impl SourceRef {
                         infrared: *infrared,
                         lens: made_lens,
                         debayer: **debayer,
+                        uv_pre: (**uv_pre).clone(),
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, None) => Err(format!("no decoder available for {path}")),
@@ -455,6 +470,7 @@ impl SourceRef {
                                     infrared: *infrared,
                                     lens: made_lens,
                                     debayer: **debayer,
+                                    uv_pre: (**uv_pre).clone(),
                                     from_proxy: false,
                                     reduced: false,
                                 })

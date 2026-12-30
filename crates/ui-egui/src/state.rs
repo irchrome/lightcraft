@@ -500,6 +500,17 @@ pub struct UiState {
     /// built-in `Color` provides native wide-range DCP-free IR white balance (`wb.irTemp`/`wb.irTint`).
     #[serde(default)]
     pub legacy_dcp_selection: bool,
+    /// Fork (`edition: "uv"`): temporary non-destructive B&W luminance preview for setting UV
+    /// exposure, haze, and contrast without altering saved colour settings (`view.uvTempBw`).
+    #[serde(skip)]
+    pub uv_temp_bw: bool,
+    /// Library generation and photo id that [`Self::uv_temp_bw`] was turned on for.
+    #[serde(skip)]
+    pub uv_temp_bw_photo: Option<(u64, lightcraft_catalog::PhotoId)>,
+    /// Fork: whether the current dedicated edition has already auto-expanded its primary workspace
+    /// section once for this session so the user can collapse it afterwards without fighting the UI.
+    #[serde(skip)]
+    pub auto_opened_edition_section: bool,
     /// Clipping warnings (J, the histogram's corner buttons): clipped pixels painted over the
     /// photo. For this session only: [`UiState::sanitized`] turns them off when settings load, as
     /// a settings file from before #3638 kept them on when they only drew a frame, and every photo
@@ -1301,6 +1312,9 @@ impl Default for UiState {
             rechecked_library: None,
             seen_version: None,
             legacy_dcp_selection: false,
+            uv_temp_bw: false,
+            uv_temp_bw_photo: None,
+            auto_opened_edition_section: false,
             lens_download_checked: false,
             lens_refreshed: None,
             lens_lookup_ids: Vec::new(),

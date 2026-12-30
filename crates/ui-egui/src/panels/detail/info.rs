@@ -258,6 +258,45 @@ pub(super) fn preview_only_pill(ui: &mut egui::Ui, canvas: Rect, reason: &str) {
     );
 }
 
+/// Prominent clickable pill shown on the Detail canvas while temporary UV B&W Tone Check is active.
+pub(super) fn uv_temp_bw_pill(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, below_preview_only: bool) {
+    let t = Tokens::get(ui.ctx());
+    let p = ui.painter_at(canvas);
+    let label = crate::i18n::tr("B&W Tone Check (temporary · colour unchanged) — Click to exit");
+    let g = p.layout_no_wrap(label.to_string(), Tokens::role(ui, TypeRole::Label), t.on_accent);
+    let w = (g.size().x + 40.0).min((canvas.width() - 24.0).max(80.0));
+    let y = canvas.top() + if below_preview_only { 44.0 } else { 12.0 };
+    let r = Rect::from_min_size(pos2(canvas.center().x - w / 2.0, y), vec2(w, 24.0));
+    let resp = super::host::target(
+        ui,
+        "loupe-uv-temp-bw-pill",
+        r,
+        super::host::Target::new(label.to_string()).tooltip(crate::i18n::tr("Click or press Esc to return to colour")),
+    );
+    if super::host::live(ui) {
+        crate::widgets::register_response("loupe:uvTempBw", r, &resp);
+    }
+    let state = if resp.is_pointer_button_down_on() {
+        crate::button::State::Pressed
+    } else if resp.hovered() {
+        crate::button::State::Hovered
+    } else {
+        crate::button::State::Idle
+    };
+    let look = crate::button::look(&t, crate::button::Kind::Primary, state);
+    p.rect_filled(r, 12.0, look.fill.unwrap_or(t.accent));
+    p.rect_stroke(r, 12.0, Stroke::new(1.0, t.photo_mark.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+    let text_clip = Rect::from_min_max(r.min, pos2((r.right() - 24.0).max(r.left() + 8.0), r.max.y));
+    p.with_clip_rect(text_clip).galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, look.content);
+    let (c, m) = (pos2(r.right() - 13.0, r.center().y), 3.0);
+    let cross = Stroke::new(1.4, look.content);
+    p.line_segment([c - vec2(m, m), c + vec2(m, m)], cross);
+    p.line_segment([c - vec2(m, -m), c + vec2(m, -m)], cross);
+    if resp.clicked() {
+        let _ = app.run("view.uvTempBw", json!({"on": false}));
+    }
+}
+
 /// One line of the info overlay for `photo`; `None` when the field is None or the photo has
 /// nothing to show for it.
 fn info_line(field: crate::state::LoupeInfoField, photo: &lightcraft_catalog::Photo) -> Option<String> {

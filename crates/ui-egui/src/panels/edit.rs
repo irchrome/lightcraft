@@ -322,7 +322,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     color_controls::apply_pending(app, ui.ctx());
     let t = Tokens::get(ui.ctx());
     let (d, develops_raw, raw_kelvin) = prepared_develop(app, id);
+    let ir_edition = lightcraft_engine::ir_edition::IrEdition::current();
     let pure_mono = is_pure_mono_photo(app, id, &d);
+    let show_bw_btn = !pure_mono && (ir_edition.allows_mono_film() || d.treatment == lightcraft_develop::Treatment::Bw);
     let preview_only = app.session.catalog.photo(id).and_then(|p| p.preview_only.clone());
 
     if app.ui.soft_proof {
@@ -341,7 +343,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     );
     egui::Frame::NONE.inner_margin(panel_margin(gap.item, gap.section)).show(ui, |ui| {
         let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
-        let clicks = header_buttons_for(ui, crate::is_bw(&d), d.hdr.enabled, !pure_mono, &tip);
+        let clicks = header_buttons_for(ui, crate::is_bw(&d), d.hdr.enabled, show_bw_btn, &tip);
         if clicks.auto {
             let _ = app.run("develop.auto", json!({}));
             app.toast(ui.ctx(), crate::i18n::tr("Auto settings applied"));
@@ -464,11 +466,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     }
     let local_tone = app.session.source_info(id).local_tone.is_some();
+    let show_infrared_camera_look =
+        matches!(ir_edition, lightcraft_engine::ir_edition::IrEdition::FullIr | lightcraft_engine::ir_edition::IrEdition::BwirColor);
     let infrared = app
         .session
         .catalog
         .photo(id)
-        .filter(|p| !pure_mono && p.fitted_look() && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&p.develop.profile.id))
+        .filter(|p| {
+            !pure_mono && show_infrared_camera_look && p.fitted_look() && !lightcraft_engine::cmd::dcp_profiles::is_dcp_id(&p.develop.profile.id)
+        })
         .map(|p| p.develop.infrared);
     if !pure_mono && super::profiles::shows_profile_amount(app, &d.profile.id) {
         control(app, ui, &d, "profile.amount", true);

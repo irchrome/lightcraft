@@ -28,6 +28,7 @@ mod look_ahead;
 mod masks;
 mod point_pick;
 pub(crate) use masks::{forget_color_area_press, gradient_press, gradient_tool, gradient_wait_release};
+pub(crate) use point_pick::forget_uv_wb_area_press;
 mod retouch;
 mod wb_loupe;
 mod window;
@@ -58,7 +59,7 @@ pub(crate) use geometry::{fit_rect, fit_texture_rect, focus_pan, navigate_gestur
 use info::camera_preview_badge;
 use info::{
     FILTER_PILL_HEIGHT, FILTER_PILL_INSET, brief_info, filter_pill, filter_pill_shown, info_overlay, info_overlay_extent, label_badge_rect,
-    preview_only_pill, quick_name,
+    preview_only_pill, quick_name, uv_temp_bw_pill,
 };
 pub(crate) use info::{RENDERING_AFTER_SECS, SLOW_RENDERING_AFTER_SECS, draw_focus_point, failed_pill, loupe_pill, rendering_overdue_for};
 use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
@@ -175,6 +176,11 @@ pub enum Gesture {
         mask: Option<u32>,
         a: Point,
     },
+    /// UV White Balance eyedropper: a marquee rectangle being dragged from screen corner `start`.
+    UvWbArea {
+        photo: PhotoId,
+        start: Pos2,
+    },
     /// Targeted adjustment drag from `at` (normalized); `acc` = vertical travel not yet applied.
     Targeted {
         at: Point,
@@ -189,6 +195,25 @@ pub enum Gesture {
         /// Library generation and serial of the interaction the drag began.
         owner: (u64, u64),
     },
+}
+
+fn sync_uv_temp_bw_owner(app: &mut LightcraftApp, active: Option<PhotoId>) {
+    let Some(id) = active else {
+        app.ui.uv_temp_bw = false;
+        app.ui.uv_temp_bw_photo = None;
+        return;
+    };
+    if app.ui.uv_temp_bw {
+        let owner = (app.session.library_generation(), id);
+        match app.ui.uv_temp_bw_photo {
+            None => app.ui.uv_temp_bw_photo = Some(owner),
+            Some(prev) if prev != owner => {
+                app.ui.uv_temp_bw = false;
+                app.ui.uv_temp_bw_photo = None;
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// Draw the Develop loupe: the optional filmstrip, the fitted or zoomed photo (before/after and
@@ -206,6 +231,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if show_film {
         filmstrip(app, ui, Rect::from_min_max(pos2(full.left(), canvas.bottom()), full.max), full.height());
     }
+    sync_uv_temp_bw_owner(app, app.session.active());
     let Some(id) = app.session.active() else {
         look_ahead::clear(app);
         show_no_photo(app, ui, canvas);
@@ -1278,7 +1304,7 @@ fn request_camera_full(
         .textures
         .get(&Slot::Main)
         .is_some_and(|t| t.photo == photo.id && t.quick.is_none_or(|q| q == lightcraft_engine::media::QuickSource::Cached));
-    let altered = main_up && (app.ui.soft_proof || overlay != lightcraft_pipeline::Overlay::None);
+    let altered = main_up && (app.ui.soft_proof || app.ui.uv_temp_bw || overlay != lightcraft_pipeline::Overlay::None);
     let job = if zoomed && !altered && app.session.embedded_thumb_is_final(photo) {
         app.session.embedded_full_job(photo.id, edge, main_up.then_some(apply_crop))
     } else {
@@ -1433,7 +1459,8 @@ fn loupe_request_job(
 pub(super) fn view_edits(app: &LightcraftApp, job: lightcraft_engine::media::RenderJob) -> lightcraft_engine::media::RenderJob {
     let id = job.photo;
     let job = job.with_hidden_grading(app.ui.grading_hidden_for(id));
-    if Some(id) == app.session.active() && app.mask_effects_hidden() { job.without_masks() } else { job }
+    let job = if Some(id) == app.session.active() && app.mask_effects_hidden() { job.without_masks() } else { job };
+    if Some(id) == app.session.active() && app.ui.uv_temp_bw { job.with_temp_bw() } else { job }
 }
 
 /// Request the loupe's own render at `[rw, rh]` (drafts during drags).
@@ -1692,6 +1719,9 @@ fn photo_overlays(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
     info_overlay(app, p, canvas, o.photo);
     if !o.fullscreen {
         filter_pill(app, ui, canvas);
+        if app.ui.uv_temp_bw {
+            uv_temp_bw_pill(app, ui, canvas, o.photo.preview_only.is_some());
+        }
     }
     if app.ui.face_boxes && !o.crop_transformed {
         face_boxes(app, ui, p, o.map, o.photo, o.d);
@@ -1962,13 +1992,20 @@ fn general_interaction(
         // in the view clicked
         let (keys_map, keys_visible, _) = keys_view;
         point_pick::cursor(app, ui, keys_map, *keys_visible);
-        if resp.clicked()
-            && let Some(q) = resp.interact_pointer_pos()
-        {
-            point_pick::pick_at(app, ui, map, q);
-        }
-        if app.ui.tool == "wbPicker" {
-            wb_loupe::show(app, ui, resp, map, placement, keys_view);
+        if app.ui.tool == "wbPicker" && crate::ir_fork::is_uv_edition() {
+            let dragging_marquee = point_pick::uv_wb_pick(app, ui, resp, map, canvas);
+            if !dragging_marquee && app.ui.tool == "wbPicker" {
+                wb_loupe::show(app, ui, resp, map, placement, keys_view);
+            }
+        } else {
+            if resp.clicked()
+                && let Some(q) = resp.interact_pointer_pos()
+            {
+                point_pick::pick_at(app, ui, map, q);
+            }
+            if app.ui.tool == "wbPicker" {
+                wb_loupe::show(app, ui, resp, map, placement, keys_view);
+            }
         }
         return;
     }

@@ -323,6 +323,7 @@ impl AutoReader {
             infrared,
             lens: None,
             debayer: Default::default(),
+            uv_pre: Default::default(),
             reduced: None,
         }
     }

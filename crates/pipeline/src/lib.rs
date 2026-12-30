@@ -58,6 +58,7 @@ pub mod ir_superblue; // IR fork
 pub mod ir_swap;
 pub mod lens_blur;
 pub mod light_v3;
+pub mod uv_mix; // UV edition
 // generated (`light_v3_params.rs`), kept in its own compact layout
 #[rustfmt::skip]
 pub mod light_v3_params;
@@ -883,7 +884,8 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     };
     let geo = hash_of((format!("{frame:?}"), w, h));
     let (wb_t, wb_tint) = local::effective_wb(info, s);
-    let (ir_t, ir_tint) = if s.wb.mode == lightcraft_develop::WbMode::AsShot { (0.0, 0.0) } else { (s.wb.ir_temp, s.wb.ir_tint) };
+    let (ir_t, ir_tint) = if s.wb.mode == lightcraft_develop::WbMode::AsShot { (0.0, 0.0) } else { uv_mix::effective_wide_wb_sliders(&s.wb) };
+    let uv_safe = s.wb.mode != lightcraft_develop::WbMode::AsShot && s.wb.uv_safe_highlights;
     let eyes = redeye::resolve(src, s, &frame, w, h, px_per_long);
     let d = &s.detail;
     let signed_nr = info.raw
@@ -894,7 +896,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         geo,
         [wb_t, wb_tint, ir_t, ir_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
         // Updating or undoing the process can switch between legacy, checked and bounded Bradford WB.
-        (local::checked_wb(s), local::smooth_wb_tint(s)),
+        (local::checked_wb(s), local::smooth_wb_tint(s), uv_safe),
         format!("{:?}", s.spots),
         // the process picks how spots heal (Update to Current Process, undo)
         (!s.spots.is_empty()).then(|| spots::HealMethod::of(s)),

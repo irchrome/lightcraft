@@ -1,0 +1,3 @@
+# Canonical edition compiled by default on this branch.
+# Allowed: "ir", "mono", "bwir-color", "irchrome", "super-blue", "uv"
+edition = "ir"

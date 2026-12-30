@@ -365,9 +365,16 @@ impl LightcraftApp {
         self.selection_changes();
         self.check_face_editor();
         let mask = self.session.active_mask;
+        let active_before = (self.session.library_generation(), self.session.active());
         let (photo, left_out) = self.masks_left_out();
         let toast_before = self.ui.toast.clone();
         let r = self.run_command(id, params);
+        if (r.is_ok() && id == "develop.reset")
+            || (id != "view.uvTempBw" && (self.session.library_generation(), self.session.active()) != active_before)
+        {
+            self.ui.uv_temp_bw = false;
+            self.ui.uv_temp_bw_photo = None;
+        }
         // (the commands that add or show a mask: Lens Blur's Find Subject adds one too)
         if ["mask.", "tool.", "lensBlur."].iter().any(|family| id.starts_with(family)) {
             let (now, past) = self.masks_left_out();
@@ -1401,6 +1408,7 @@ impl LightcraftApp {
         }
         let escape_requested = std::mem::take(&mut self.drop_cancel_requested);
         self.end_color_area(ctx, escape_requested);
+        self.end_uv_wb_area(ctx, escape_requested);
         if !self.ui.drag_active() {
             return;
         }
@@ -1438,6 +1446,23 @@ impl LightcraftApp {
                 self.gesture = None;
             }
             panels::detail::forget_color_area_press(ctx);
+        }
+    }
+
+    /// The UV White Balance eyedropper's marquee rectangle: Esc during the drag gives up only the
+    /// rectangle and is taken, so the tool stays armed, and putting the tool down takes it along.
+    fn end_uv_wb_area(&mut self, ctx: &egui::Context, escape_requested: bool) {
+        let dragging = matches!(self.gesture, Some(panels::detail::Gesture::UvWbArea { .. }));
+        let (esc, down, released) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.pointer.any_down(), i.pointer.any_released()));
+        let esc = dragging && (escape_requested || esc);
+        if esc {
+            widgets::take_escape(ctx);
+        }
+        if esc || self.ui.tool != "wbPicker" || (!down && !released) {
+            if dragging {
+                self.gesture = None;
+            }
+            panels::detail::forget_uv_wb_area_press(ctx);
         }
     }
 

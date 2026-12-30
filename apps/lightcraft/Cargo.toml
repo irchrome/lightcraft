@@ -45,6 +45,8 @@ log = { workspace = true }
 [build-dependencies]
 # Icon + VERSIONINFO for lightcraft.exe; build.rs only uses it when targeting Windows.
 winresource = "0.1"
+# Pure-Rust per-edition window icon & Windows .ico generator (`build.rs`).
+png = "0.17"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }

@@ -127,7 +127,7 @@ fn agents(control_port: Option<u16>, ctx: &egui::Context) -> lightcraft_ui_egui:
 }
 
 /// Side-by-side builds load their generated `LightCraft-window-icon.png` from `Contents/Resources/`
-/// when bundled; otherwise embed the fork's icon (`lightcraft-ir`).
+/// when bundled; otherwise embed the edition icon generated in `build.rs`.
 fn app_icon() -> egui::IconData {
     if let Ok(exe) = std::env::current_exe()
         && let Some(contents) = exe.parent().and_then(std::path::Path::parent)
@@ -136,10 +136,7 @@ fn app_icon() -> egui::IconData {
     {
         return icon;
     }
-    #[cfg(target_os = "macos")]
-    let png: &[u8] = include_bytes!("../../../assets/app-icon/lightcraft-ir-macos-512.png");
-    #[cfg(not(target_os = "macos"))]
-    let png: &[u8] = include_bytes!("../../../assets/app-icon/lightcraft-ir-256.png");
+    let png: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/edition-window-icon.png"));
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 

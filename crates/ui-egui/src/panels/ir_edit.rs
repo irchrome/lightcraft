@@ -1077,6 +1077,7 @@ fn hidden_adjustments_banner(app: &mut LightcraftApp, ui: &mut egui::Ui, edition
                         let params = match (item.action_command, item.action_scope) {
                             ("develop.resetSection", Some(sec)) => json!({"section": sec}),
                             ("develop.irClearStyle", Some(sc)) => json!({"scope": sc}),
+                            ("develop.uvPreDemosaic", Some("uvPreReset")) => json!({"reset": true}),
                             _ => json!({}),
                         };
                         if let Err(e) = app.run(item.action_command, params) {
@@ -1088,11 +1089,27 @@ fn hidden_adjustments_banner(app: &mut LightcraftApp, ui: &mut egui::Ui, edition
         });
 }
 
-/// Dedicated infrared workflow sections prepended at the top of the `Edit` panel (`RightPanel::Edit`).
+/// Dedicated infrared (or ultraviolet in `edition: "uv"`) workflow sections prepended at the top
+/// of the `Edit` panel (`RightPanel::Edit`).
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId, develops_raw: bool, raw_kelvin: bool) {
     use lightcraft_engine::ir_edition::{IrEdition, IrWorkspace};
     let edition = IrEdition::current();
     hidden_adjustments_banner(app, ui, edition, d);
+
+    if edition == IrEdition::Uv {
+        super::uv_edit::sections(app, ui, d, id);
+        return;
+    }
+
+    if !app.ui.auto_opened_edition_section {
+        app.ui.auto_opened_edition_section = true;
+        if let [only_ws] = edition.allowed_workspaces() {
+            let sec_id = only_ws.id();
+            if !app.ui.open_sections.iter().any(|s| s == sec_id) {
+                app.ui.open_sections.push(sec_id.to_owned());
+            }
+        }
+    }
 
     let updated = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) && follow_photo(app, id);
     if app.ui.ir_keyword_navigation.conflict() {

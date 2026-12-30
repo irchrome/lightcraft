@@ -171,6 +171,137 @@ fn retry_key() -> egui::Id {
     egui::Id::unique("lc-point-pick-retry")
 }
 
+/// Minimum drag distance (points) before the UV WB eyedropper switches from point pick to marquee.
+const UV_WB_MARQUEE_MIN_PX: f32 = 5.0;
+
+fn uv_wb_area_press() -> egui::Id {
+    egui::Id::unique("lc-uv-wb-area-press")
+}
+
+/// Forget a pending UV WB marquee press so a later release does not sample a stale rectangle.
+pub(crate) fn forget_uv_wb_area_press(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Pos2)>(uv_wb_area_press()));
+}
+
+/// UV edition WB eyedropper interaction: click picks a point/square, drag draws a marquee rectangle
+/// over PTFE or neutral grey and calls `develop.uvWbPick {x0, y0, x1, y1, safeHighlights}`.
+/// Returns `true` while a marquee drag is active so the pixel loupe stays out of the way.
+pub(super) fn uv_wb_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap, clip: Rect) -> bool {
+    let Some(photo) = app.session.active() else { return false };
+    if let Some(super::Gesture::UvWbArea { photo: of, .. }) = app.gesture
+        && (of != photo || !(ui.input(|i| i.pointer.primary_down()) || resp.drag_stopped()))
+    {
+        app.gesture = None;
+        forget_uv_wb_area_press(ui.ctx());
+    }
+
+    let released = ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+            _ => None,
+        })
+    });
+    let ended: Option<(lightcraft_catalog::PhotoId, Pos2)> = released.and_then(|_| ui.data(|d| d.get_temp(uv_wb_area_press())));
+    if released.is_some() {
+        forget_uv_wb_area_press(ui.ctx());
+    }
+
+    let same_frame_press = ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        })
+    });
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        let at = same_frame_press.or_else(|| ui.input(|i| i.pointer.press_origin())).filter(|q| {
+            clip.contains(*q)
+                && (resp.is_pointer_button_down_on()
+                    || ui.ctx().widgets_at(ui.ctx().viewport_id(), *q).is_some_and(|(_, _, drag)| drag == Some(resp.id)))
+        });
+        ui.data_mut(|d| match at {
+            Some(q) => {
+                d.insert_temp(uv_wb_area_press(), (photo, q));
+            }
+            None => {
+                d.remove::<(lightcraft_catalog::PhotoId, Pos2)>(uv_wb_area_press());
+            }
+        });
+    }
+
+    // Check active marquee drag or start one once pointer moves past the point-pick threshold.
+    let pending = ui.data(|d| d.get_temp::<(lightcraft_catalog::PhotoId, Pos2)>(uv_wb_area_press())).filter(|(of, _)| *of == photo);
+    if (resp.drag_started_by(egui::PointerButton::Primary) || ui.input(|i| i.pointer.primary_down()))
+        && let Some((_, start)) = pending
+        && let Some(cur) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))
+        && start.distance(cur) >= UV_WB_MARQUEE_MIN_PX
+    {
+        app.gesture = Some(super::Gesture::UvWbArea { photo, start });
+    }
+
+    if let Some(super::Gesture::UvWbArea { start, .. }) = app.gesture {
+        if let Some(end) = released {
+            app.gesture = None;
+            if start.distance(end) >= UV_WB_MARQUEE_MIN_PX {
+                dispatch_uv_wb_marquee(app, ui, map, clip.clamp(start), clip.clamp(end));
+            } else {
+                pick_at(app, ui, map, end);
+            }
+            return false;
+        }
+        if let Some(cur) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())) {
+            let t = crate::theme::Tokens::get(ui.ctx());
+            let p = ui.painter_at(clip);
+            let area = Rect::from_two_pos(clip.clamp(start), clip.clamp(cur));
+            p.rect_filled(area, 0.0, t.accent.gamma_multiply(0.16));
+            p.rect_stroke(area, 0.0, egui::Stroke::new(3.0, t.shade(165)), egui::StrokeKind::Middle);
+            p.rect_stroke(area, 0.0, egui::Stroke::new(1.5, t.photo_mark), egui::StrokeKind::Middle);
+            return true;
+        }
+    } else if let Some(end) = released {
+        let start = ended.filter(|(of, _)| *of == photo).map(|(_, s)| s).or_else(|| same_frame_press.filter(|s| clip.contains(*s)));
+        if let Some(start) = start {
+            if start.distance(end) >= UV_WB_MARQUEE_MIN_PX {
+                dispatch_uv_wb_marquee(app, ui, map, clip.clamp(start), clip.clamp(end));
+            } else {
+                pick_at(app, ui, map, end);
+            }
+            return false;
+        }
+    }
+
+    if resp.clicked()
+        && let Some(q) = released.or_else(|| resp.interact_pointer_pos())
+    {
+        pick_at(app, ui, map, q);
+    }
+    false
+}
+
+fn dispatch_uv_wb_marquee(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, a: Pos2, b: Pos2) {
+    let rect = Rect::from_two_pos(a, b);
+    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|c| map.photo_point(c));
+    let x0 = corners.iter().map(|p| p.x).fold(1.0_f64, f64::min).clamp(0.0, 1.0);
+    let y0 = corners.iter().map(|p| p.y).fold(1.0_f64, f64::min).clamp(0.0, 1.0);
+    let x1 = corners.iter().map(|p| p.x).fold(0.0_f64, f64::max).clamp(0.0, 1.0);
+    let y1 = corners.iter().map(|p| p.y).fold(0.0_f64, f64::max).clamp(0.0, 1.0);
+    let safe_highlights = app
+        .session
+        .active()
+        .and_then(|id| app.session.develop_of(id))
+        .is_none_or(|d| if d.wb.ir_temp != 0.0 || d.wb.ir_tint != 0.0 { d.wb.uv_safe_highlights } else { true });
+    match app.run("develop.uvWbPick", json!({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "safeHighlights": safe_highlights})) {
+        Ok(v) => {
+            if let Some(w) = v.get("warning").and_then(serde_json::Value::as_str) {
+                app.toast_for(ui.ctx(), crate::i18n::tr(w), crate::ERROR_TOAST_SECONDS);
+            }
+        }
+        Err(e) => app.toast_error(ui.ctx(), e),
+    }
+    if app.ui.settings.wb_close_after_pick {
+        app.ui.tool.clear();
+    }
+}
+
 /// Pick at the screen point `q` of the photo, as a click there does, and end the tool unless the
 /// picker is to stay armed: for another try, or the White Balance Selector with Close after a pick off.
 pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q: Pos2) {
@@ -180,10 +311,11 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
             // lens and perspective correction to the pixel shown under the pointer
             let n = map.photo_point(q);
             let size = app.ui.settings.wb_sample_size();
-            match app.run("develop.wbPick", json!({"x": n.x, "y": n.y, "size": size})) {
+            let wb_cmd = if crate::ir_fork::is_uv_edition() { "develop.uvWbPick" } else { "develop.wbPick" };
+            match app.run(wb_cmd, json!({"x": n.x, "y": n.y, "size": size})) {
                 Ok(v) => {
                     if let Some(w) = v.get("warning").and_then(serde_json::Value::as_str) {
-                        app.toast(ui.ctx(), crate::i18n::tr(w));
+                        app.toast_for(ui.ctx(), crate::i18n::tr(w), crate::ERROR_TOAST_SECONDS);
                     }
                 }
                 Err(e) => app.toast_error(ui.ctx(), e),
