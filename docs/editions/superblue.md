@@ -1,10 +1,11 @@
-# LightCraft SuperBlue / IR Blue (`superblue`) — Status and Backlog
+# LightCraft SuperBlue (`superblue` branch / `super-blue` edition) — Status and Backlog
 
-Branch: `superblue` (branched from `ir` at `1ab9dc9e4`, local only; preserves the earlier untouched branch `irchrome/lightcraft-superblue` at `d928a162c`).
+Branch: `superblue` (edition leaf branch atop `ir`; root `edition.toml` pinned to `edition = "super-blue"`).
 
 ## Edition Identity & Library Isolation
 
-- `LIGHTCRAFT_IR_FLAVOR=super-blue` (alias `ir-blue`).
+- Compile-time locked via root `edition.toml` (`edition = "super-blue"`): running `cargo build --release -p lightcraft` or `tools\package-windows-edition.ps1 -Edition auto` builds standalone `LightCraft-SuperBlue.exe` with cobalt `SB` icon/badge, PE `ProductName = LightCraft SuperBlue`, `UPDATE_APP.id = lightcraft-superblue`, and `art.irchrome.lightcraft-superblue` Linux app ID — zero runtime env vars required (conflicting `LIGHTCRAFT_IR_FLAVOR` values are refused).
+- Alias `ir-blue` maps to `super-blue`.
 - Library marker: `{"schema": 1, "edition": "super-blue"}`.
 - Settings & recent list: `editions/edition-super-blue/ui.json`.
 - Single-desktop lock: shared `~/.lightcraft-desktop.lock` (`exit 3` on concurrent launch).
