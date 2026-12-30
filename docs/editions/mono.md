@@ -1,10 +1,11 @@
 # LightCraft MONO (`mono`) — Status and Backlog
 
-Branch: `mono` (branched from `ir` at `1ab9dc9e4`, local only).
+Branch: `mono` (edition leaf branch atop `ir`; root `edition.toml` pinned to `edition = "mono"`).
 
 ## Edition Identity & Library Isolation
 
-- `LIGHTCRAFT_IR_FLAVOR=mono` (legacy alias `ir-mono` stays assigned to `MONO`).
+- Compile-time locked via root `edition.toml` (`edition = "mono"`): running `cargo build --release -p lightcraft` or `tools\package-windows-edition.ps1 -Edition auto` builds standalone `LightCraft-Mono.exe` with silver `MONO` icon/badge, PE `ProductName = LightCraft Mono`, `UPDATE_APP.id = lightcraft-mono`, and `art.irchrome.lightcraft-mono` Linux app ID — zero runtime env vars required (conflicting `LIGHTCRAFT_IR_FLAVOR` values are refused).
+- Legacy alias `ir-mono` stays assigned to `MONO`.
 - Library marker: `{"schema": 1, "edition": "mono"}`.
 - Settings & recent list: `editions/edition-mono/ui.json`.
 - Single-desktop lock: shared `~/.lightcraft-desktop.lock` (`exit 3` on concurrent launch).
