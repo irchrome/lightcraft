@@ -17,7 +17,7 @@ pub const FORK_GITHUB: &str = "https://github.com/irchrome/lightcraft";
 /// The fork author's English CV.
 pub const FORK_AUTHOR_CV: &str = "https://cv.irchrome.art/";
 /// Default fork version shown when `LIGHTCRAFT_IR_VERSION` is not set at compile time.
-pub const FORK_VERSION: &str = "0.24.0-ir.1-beta.2";
+pub const FORK_VERSION: &str = "0.24.0-ir.1-beta.3";
 
 /// Edition slug baked into this binary at compile time (`edition.toml` / `LIGHTCRAFT_EDITION`).
 pub const COMPILED_EDITION: &str = env!("LIGHTCRAFT_COMPILED_EDITION");

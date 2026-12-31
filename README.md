@@ -50,14 +50,14 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
 
 | Release | Upstream base | Platforms | Link |
 |---|---|---|---|
-| **0.24.0-ir.1-beta.2** *(recommended)* | `v0.24.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.24.0-ir.1-beta.2](https://github.com/irchrome/lightcraft/releases/tag/v0.24.0-ir.1-beta.2) |
+| **0.24.0-ir.1-beta.3** *(recommended)* | `v0.24.0` | Five standalone editions (`IR`, `Mono`, `IRChrome`, `SuperBlue`, `UV`): Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`), macOS (`aarch64` DMG) | [Download v0.24.0-ir.1-beta.3](https://github.com/irchrome/lightcraft/releases/tag/v0.24.0-ir.1-beta.3) |
 | **0.23.0-ir.1-beta.3** *(previous beta)* | `v0.23.0` | macOS (`aarch64` DMG), Windows (`x64` portable ZIP), Linux (`x86_64` `.deb` / `.rpm`) | [Download v0.23.0-ir.1-beta.3](https://github.com/irchrome/lightcraft/releases/tag/v0.23.0-ir.1-beta.3) |
 
-> **Before updating from `0.23` or `0.22`:** `0.24.0-ir.1-beta.2` shares the standard library folder and upgrades existing catalogs from format `17` to **format `30`** (older `0.23` / `0.22` builds cannot open format `30` catalogs). LightCraft automatically writes a `.snap.v*` backup in the library folder before upgrading, and we still recommend backing up your library and `prefs.json` first.
+> **Before updating from `0.23` or `0.22`:** `0.24.0-ir.1-beta.3` upgrades existing catalogs from format `17` to **format `30`** (older `0.23` / `0.22` builds cannot open format `30` catalogs). Native editions isolate their own libraries via `lightcraft-library.json` (`ir`, `mono`, `irchrome`, `super-blue`, `uv`); LightCraft automatically writes a `.snap.v*` backup before upgrading, and we still recommend backing up your library and `prefs.json` first.
 
 ### Differences between 0.24 Beta and 0.23 Beta
 
-| Area | `0.23.0-ir.1-beta.3` | `0.24.0-ir.1-beta.2` |
+| Area | `0.23.0-ir.1-beta.3` | `0.24.0-ir.1-beta.3` |
 |---|---|---|
 | **Upstream Base & Rendering Process** | Upstream `v0.23.0` (`Process V19`) | Upstream `v0.24.0` (`Process V28`): highlight-preserving Exposure on JPEG/PNG/TIFF (`V22`), per-channel DCP tone curves (`V23`), flat Paint vignette (`V24`), smooth RAW Tint at low temperatures (`V26`), monotone camera chroma (`V28`), **Convert Negative**, XMP 3D LUT color tables, Global Color Grading wheel, WB loupe, Color Mixer range preview, Color Range area drag, and dockable/floating scopes |
 | **Per-Mask Local IR Channel Mixing** | Global IR channel swap only | Independent per-mask **`IR Channel Mix`** (`Inherit`, `Base`, `Swap R↔B`, `Swap R↔G`, `Swap G↔B`, `Rotate R→G→B`, `Rotate R→B→G` with `Strength` & `Preserve Luminance`) on CPU and GPU, plus AI mask cache preservation across global IR swaps |
@@ -74,13 +74,13 @@ Two beta tracks are available on [GitHub Releases](https://github.com/irchrome/l
    ```
    *(or allow it in **System Settings → Privacy & Security → Open Anyway**).*
 
-**Windows (`x64`, portable):**
-1. Download `LightCraft-IR-*-windows-x64-portable.zip` (pure Rust, `MIT OR Apache-2.0`, static CRT — no VC++ redistributable required).
-2. Extract the archive and run **`LightCraft-IR.exe`** (CLI `lightcraft-cli.exe` is also included).
+**Windows (`x64`, portable — 5 standalone editions):**
+1. Download the archive for your edition (`lightcraft-ir-*-windows-x64-portable.zip`, `lightcraft-mono-*`, `lightcraft-irchrome-*`, `lightcraft-superblue-*`, or `lightcraft-uv-*` — pure Rust, `MIT OR Apache-2.0`, static CRT, no VC++ redistributable required).
+2. Extract the archive and run the edition's binary (**`LightCraft-IR.exe`**, **`LightCraft-Mono.exe`**, **`LightCraft-IRChrome.exe`**, **`LightCraft-SuperBlue.exe`**, or **`LightCraft-UV.exe`**; CLI is included).
 
-**Linux (`x86_64`, `.deb` / `.rpm` — `0.24` Beta):**
-1. Download `lightcraft-ir_*.deb` (Debian/Ubuntu) or `lightcraft-ir-*.rpm` (Fedora/RHEL/openSUSE) — pure Rust (`MIT OR Apache-2.0`).
-2. Install with `sudo apt install ./lightcraft-ir_*.deb` or `sudo dnf install ./lightcraft-ir-*.rpm`.
+**Linux (`x86_64`, `.deb` / `.rpm` — 5 side-by-side editions):**
+1. Download `lightcraft-<edition>_*.deb` (Debian/Ubuntu) or `lightcraft-<edition>-*.rpm` (Fedora/RHEL/openSUSE) for `ir`, `mono`, `irchrome`, `superblue`, or `uv` — pure Rust (`MIT OR Apache-2.0`).
+2. Install with `sudo apt install ./lightcraft-<edition>_*.deb` or `sudo dnf install ./lightcraft-<edition>-*.rpm`.
 
 > **Heads-up for Nikon shooters:** Prebuilt releases are pure Rust (`MIT OR Apache-2.0`) and do **not** bundle LibRaw. For Nikon High Efficiency NEFs (`HE` / `HE★`), the prebuilt beta falls back to the embedded JPEG preview — convert those files to DNG first, or build locally with `--features lightcraft/nikon-he,lightcraft-cli/nikon-he` against a local LibRaw build (see [`IR-FORK.md`](IR-FORK.md)).
 

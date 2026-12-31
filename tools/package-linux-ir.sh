@@ -256,7 +256,7 @@ for fmt in $FORMATS; do
       ;;
     rpm)
       render_nfpm_config "$ARCH"
-      RPM_VER="${IR_VERSION//-/\~}"
+      RPM_VER="${IR_VERSION//-/.}"
       out="$DIST/${PKG_NAME}-${RPM_VER}-1.${ARCH}.rpm"
       (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p rpm -t "$out")
       write_sha256 "$out"

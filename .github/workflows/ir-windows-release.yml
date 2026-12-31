@@ -26,7 +26,7 @@ concurrency:
 jobs:
   build-windows-x64:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout target ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +59,7 @@ jobs:
             '-Edition', $Editions,
             '-NikonHe', 'off',
             '-PublicRelease',
+            '-TargetDir', 'target',
             '-OutDir', 'dist\release'
           )
           if ($Tag) {
@@ -83,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem -Path 'dist\release\lightcraft-*-windows-x64-portable.zip*' | ForEach-Object { $_.FullName }
+          $files = @(Get-ChildItem -Path 'dist\release\lightcraft-*-windows-x64-portable.zip*' | ForEach-Object { $_.FullName })
           if (-not $files) { throw 'No Windows portable zip artifacts found to upload' }
           gh release upload "${{ inputs.release_tag }}" @files --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
